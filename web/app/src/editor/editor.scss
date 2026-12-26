@@ -1,0 +1,43 @@
+// The page editor, and everything that stands in its place: a preview, a walk, an earlier version.
+.editor {
+  display: flex; flex-direction: column; height: calc(100dvh - var(--ax-topbar));
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--ax-line); }
+  .name { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+  .wrap { overflow-wrap: anywhere; min-width: 0; }
+  .work { display: grid; grid-template-columns: minmax(0, 1fr) 340px; flex: 1; min-height: 0; }
+  .work.tools { grid-template-columns: 220px minmax(0, 1fr) 340px; }
+  .tool { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--ax-line); }
+  .tool > .v-tabs { flex: none; }
+  .tool .v-tab.v-tab.v-btn { min-width: 0; padding: 0 8px; }
+  .tool > .inside { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
+  .pulled { position: fixed; z-index: 3000; margin: 0; padding: 4px 8px; pointer-events: none; white-space: nowrap; font-size: 13px; background: rgb(var(--v-theme-primary)); color: rgb(var(--v-theme-on-primary)); }
+  .text { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .text > .code-editor-cm, .text > .view { flex: 1; min-height: 0; }
+  .unused { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--ax-line); }
+  .canvas {
+    display: flex; flex-direction: column; align-items: center; min-width: 0; min-height: 0; padding: 20px; background: rgba(var(--v-theme-on-surface), 0.14);
+    > p { margin: 0 0 10px; }
+  }
+  .tools .canvas { padding-top: 44px; }
+  .side { border-left: 1px solid var(--ax-line); overflow-y: auto; min-width: 0; }
+  .muted { overflow-wrap: anywhere; }
+  .part { margin: 0; padding: 14px 16px 16px; border-bottom: 1px solid var(--ax-line); }
+  .part h2 { margin: 0 0 8px; }
+  .part p { margin: 0 0 10px; }
+  .plain { list-style: none; margin: 0 0 10px; padding: 0; }
+  .plain > li { padding: 8px 0; border-top: 1px solid var(--ax-line); overflow-wrap: anywhere; }
+  .plain > li:first-child { border-top: 0; padding-top: 0; }
+}
+@media (max-width: 860px) {
+  .editor {
+    height: auto;
+    .work, .work.tools { grid-template-columns: minmax(0, 1fr); }
+    .tool { order: 1; border-right: 0; border-top: 1px solid var(--ax-line); }
+    .tool.first { order: -1; border-top: 0; border-bottom: 1px solid var(--ax-line); }
+    .tool > .inside { max-height: 40vh; }
+    .work > .side { order: 2; }
+    .text, .canvas { height: 60vh; }
+    .canvas { padding: 10px; }
+    .side { border-left: 0; border-top: 1px solid var(--ax-line); overflow: visible; }
+  }
+}

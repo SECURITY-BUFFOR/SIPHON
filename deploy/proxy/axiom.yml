@@ -1,0 +1,19 @@
+# The same proxy for AXIOM on this machine. COMPOSE_FILE in .env switches it on.
+
+services:
+  caddy:
+    environment:
+      AXIOM_HOST: ${AXIOM_HOST:?set AXIOM_HOST in deploy/proxy/.env}
+      AXIOM_LETSENCRYPT: ${AXIOM_LETSENCRYPT:-}
+      AXIOM_CERTIFICATE: certificate${AXIOM_LETSENCRYPT:+-from-letsencrypt}
+    volumes:
+      - ./axiom.caddy:/etc/caddy/sites/axiom.caddy:ro
+    networks:
+      axiom:
+        # The plugin in AXIOM finds SIPHON under its usual name.
+        aliases: ["${SIPHON_HOST}"]
+
+networks:
+  axiom:
+    name: ${AXIOM_NETWORK:-axiom_default}
+    external: true

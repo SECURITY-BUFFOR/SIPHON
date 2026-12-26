@@ -1,0 +1,50 @@
+name: siphon
+
+# deploy/install.sh writes the settings: .env for this file, app.env for SIPHON itself.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: siphon
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: siphon
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: while a new database is set up, it answers on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "siphon"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  siphon:
+    image: ${SIPHON_IMAGE:-siphon:dev}
+    build: ..
+    command: ["serve", "--migrate"]
+    env_file: app.env
+    volumes:
+      - app-data:/data
+      # Copy this folder to another place regularly.
+      - ./backups:/backups
+    ports:
+      - ${BIND_PORT:-127.0.0.1:8100}:8100
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # HTTPS with LOCAL_TLS, plain HTTP behind a proxy.
+      test: ["CMD-SHELL", "curl -fsk https://localhost:8100/api/public/utils/healthcheck || curl -fsS http://localhost:8100/api/public/utils/healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  db-data:
+  app-data:

@@ -1,0 +1,81 @@
+# Fields and placeholders for AXIOM
+
+Written by the test `the_reference_has_every_field_and_placeholder` with `SIPHON_UPDATE_REFERENCE=1`. After a change, change
+the tables in the documentation, too: `content/docs/axiom/numbers.md` and `texts.md` in SIPHON-website.
+
+## Fields
+
+### siphon_people
+
+| Field in it | Type | |
+|---|---|---|
+| `sent` | number | People who were sent an email |
+| `clicked` | number | People who opened the link |
+| `answered` | number | People who sent a form without a password |
+| `codes` | number | People who gave a one-time code |
+| `gave` | number | People who gave a password |
+| `real` | number | People whose password was real |
+| `unsure` | number | People of whom reviewers could not find out whether their password was real |
+| `to_decide` | number | Passwords that no reviewer has decided on yet |
+| `reported` | number | People who reported an email. Empty if nobody knows |
+
+### siphon_campaigns
+
+| Field in it | Type | |
+|---|---|---|
+| `name` | string | Name of the campaign |
+| `started` | date | Its first day |
+| `ended` | date | Its last day. Empty while it is running |
+| `sent` | number | People who were sent an email |
+| `clicked` | number | People who opened the link |
+| `answered` | number | People who sent a form without a password |
+| `codes` | number | People who gave a one-time code |
+| `gave` | number | People who gave a password |
+| `real` | number | People whose password was real |
+| `reported` | number | People who reported an email. Empty if nobody knows |
+| `first_password` | string | Time from the first email to the first password |
+| `first_report` | string | Time from the first email to the first report |
+| `before_report` | number | People who gave a password before the first report |
+
+### siphon_services
+
+| Field in it | Type | |
+|---|---|---|
+| `name` | string | Name of the service |
+| `gave` | number | People who gave a password |
+| `real` | number | People whose password was real |
+
+### siphon_departments
+
+| Field in it | Type | |
+|---|---|---|
+| `name` | string | Name of the department |
+| `sent` | number | People who were sent an email |
+| `clicked` | number | People who opened the link |
+| `gave` | number | People who gave a password |
+
+## Placeholders
+
+| Placeholder | | Only in |
+|---|---|---|
+| `%company%` | Name of the company |  |
+| `%engagement%` | Name of the engagement |  |
+| `%campaigns%` | Names of the campaigns, each with its first day |  |
+| `%people%` | How many people the finding is about |  |
+| `%of%` | Of how many people that is |  |
+| `%share%` | The same in percent |  |
+| `%sent%` | People who were sent an email |  |
+| `%clicked%` | People who opened the link |  |
+| `%gave%` | People who gave a password. In a finding about a service, for that service |  |
+| `%real%` | People whose password was real. In a finding about a service, for that service |  |
+| `%unsure%` | People of whom reviewers could not find out whether their password was real |  |
+| `%to_decide%` | Passwords that no reviewer has decided on yet |  |
+| `%reported%` | People who reported an email, if that is known |  |
+| `%table%` | The numbers of the finding as a table |  |
+| `%departments%` | The numbers by department as a table. Small departments are put together |  |
+| `%service%` | Name of the service | `siphon:service` |
+| `%services%` | Names of the services with the same password | `siphon:reuse` |
+| `%questions%` | What the forms asked | `siphon:data` |
+| `%first_password%` | Time from the first email to the first password | `siphon:reporting` |
+| `%first_report%` | Time from the first email to the first report | `siphon:reporting` |
+| `%before_report%` | People who gave a password before the first report | `siphon:reporting` |

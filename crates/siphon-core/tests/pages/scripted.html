@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+<head>
+<title>Portal</title>
+<script src="js/app.js"></script>
+<script>window.config = {"api": "/v1", "text": "a<b"}; if (1 < 2) { start("{{ row.title }}"); }</script>
+</head>
+<body onload="start()">
+<div id="app">
+<input type="text" id="user" placeholder="Login" onkeyup="check(this)">
+<input type="password" id="secret" placeholder="Password">
+<a href="javascript:send()" class="button">Next</a>
+</div>
+</body>
+</html>

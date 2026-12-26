@@ -1,0 +1,142 @@
+[
+  {
+    "program": "curl, only the head",
+    "visits": [
+      {
+        "after_ms": 0,
+        "method": "HEAD",
+        "page": 1,
+        "user_agent": "curl/8.23.0"
+      }
+    ],
+    "marks": [
+      "program"
+    ]
+  },
+  {
+    "program": "curl",
+    "visits": [
+      {
+        "after_ms": 0,
+        "method": "GET",
+        "page": 1,
+        "user_agent": "curl/8.23.0"
+      }
+    ],
+    "marks": [
+      "program"
+    ]
+  },
+  {
+    "program": "curl, several pages at once",
+    "visits": [
+      {
+        "after_ms": 0,
+        "method": "GET",
+        "page": 1,
+        "user_agent": "curl/8.23.0"
+      },
+      {
+        "after_ms": 0,
+        "method": "GET",
+        "page": 2,
+        "user_agent": "curl/8.23.0"
+      },
+      {
+        "after_ms": 0,
+        "method": "GET",
+        "page": 3,
+        "user_agent": "curl/8.23.0"
+      }
+    ],
+    "marks": [
+      "program",
+      "program",
+      "program"
+    ]
+  },
+  {
+    "program": "Python",
+    "visits": [
+      {
+        "after_ms": 0,
+        "method": "GET",
+        "page": 1,
+        "user_agent": "Python-urllib/3.14"
+      }
+    ],
+    "marks": [
+      "program"
+    ]
+  },
+  {
+    "program": "Chromium without a window",
+    "visits": [
+      {
+        "after_ms": 0,
+        "method": "GET",
+        "page": 1,
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36"
+      }
+    ],
+    "marks": [
+      "program"
+    ]
+  },
+  {
+    "program": "Firefox without a window",
+    "visits": [
+      {
+        "after_ms": 0,
+        "method": "GET",
+        "page": 1,
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0"
+      }
+    ],
+    "marks": [
+      ""
+    ]
+  },
+  {
+    "program": "curl, only the head, under the name of a browser",
+    "visits": [
+      {
+        "after_ms": 0,
+        "method": "HEAD",
+        "page": 1,
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0"
+      }
+    ],
+    "marks": [
+      "head"
+    ]
+  },
+  {
+    "program": "curl, several pages at once, under the name of a browser",
+    "visits": [
+      {
+        "after_ms": 0,
+        "method": "GET",
+        "page": 1,
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0"
+      },
+      {
+        "after_ms": 0,
+        "method": "GET",
+        "page": 2,
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0"
+      },
+      {
+        "after_ms": 0,
+        "method": "GET",
+        "page": 3,
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0"
+      }
+    ],
+    "marks": [
+      "pages",
+      "pages",
+      "pages"
+    ]
+  }
+]

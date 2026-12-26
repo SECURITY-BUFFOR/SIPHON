@@ -1,0 +1,12 @@
+target/
+node_modules/
+web/dist/
+data/
+deploy/*.env
+deploy/.env
+deploy/proxy/.env
+deploy/proxy/authority/
+deploy/backups/
+*.siphonbak
+test-results/
+.superpowers/

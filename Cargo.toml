@@ -1,0 +1,95 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.8.0"
+edition = "2024"
+rust-version = "1.89"
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+aes-gcm = { version = "0.10", features = ["std"] }
+anyhow = "1"
+argon2 = { version = "0.5", features = ["std"] }
+axum-server = { version = "0.9", default-features = false }
+axum = { version = "0.8", features = ["macros", "json", "query", "multipart", "ws"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+clap = { version = "4", features = ["derive", "env"] }
+cookie = { version = "0.18", features = ["percent-encode"] }
+dotenvy = "0.15"
+ed25519-dalek = "3"
+flate2 = "1"
+form_urlencoded = "1"
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+idna = "1"
+# Emails as Outlook saves them.
+cfb = "0.17"
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+maxminddb = "0.34"
+mime_guess = "2"
+password-hash = { version = "0.5", features = ["std"] }
+pbkdf2 = { version = "0.12", features = ["simple"] }
+rand = "0.8"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
+encoding_rs = "0.8"
+csv = "1"
+html-escape = "0.3"
+# Never with its feature `tracing`: that writes passwords into the log.
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "webpki-roots", "hostname", "ring"] }
+lol_html = "3"
+regex = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+redis = { version = "0.27", features = ["tokio-comp", "connection-manager"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"] }
+rust_xlsxwriter = { version = "0.107", default-features = false, features = ["chrono"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "prefer-post-quantum", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+sha3 = "0.10"
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate"] }
+subtle = "2"
+tar = "0.4"
+tempfile = "3"
+thiserror = "2"
+time = "0.3"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+tokio-tungstenite = { version = "0.29", default-features = false }
+tokio-util = { version = "0.7", features = ["io"] }
+totp-rs = { version = "5", features = ["otpauth", "qr"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace", "fs", "compression-gzip", "normalize-path", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+unicode-normalization = "0.1"
+urlencoding = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+webpki-roots = "1"
+x509-parser = "0.18"
+zeroize = { version = "1", features = ["derive"] }
+
+siphon-agent = { path = "crates/siphon-agent" }
+siphon-config = { path = "crates/siphon-config" }
+siphon-core = { path = "crates/siphon-core" }
+siphon-crypto = { path = "crates/siphon-crypto" }
+siphon-db = { path = "crates/siphon-db" }
+siphon-http = { path = "crates/siphon-http" }
+siphon-protocol = { path = "crates/siphon-protocol" }
+
+# Password hashing (Argon2id) is far too slow without optimisation; keep debug builds and
+# tests usable.
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

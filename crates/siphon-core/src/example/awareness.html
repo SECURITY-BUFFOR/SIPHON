@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>This was a security exercise - {{company.name}}</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px 16px; font: 16px/1.5 system-ui, sans-serif; color: #1f2933; background: #f3f5f7; }
+main { max-width: 38rem; margin: 0 auto; padding: 32px; background: #ffffff; border: 1px solid #d5dbe1; border-top: 4px solid {{company.colour}}; }
+.logo { display: block; max-width: 180px; max-height: 48px; margin-bottom: 24px; }
+h1 { margin: 0 0 8px; font-size: 1.5rem; line-height: 1.25; }
+h2 { margin: 24px 0 8px; font-size: 1.125rem; }
+p { margin: 0 0 16px; }
+ul { margin: 0; padding-left: 20px; }
+li { margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<main>
+<img class="logo" src="{{company.logo}}" alt="">
+<h1>This was a security exercise</h1>
+<p>The email and the pages you just saw were made for {{company.name}} to practise how to recognise deception.</p>
+<h2>What to do now</h2>
+<ul>
+<li>If you typed your password, change it, also wherever else you use it.</li>
+<li>If you have questions, write to {{company.support_address}}.</li>
+</ul>
+<h2>How to recognise it next time</h2>
+<ul>
+<li>Look at the address of the page before you sign in. Is it really the one your company uses?</li>
+<li>Be careful when a questionnaire, a parcel or a prize asks for your password.</li>
+<li>Open pages you know from your bookmarks and not from a link in an email.</li>
+<li>If something seems odd, report it. It is better to ask once too often.</li>
+</ul>
+</main>
+</body>
+</html>

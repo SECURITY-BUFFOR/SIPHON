@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body style="margin: 0; padding: 24px 12px; background: #f3f5f7;">
+<table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" style="max-width: 560px; margin: 0 auto; background: #ffffff; border: 1px solid #d5dbe1; border-top: 4px solid {{ company.colour }};">
+<tr>
+<td style="padding: 32px; font: 16px/1.5 Arial, sans-serif; color: #1f2933;">
+<img src="{{ company.logo }}" alt="{{ company.name }}" style="display: block; max-width: 180px; max-height: 48px; margin-bottom: 24px;">
+<p>Hello {{ first_name }},</p>
+<p>we would like to know how you work best, in the office and at home. The questionnaire is short and takes about two minutes.</p>
+<p><a href="{{ link }}" style="display: inline-block; padding: 10px 20px; background: {{ company.colour }}; color: #ffffff; text-decoration: none;">Open the questionnaire</a></p>
+<p>Thank you for your help.</p>
+<p>{{ company.name }}</p>
+</td>
+</tr>
+</table>
+</body>
+</html>

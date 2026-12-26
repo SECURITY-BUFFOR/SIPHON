@@ -1,0 +1,17 @@
+[package]
+publish = false
+name = "siphon-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aes-gcm = { workspace = true, features = ["zeroize"] }
+base64.workspace = true
+hmac.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+sha3.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

@@ -1,0 +1,64 @@
+[package]
+publish = false
+name = "siphon-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Serves campaign pages for a SIPHON server"
+
+[[bin]]
+name = "siphon-agent"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+bytes = "1"
+chrono.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+http.workspace = true
+form_urlencoded.workspace = true
+http-body = "1"
+http-body-util.workspace = true
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+multer = "3"
+rand.workspace = true
+rcgen.workspace = true
+# The newest version whose SQLite the server's database library accepts beside it.
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustix = { version = "1", features = ["process", "thread"] }
+rustls.workspace = true
+rustls-native-certs = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+siphon-protocol.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url = "2"
+uuid.workspace = true
+webpki-roots.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+cookie.workspace = true
+flate2.workspace = true
+reqwest = { workspace = true, features = ["http2"] }
+siphon-config.workspace = true
+siphon-core.workspace = true
+siphon-crypto.workspace = true
+siphon-db = { workspace = true, features = ["testing"] }
+siphon-http.workspace = true
+tempfile.workspace = true
+tokio-tungstenite = { workspace = true, features = ["connect"] }
+totp-rs.workspace = true
+tower.workspace = true
+tower-http.workspace = true

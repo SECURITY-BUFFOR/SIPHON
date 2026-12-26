@@ -1,0 +1,14 @@
+# Build outputs and local state never go into images.
+target
+**/node_modules
+web/dist
+test-results
+data
+deploy
+scripts
+.git
+.superpowers
+.github
+**/.env
+**/*.env
+*.siphonbak

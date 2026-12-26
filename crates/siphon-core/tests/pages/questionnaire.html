@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>Ankieta: praca zdalna</title>
+<link rel="stylesheet" href="css/survey.css?v=3">
+<style>
+/* url(not-this.png) */
+.top { background: #fff url( 'img/top%20bar.png' ) no-repeat; }
+</style>
+</head>
+<body>
+<h1>Praca zdalna 😀 zażółć</h1>
+<img src="img/logo.png" srcset="img/logo.png 1x, img/logo@2x.png 2x" alt="Example Works">
+<p data-message>Uzupełnij ankietę.</p>
+<form method="post">
+<input type="hidden" name="csrf" value="1">
+<label for="name">Imi&#281; i&nbsp;nazwisko *</label> <input id="name" name="name">
+<label>E-mail: <input type="email" name="email"> <small>firmowy</small></label>
+<input type="number" name="years" aria-label="Lata pracy">
+<input type="date" name="since" placeholder="Od kiedy">
+<label for="more">Uwagi</label> <textarea id="more" name="more"><b>nic</b></textarea>
+<label for="team">Dział <select id="team" name="team"><option>IT<option>HR</select></label>
+<select multiple name="tools"><option>VPN</option><option>RDP</option></select>
+<fieldset><legend>Jak często?</legend>
+<label><input type="radio" name="often" value="1"> Codziennie</label>
+<label><input type="radio" name="often" value="2"> Rzadko</label>
+</fieldset>
+<label><input type="checkbox" name="agree" value="yes"> Zgadzam się</label>
+<label for="photo">Zdjęcie</label> <input type="file" id="photo" name="photo">
+<input type="image" name="go" src="img/go.png" alt="Dalej"><input type="reset" name="r">
+<input type="button" name="b" value="?"><input type="submit" name="s"><button name="t">Wyślij</button>
+</form>
+</body>
+</html>

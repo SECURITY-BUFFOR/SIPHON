@@ -1,0 +1,672 @@
+#!/usr/bin/env bash
+# Tests the installation in Docker: installs SIPHON from source in a throwaway copy of the
+# repository, updates it, installs it a second time and moves all data there with a backup, by the
+# commands of the documentation. In between it installs an agent on a machine of its own (a container)
+# with the command from SIPHON, and tries it out. Before all that, it does the same with the proxy in
+# deploy/proxy.
+#
+#   scripts/install-test.sh
+#   scripts/install-test.sh proxy    only the part with the proxy
+#
+# Uses ports 18100 to 18102, 18143 and 18144, and names of its own. Containers, volumes, the image and the copies
+# are removed at the end, also after a failure.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+work="$(mktemp -d)"
+export SIPHON_IMAGE="siphon-install-test:$$"
+export SIPHON_AGENT_IMAGE="siphon-agent-install-test:$$"
+machine="siphon-install-test-machine-$$" contained="siphon-install-test-agent-$$"
+axiom="siphon-install-test-axiom-$$" other="siphon-install-test-other-$$"
+listener=""
+export SIPHON_ADMIN=firstadmin SIPHON_PASSWORD="Install-Test-Pass-$$"
+
+clean_up() {
+  local status=$?
+  if [[ $status -ne 0 ]]; then
+    docker exec "$machine" tail -n 20 /tmp/agent.log 2>/dev/null || true
+    docker logs --tail 20 "$contained" 2>/dev/null || true
+  fi
+  [[ -z "$listener" ]] || kill "$listener" 2> /dev/null || true
+  docker rm -f "$contained" "$machine" "$axiom" "$other" > /dev/null 2>&1 || true
+  for copy in three four; do
+    [[ -s "$work/$copy/deploy/proxy/.env" ]] || continue
+    (
+      # Whatever .env says: the part for AXIOM adds nothing that has to be removed here.
+      export COMPOSE_FILE=docker-compose.yml COMPOSE_PROJECT_NAME="siphon-install-test-$$-$copy-proxy"
+      cd "$work/$copy/deploy/proxy"
+      [[ $status -eq 0 ]] || docker compose logs --tail 30
+      docker compose down --volumes
+    ) 2> /dev/null || true
+  done
+  docker network rm "$axiom" > /dev/null 2>&1 || true
+  for copy in refused one two three four; do
+    [[ -s "$work/$copy/deploy/.env" ]] || continue
+    if [[ $status -ne 0 ]]; then
+      (cd "$work/$copy/deploy" && docker compose logs --tail 30 siphon) || true
+    fi
+    (cd "$work/$copy/deploy" && docker compose down --volumes --remove-orphans) > /dev/null 2>&1 || true
+  done
+  # The backup folders belong to the user in the container, perhaps not to this one.
+  docker run --rm -v "$work:/work" postgres:16-alpine sh -c 'rm -rf /work/*' || true
+  docker image rm "$SIPHON_IMAGE" "$SIPHON_AGENT_IMAGE" > /dev/null 2>&1 || true
+  rm -rf "$work"
+  if [[ $status -eq 0 ]]; then echo "Installation test: passed"; else echo "Installation test: FAILED" >&2; fi
+}
+trap clean_up EXIT
+
+step() { echo "== $* ($SECONDS s)"; }
+fail() { echo "$*" >&2; exit 1; }
+
+# copy_of_repository <copy>: the installer never runs in the repository itself.
+copy_of_repository() {
+  mkdir "$work/$1"
+  git ls-files -z --cached --others --exclude-standard | tar --null -T - -c | tar -x -C "$work/$1"
+}
+
+# install <copy> <port> [arguments]
+install() {
+  local copy="$work/$1" port="$2"
+  shift 2
+  copy_of_repository "$(basename "$copy")"
+  COMPOSE_PROJECT_NAME="siphon-install-test-$$-$port" \
+    "$copy/deploy/install.sh" --host localhost --port "127.0.0.1:$port" "$@" < /dev/null
+}
+
+# request <port> <method> <path> [curl arguments]: the answer, or a failure for an error status.
+# The first installation answers HTTPS itself, the third one has a proxy: only their own authorities
+# are trusted here.
+request() {
+  local port="$1" method="$2" path="$3" jar="$work/cookies-$1" base="http://localhost:$1" authority=authority
+  shift 3
+  case "$port" in
+    18100) base="https://localhost:$port" ;;
+    18143) base="https://siphon.test:$port" authority=proxy-authority ;;
+  esac
+  curl -sS --cacert "$work/$authority.pem" --resolve siphon.test:18143:127.0.0.1 --fail-with-body -b "$jar" -c "$jar" \
+    -o "$work/answer" -X "$method" "$@" "$base$path" || { cat "$work/answer" >&2; fail " <- $method $path"; }
+  cat "$work/answer"
+}
+
+post() { request "$1" POST "$2" -H 'Content-Type: application/json' --data "$3"; }
+
+# Twice: administrator rights need an identity confirmed a moment ago.
+sign_in() {
+  local login="{\"username\": \"$SIPHON_ADMIN\", \"password\": \"$SIPHON_PASSWORD\"}"
+  post "$1" /api/v1/auth/login "$login" > /dev/null
+  post "$1" /api/v1/auth/login "$login" > /dev/null
+  post "$1" /api/v1/users/self/admin/enable '{}' > /dev/null
+}
+
+compose() { (cd "$work/$1/deploy" && shift && docker compose "$@"); }
+
+# field <path>: one value of the JSON on standard input, such as agent.id or 0.host.
+field() {
+  python3 -I -c '
+import json, sys
+value = json.load(sys.stdin)
+for part in sys.argv[1].split("."):
+    value = value[int(part)] if isinstance(value, list) else value[part]
+print(json.dumps(value) if isinstance(value, (bool, list, dict)) else value)' "$1"
+}
+
+on() { docker exec "$machine" "$@"; }
+
+# until_true <what> <command …>: waits up to half a minute.
+until_true() {
+  local what="$1"
+  shift
+  for _ in $(seq 60); do
+    if "$@"; then return; fi
+    sleep 0.5
+  done
+  fail "never happened: $what"
+}
+
+# ---- The proxy, in front of an installation of its own ----
+
+proxy_part() {
+  local host=siphon.test https=18143 http=18144 dir="$work/three/deploy/proxy"
+  local settings="$dir/.env" own="$work/own" said sums before pin
+  mkdir "$own" "$work/away"
+
+  # install_proxy <copy> [arguments]
+  install_proxy() {
+    local copy="$1"
+    shift
+    COMPOSE_PROJECT_NAME="siphon-install-test-$$-$copy" \
+      "$work/$copy/deploy/install.sh" --host "$host" --port 127.0.0.1:18102 --proxy "$@" < /dev/null
+  }
+  in_proxy() { (cd "$dir" && docker compose "$@"); }
+  begin_anew() { in_proxy up -d --wait --force-recreate > /dev/null 2>&1; }
+  answers_through() { through -fo /dev/null --cacert "$work/proxy-authority.pem" "https://$host:$https/" 2> /dev/null; }
+  through() { curl -sS --resolve "$host:$https:127.0.0.1" --resolve "$host:$http:127.0.0.1" "$@"; }
+
+  # An authority of a company, with another one below it that signs the certificates.
+  openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=Acme root" -addext keyUsage=critical,keyCertSign \
+    -keyout "$own/root.key" -out "$own/root.pem" 2> /dev/null
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=Acme servers" -keyout "$own/below.key" \
+    -out "$own/below.csr" 2> /dev/null
+  openssl x509 -req -in "$own/below.csr" -CA "$own/root.pem" -CAkey "$own/root.key" -days 30 \
+    -set_serial 2 -extfile <(printf '%s\n' basicConstraints=critical,CA:TRUE keyUsage=critical,keyCertSign \
+      subjectKeyIdentifier=hash authorityKeyIdentifier=keyid) -out "$own/below.pem" 2> /dev/null
+  # own_certificate <host>: a new key and its certificate with the chain, as siphon.key and siphon.pem.
+  own_certificate() {
+    openssl req -newkey rsa:2048 -nodes -subj "/O=Acme" -keyout "$dir/certs/siphon.key" \
+      -out "$own/server.csr" 2> /dev/null
+    openssl x509 -req -in "$own/server.csr" -CA "$own/below.pem" -CAkey "$own/below.key" -days 30 \
+      -set_serial "0x$(openssl rand -hex 8)" -extfile <(printf '%s\n' "subjectAltName=DNS:$1" \
+      subjectKeyIdentifier=hash authorityKeyIdentifier=keyid) 2> /dev/null \
+      | cat - "$own/below.pem" > "$dir/certs/siphon.pem"
+  }
+
+  step "A proxy that cannot work is refused before anything is written"
+  copy_of_repository three
+  for script in install.sh update.sh proxy/example-certs.sh proxy/check-certs.sh; do
+    said="$(cd "$work/three" && "deploy/$script" --help)" || fail "$script does not explain itself"
+    [[ "$said" == *"deploy/$script"* && "$said" != *'set -e'* ]] || fail "$script says: $said"
+  done
+  # refused <reason> [arguments]
+  refused() {
+    local reason="$1" said
+    shift
+    if said="$(install_proxy three "$@" 2>&1)"; then
+      fail "installed, although: $reason"
+    fi
+    grep -q -- "$reason" <<< "$said" || fail "no good reason: $said"
+    [[ ! -e "$work/three/deploy/app.env" ]] || fail "settings were written, although: $reason"
+  }
+  refused 'without --local and --no-tls' --local
+  refused 'without --local and --no-tls' --no-tls
+  refused 'needs a full name' --host 192.0.2.7
+  # Docker finds SIPHON's own services under such names.
+  refused 'needs a full name' --host siphon
+  echo 'HTTPS_PORT=https' > "$settings"
+  refused '"https" is not a port'
+  # As people write it, also in an editor that leaves out the end of the last line.
+  printf 'HTTP_PORT="%s"\r\nSIPHON_LETSENCRYPT=""\nHTTPS_PORT=%s # not the usual one' $http $https > "$settings"
+  python3 -I -c "import socket, time; s = socket.create_server(('127.0.0.1', $https)); time.sleep(300)" &
+  listener=$!
+  until_true "the port is taken" bash -c ": <> /dev/tcp/127.0.0.1/$https" 2> /dev/null
+  refused "port $https"
+  kill $listener
+  wait $listener 2> /dev/null || true
+  listener=""
+  own_certificate other.test
+  refused "not for $host"
+  own_certificate "$host"
+  openssl genpkey -algorithm RSA -out "$dir/certs/siphon.key" 2> /dev/null
+  refused 'does not belong to'
+  mv "$dir/certs/siphon.key" "$work/away/"
+  refused 'siphon.key is missing'
+  mv "$dir/certs/siphon.pem" "$work/away/"
+
+  step "Install with the proxy and example certificates"
+  install_proxy three | tee "$work/said"
+  grep -q 'copy of deploy/proxy/certs' "$work/said" || fail "it does not say that the key of the proxy is in no backup"
+  for line in "PUBLIC_URL=https://$host:$https" "ALLOWED_HOSTS=$host" SECURE_SSL_REDIRECT=true USE_X_FORWARDED_FOR=true; do
+    grep -qx "$line" "$work/three/deploy/app.env" || fail "not in app.env: $line"
+  done
+  cp "$dir/authority/authority.pem" "$work/proxy-authority.pem"
+  openssl verify -x509_strict -purpose sslserver -verify_hostname "$host" -CAfile "$work/proxy-authority.pem" \
+    "$dir/certs/siphon.pem" || fail "not every program accepts the certificate"
+  if through "https://$host:$https/" > /dev/null 2>&1; then fail "the certificate is trusted without the authority"; fi
+  request $https GET / | grep -q '<div id="app">' || fail "the web app is missing"
+  to="$(through -o /dev/null -w '%{http_code} %{redirect_url}' "http://$host:$http/login?next=%2Fa")"
+  [[ "$to" == "308 https://$host:$https/login?next=%2Fa" ]] || fail "HTTP leads to: $to"
+  sign_in $https
+  company="$(post $https /api/v1/companies '{"name": "Acme", "time_zone": "Europe/Warsaw"}' | field id)"
+  request $https PUT "/api/v1/companies/$company/logo" -F "file=@$work/logo.png" > /dev/null
+  request $https GET "/api/v1/companies/$company/logo" | cmp - "$work/logo.png"
+
+  step "Keys are for their owner only, and no file is written twice"
+  for file in certs/siphon.key authority/authority.key; do
+    [[ "$(stat -c %a "$dir/$file")" == 600 ]] || fail "$file can be read by others"
+  done
+  for file in .env certs/siphon.key certs/siphon.pem authority/authority.key; do
+    git check-ignore -q "deploy/proxy/$file" || fail "$file could be committed"
+  done
+  if in_proxy exec -T caddy sh -c 'touch /certs/siphon.pem' 2> /dev/null; then fail "the proxy can change certificates"; fi
+  if in_proxy exec -T caddy sh -c 'cat /certs/*uthority* /certs/*/*uthority*' 2> /dev/null; then fail "the proxy sees the authority"; fi
+  sums="$(cd "$dir" && sha256sum certs/* authority/*)"
+  "$dir/example-certs.sh" > /dev/null
+  [[ "$(cd "$dir" && sha256sum certs/* authority/*)" == "$sums" ]] || fail "a file was written again"
+
+  step "An agent connects through the proxy"
+  docker build -q --target agent -t "$SIPHON_AGENT_IMAGE" "$work/three" > /dev/null
+  made="$(post $https /api/v1/agents '{"name": "Machine 3"}')"
+  agent="$(field agent.id <<< "$made")"
+  setup="$(field setup.command <<< "$made")"
+  docker run -d --name "$contained" --network "siphon-install-test-$$-three_default" \
+    -e SIPHON_SERVER="https://$host:$https" -e SIPHON_CODE="$(grep -oE '[a-z2-7]{5}(-[a-z2-7]{5}){3}' <<< "$setup")" \
+    -e SIPHON_PIN="$(pin_in "$setup")" "$SIPHON_AGENT_IMAGE" > /dev/null
+  connected() { docker exec "$contained" siphon-agent status > /dev/null 2>&1; }
+  until_true "the agent is connected" connected
+  shown="$(request $https GET "/api/v1/agents/$agent" | field seen_address)"
+  [[ "$shown" == "$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$contained")" ]] \
+    || fail "the address of the agent is lost on the way: $shown"
+
+  step "SIPHON starts anew behind the proxy, as after an update"
+  siphon_address() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(compose three ps -q siphon)"; }
+  before="$(siphon_address)"
+  compose three rm -sf siphon
+  # Something else gets the address that it had.
+  docker run -d --name "$other" --network "siphon-install-test-$$-three_default" postgres:16-alpine sleep infinity > /dev/null
+  # From here on it would sign in whoever a proxy names. This proxy names nobody.
+  echo REMOTE_USER_AUTH_ENABLED=true >> "$work/three/deploy/app.env"
+  compose three up -d --wait siphon
+  [[ "$(siphon_address)" != "$before" ]] || fail "it has its old address, so this proves nothing"
+  until_true "the proxy finds it" answers_through
+  said="$(through --cacert "$work/proxy-authority.pem" -H 'Content-Type: application/json' --data '{}' \
+    -H "Remote-User: $SIPHON_ADMIN" "https://$host:$https/api/v1/auth/login/remoteuser")"
+  grep -q 'did not identify a user' <<< "$said" || fail "people can say themselves who they are: $said"
+  until_true "the agent is connected again" connected
+
+  step "A renewed certificate for the same key: the agent goes on"
+  mv "$dir/certs/siphon.pem" "$work/away/renewed.pem"
+  "$dir/example-certs.sh"
+  if cmp -s "$dir/certs/siphon.pem" "$work/away/renewed.pem"; then fail "it is the old certificate"; fi
+  begin_anew
+  until_true "the agent is connected again" connected
+  request $https GET / > /dev/null
+
+  step "An own certificate with a new key: the agent says so, and the command from SIPHON helps"
+  own_certificate "$host"
+  # As the guide says: looked at before they are put in place.
+  said="$(cd "$dir" && ./check-certs.sh certs/siphon.pem certs/siphon.key)" || fail "a good certificate is refused: $said"
+  grep -q "is for $host" <<< "$said" || fail "the check does not say what it is for: $said"
+  "$dir/example-certs.sh" | grep -q 'certs/siphon.pem is there and stays' || fail "it does not say what it leaves"
+  begin_anew
+  # Only the root is known here, so the proxy has to send the chain.
+  cp "$own/root.pem" "$work/proxy-authority.pem"
+  request $https GET / > /dev/null
+  names_the_key() { { docker exec "$contained" siphon-agent status 2>&1 || true; } | grep -q 'uses another key'; }
+  until_true "the agent names the cause" names_the_key
+  pin="$(pin_in "$(request $https GET /api/v1/agents/update-command | field command)")"
+  docker exec "$contained" siphon-agent trust "https://$host:$https" --pin "$pin"
+  docker restart "$contained" > /dev/null
+  until_true "the agent is connected again" connected
+  docker rm -f "$contained" > /dev/null
+
+  step "Without its certificate the proxy says what is missing"
+  mv "$dir/certs/siphon.pem" "$work/away/own.pem"
+  before="$(date +%s)"
+  in_proxy restart > /dev/null 2>&1
+  names_the_file() { in_proxy logs --since "$before" caddy 2>&1 | grep -q 'siphon.pem: no such file'; }
+  until_true "the proxy names the file" names_the_file
+
+  step "With a certificate for another name it asks nobody for a better one, and the check says what is wrong"
+  "$dir/check-certs.sh" > /dev/null 2>&1 && fail "the check misses that there is no certificate"
+  mv "$dir/certs/siphon.key" "$work/away/own.key"
+  own_certificate other.test
+  before="$(date +%s)"
+  in_proxy restart > /dev/null 2>&1
+  tried() { in_proxy logs --since "$before" caddy 2>&1 | grep -q 'https://127.0.0.1:1/'; }
+  until_true "it looks for another certificate where nobody is" tried
+  if in_proxy logs --since "$before" caddy 2>&1 | grep -qiE 'letsencrypt|zerossl'; then fail "it asks an authority on the internet"; fi
+  # It serves with this one all the same, so browsers warn: healthy, but not right.
+  if answers_through; then fail "browsers do not notice"; fi
+  for check in check-certs example-certs; do
+    if said="$("$dir/$check.sh" 2>&1)"; then fail "$check.sh finds nothing wrong"; fi
+    grep -q "siphon.pem is not for $host" <<< "$said" || fail "$check.sh says: $said"
+  done
+  mv "$work/away/own.key" "$dir/certs/siphon.key"
+  mv "$work/away/own.pem" "$dir/certs/siphon.pem"
+  begin_anew
+  request $https GET / > /dev/null
+  "$dir/check-certs.sh" || fail "the check refuses the certificate in use"
+
+  step "Let's Encrypt only with an email address, and nobody else then"
+  read_by_caddy() { in_proxy run --rm --no-deps -T caddy caddy adapt --config /etc/caddy/Caddyfile 2> /dev/null; }
+  said="$(read_by_caddy)"
+  if grep -qiE 'letsencrypt|zerossl|email' <<< "$said"; then fail "it would ask Let's Encrypt without being told to"; fi
+  # Some certificates name a server that knows whether they were withdrawn. Caddy would ask it.
+  grep -q '"disable_ocsp_stapling":true' <<< "$said" || fail "it asks the authority of a certificate about it"
+  said="$(SIPHON_LETSENCRYPT=anna@example.com read_by_caddy)"
+  grep -q '"email":"anna@example.com"' <<< "$said" || fail "the email address is missing: $said"
+  [[ "$(grep -oE 'https://[^"]+' <<< "$said" | grep -v "^https://$host" | sort -u)" == https://acme-v02.api.letsencrypt.org/directory ]] \
+    || fail "it would ask somebody else: $said"
+  if grep -q '/certs/' <<< "$said"; then fail "it needs the files, too: $said"; fi
+
+  step "AXIOM on the same machine"
+  docker network create "$axiom" > /dev/null
+  # It says what arrives, as AXIOM would see it.
+  docker run -d --name "$axiom" --network "$axiom" --network-alias axiom -v "$own/root.pem:/root.pem:ro" \
+    python:3-alpine python -c '
+import http.server, json
+class Answer(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        size = left = int(self.headers.get("Content-Length") or 0)
+        while left:
+            got = len(self.rfile.read(min(left, 1 << 20)))
+            if not got: return
+            left -= got
+        said = {name.lower(): value for name, value in self.headers.items()}
+        self.send_response(200); self.end_headers()
+        self.wfile.write(json.dumps({**said, "size": size}).encode())
+    do_POST = do_GET
+    def log_message(self, *_): pass
+http.server.ThreadingHTTPServer(("", 8000), Answer).serve_forever()' > /dev/null
+  printf 'COMPOSE_FILE=docker-compose.yml:axiom.yml\nAXIOM_HOST=axiom.test\nAXIOM_NETWORK=%s\n' "$axiom" >> "$settings"
+  sums="$(sha256sum "$dir"/certs/siphon.*)"
+  "$dir/example-certs.sh"
+  [[ "$(sha256sum "$dir"/certs/siphon.*)" == "$sums" ]] || fail "the own certificate was replaced"
+  in_proxy up -d --wait
+  to_axiom() {
+    curl -sS --cacert "$dir/authority/authority.pem" --resolve "axiom.test:$https:127.0.0.1" "$@" "https://axiom.test:$https/api"
+  }
+  said="$(to_axiom -H 'X-Forwarded-For: 192.0.2.99' -H 'Remote-User: anna')"
+  [[ "$(field host <<< "$said") $(field x-forwarded-proto <<< "$said")" == "axiom.test:$https https" ]] || fail "AXIOM gets: $said"
+  if grep -q '192.0.2.99' <<< "$said"; then fail "a client can make up its address: $said"; fi
+  if grep -q 'anna' <<< "$said"; then fail "people can say themselves who they are: $said"; fi
+  truncate -s 200000000 "$work/large"
+  [[ "$(to_axiom -X POST -T "$work/large" | field size)" == 200000000 ]] || fail "200 MB do not arrive"
+  truncate -s 220000000 "$work/large"
+  [[ "$(to_axiom -X POST -T "$work/large" -o /dev/null -w '%{http_code}')" == 413 ]] || fail "there is no limit for uploads"
+  request $https GET / > /dev/null
+  # The plugin in AXIOM asks SIPHON under its usual name, and knows the authority.
+  docker exec "$axiom" python -c "
+import ssl, urllib.request
+known = ssl.create_default_context(cafile='/root.pem')
+print(urllib.request.urlopen('https://$host:$https/api/public/utils/healthcheck', context=known).status)" | grep -qx 200 \
+    || fail "AXIOM does not reach SIPHON through the proxy"
+
+  step "On another server with the files of this one, after an installation that was interrupted"
+  in_proxy down
+  compose three stop
+  copy_of_repository four
+  cp -a "$dir/.env" "$dir/certs" "$dir/authority" "$work/four/deploy/proxy/"
+  if SIPHON_PASSWORD=short install_proxy four; then fail "installed with a password that is too short"; fi
+  if said="$(install_proxy four 2>&1)"; then fail "installed over an installation"; fi
+  # What it says is what helps.
+  compose four up -d --wait
+  compose four exec -T -e SIPHON_PASSWORD siphon siphon user create --username "$SIPHON_ADMIN" --superuser < /dev/null
+  said="$(sed -n 's/^ *\(cd deploy\/proxy && .*\)$/\1/p' <<< "$said")"
+  [[ -n "$said" ]] || fail "it does not say how to start the proxy"
+  (cd "$work/four" && bash -c "$said")
+  rm "$work/cookies-$https"
+  sign_in $https
+  # Agents know SIPHON by this key.
+  cmp "$dir/certs/siphon.key" "$work/four/deploy/proxy/certs/siphon.key"
+}
+
+# pin_in <text>: the key that an agent is to accept.
+pin_in() { grep -oE 'sha256//[A-Za-z0-9+/=]+' <<< "$1" | head -1; }
+
+base64 -d > "$work/logo.png" <<< iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+proxy_part
+[[ "${1:-}" != proxy ]] || exit 0
+
+step "A host name with https:// is refused before anything is written"
+copy_of_repository refused
+for host in https://siphon.example.com siphon.example.com/login; do
+  if refused="$(COMPOSE_PROJECT_NAME="siphon-install-test-$$-refused" \
+    "$work/refused/deploy/install.sh" --host "$host" --port 127.0.0.1:18102 < /dev/null 2>&1)"; then
+    fail "installed with the wrong host name $host"
+  fi
+  grep -q 'without https://' <<< "$refused" || fail "no good reason: $refused"
+done
+[[ ! -e "$work/refused/deploy/app.env" ]] || fail "settings were written for a wrong host name"
+
+step "Install from source, with a local certificate"
+install one 18100 --local
+compose one exec -T siphon siphon local-ca > "$work/authority.pem"
+if curl -sS "https://localhost:18100/" > /dev/null 2>&1; then
+  fail "the certificate is trusted without the authority"
+fi
+grep -qx 'PUBLIC_URL=https://localhost:18100' "$work/one/deploy/app.env" || fail "wrong public address"
+request 18100 GET / | grep -q '<div id="app">' || fail "the web app is missing"
+sign_in 18100
+company="$(post 18100 /api/v1/companies '{"name": "Acme", "time_zone": "Europe/Warsaw"}' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+[[ -n "$company" ]] || fail "no company was created"
+request 18100 PUT "/api/v1/companies/$company/logo" -F "file=@$work/logo.png" > /dev/null
+compose one exec -T siphon siphon check
+
+step "Secrets are only readable by the owner, and a second installation is refused"
+for file in .env app.env; do
+  [[ "$(stat -c %a "$work/one/deploy/$file")" == 600 ]] || fail "$file can be read by others"
+done
+if (cd "$work/one" && deploy/install.sh --host localhost < /dev/null); then
+  fail "installed over an installation"
+fi
+
+step "Update"
+"$work/one/deploy/update.sh"
+request 18100 GET "/api/v1/companies/$company" | grep -q '"Acme"' || fail "company lost by the update"
+backup="$(compose one exec -T siphon sh -c 'ls /backups/*.siphonbak' | tail -1)"
+[[ -n "$backup" ]] || fail "the update made no backup"
+
+step "An agent on another machine: nothing is left behind when it cannot be set up"
+network="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$(compose one ps -q siphon)")"
+# On a real machine ports below 1024 need a right; Docker gives it to everybody otherwise.
+docker run -d --name "$machine" --network "$network" --sysctl net.ipv4.ip_unprivileged_port_start=1024 \
+  debian:bookworm-slim sleep infinity > /dev/null
+on sh -c 'apt-get -qq update && apt-get -qq install -y --no-install-recommends curl file procps socat sudo' > /dev/null 2>&1
+# The address of SIPHON is https://localhost:18100 in this test, so it has to be that here, too.
+docker exec -d "$machine" socat TCP-LISTEN:18100,fork,reuseaddr,bind=127.0.0.1 TCP:siphon:8100
+made="$(post 18100 /api/v1/agents '{"name": "Machine 1"}')"
+agent="$(field agent.id <<< "$made")"
+setup="$(field setup.command <<< "$made")"
+code="$(grep -oE '[a-z2-7]{5}(-[a-z2-7]{5}){3}' <<< "$setup")"
+
+nothing_there() {
+  on sh -c 'ls -A /usr/local/bin; ls -d /var/lib/siphon-agent; id siphon-agent; grep ^siphon-agent: /etc/group' 2> /dev/null | grep -q . \
+    && fail "something was left behind"
+  return 0
+}
+if said="$(on sh -c "${setup//$code/aaaaa-aaaaa-aaaaa-aaaaa}" 2>&1)"; then fail "a wrong code was accepted"; fi
+grep -q 'This code is not valid any more' <<< "$said" || fail "no good reason: $said"
+nothing_there
+if said="$(docker exec -u nobody "$machine" sh -c "${setup/sudo sh/sh}" 2>&1)"; then fail "installed without root"; fi
+grep -q 'sudo' <<< "$said" || fail "no good reason: $said"
+nothing_there
+# Somebody ends it while it waits for SIPHON: here a program that never gets an answer.
+docker exec -i "$machine" sh -c 'mkdir /tmp/slow && cat > /tmp/slow/curl && chmod 755 /tmp/slow/curl' << 'EOF'
+#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+printf '#!/bin/sh\n[ "$1" = --version ] || { touch /tmp/waits; sleep 30; }\n' > "$2"
+EOF
+docker cp -q "$work/one/crates/siphon-agent/install.sh" "$machine:/tmp/install.sh"
+for signal in INT TERM HUP; do
+  said="$(on sh -c "rm -f /tmp/waits; PATH=/tmp/slow:\$PATH timeout -s $signal 1 sh /tmp/install.sh https://siphon.test aaaaa" 2>&1)" \
+    && fail "it goes on after $signal"
+  on test -e /tmp/waits || fail "it did not come to that: $said"
+  grep -q 'Nothing was changed' <<< "$said" || fail "it does not say what is left after $signal: $said"
+  nothing_there
+done
+
+step "The command from SIPHON installs the agent and starts nothing"
+said="$(on sh -c "$setup" 2>&1)" || fail "$said"
+grep -q 'sudo siphon-agent run' <<< "$said" || fail "it does not say how to start: $said"
+[[ "$(on stat -c '%U %a' /var/lib/siphon-agent)" == 'siphon-agent 700' ]] || fail "others can read the agent's folder"
+if on pgrep siphon-agent; then fail "the agent was started"; fi
+if on sh -c 'grep -rls siphon /etc/systemd /etc/init.d /etc/cron* /var/spool/cron 2> /dev/null'; then
+  fail "something would start the agent by itself"
+fi
+
+start_agent() { docker exec -d "$machine" sh -c 'exec sudo siphon-agent run >> /tmp/agent.log 2>&1'; }
+is_online() { [[ "$(request 18100 GET "/api/v1/agents/$1" | field online)" == "${2:-true}" ]]; }
+start_agent
+until_true "the agent is online" is_online "$agent"
+pid="$(on pgrep -x siphon-agent)"
+uid="$(on id -u siphon-agent)"
+[[ "$(on awk '/^Uid:/ {print $2, $3, $4, $5}' "/proc/$pid/status")" == "$uid $uid $uid $uid" ]] \
+  || fail "the agent does not run as its own user"
+[[ "$(on awk '/^Cap(Eff|Prm):/ {print $2}' "/proc/$pid/status" | sort -u)" == 0000000000000400 ]] \
+  || fail "the agent may do more than open low ports"
+[[ "$(on awk '/^Max open files/ {print $4}' "/proc/$pid/limits")" -ge 4096 ]] || fail "too few open files are allowed"
+
+step "Its test page answers over HTTPS on port 443, also without SIPHON"
+me="$(request 18100 GET /api/v1/users/self | field id)"
+request 18100 PUT "/api/v1/companies/$company/members/$me" -H 'Content-Type: application/json' \
+  --data '{"roles": ["operator"]}' > /dev/null
+engagement="$(post 18100 "/api/v1/companies/$company/engagements" '{"name": "Staff test"}' | field id)"
+request 18100 PATCH "/api/v1/engagements/$engagement" -H 'Content-Type: application/json' --data '{
+  "approver": {"name": "Anna Kowalska", "role": "CISO", "contact": "anna@acme.com"},
+  "emergency_contact": {"name": "Service desk", "contact": "+48 22 555 01 00"}}' > /dev/null
+request 18100 PUT "/api/v1/engagements/$engagement/scope" -H 'Content-Type: application/json' --data "{
+  \"domains\": [\"acme.com\"], \"starts_on\": \"$(date -d '-2 days' +%F)\", \"ends_on\": \"$(date -d '+30 days' +%F)\"}" > /dev/null
+echo '%PDF-1.4 signed' > "$work/signed.pdf"
+request 18100 POST "/api/v1/engagements/$engagement/authorizations" \
+  -H "X-CSRFToken: $(awk '$6 == "siphon_csrf" {print $7}' "$work/cookies-18100")" -F "file=@$work/signed.pdf" > /dev/null
+
+# As the documentation says it for trying things out.
+openssl req -x509 -newkey rsa:3072 -nodes -days 30 -keyout "$work/pages.key" -out "$work/pages.pem" \
+  -subj "/CN=pages.test" -addext "subjectAltName=DNS:pages.test" 2> /dev/null
+# address_on <agent> <port> [scenario]: a web address with that certificate; prints its id.
+address_on() {
+  local id shows=null
+  [[ -z "${3:-}" ]] || shows="\"$3\""
+  id="$(post 18100 "/api/v1/engagements/$engagement/addresses" \
+    "{\"agent\": \"$1\", \"host\": \"pages.test\", \"port\": $2, \"test_scenario\": $shows}" | field id)"
+  request 18100 PUT "/api/v1/engagements/$engagement/addresses/$id/certificate" \
+    -H "X-CSRFToken: $(awk '$6 == "siphon_csrf" {print $7}' "$work/cookies-18100")" \
+    -F "chain=@$work/pages.pem" -F "key=@$work/pages.key" > /dev/null
+  echo "$id"
+}
+test_of() { request 18100 GET "/api/v1/engagements/$engagement/addresses/$1/test"; }
+docker cp -q "$work/pages.pem" "$machine:/tmp/pages.pem"
+# browse <link> [curl arguments]: as a person's browser that knows the certificate.
+browse() {
+  local link="$1"
+  shift
+  on curl -fsSL --cacert /tmp/pages.pem -b /tmp/jar -c /tmp/jar \
+    --resolve pages.test:443:127.0.0.1 --resolve pages.test:8443:127.0.0.1 "$@" "$link" 2> /dev/null
+}
+answers() { browse "$1" | grep -q 'Type anything'; }
+address="$(address_on "$agent" 443)"
+link="$(test_of "$address" | field link)"
+[[ "$link" == https://pages.test/* ]] || fail "a strange link: $link"
+until_true "the test page answers" answers "$link"
+
+compose one stop siphon
+answers "$link" || fail "the page is gone without SIPHON"
+browse "$link" --data 'answer=hello' | grep -q 'It works' || fail "the form does not work without SIPHON"
+compose one up -d --wait
+arrived() { test_of "$address" | grep -q '"submitted"'; }
+until_true "what was sent meanwhile arrives" arrived
+
+step "After a crash the agent goes on when somebody starts it"
+on pkill -9 -x siphon-agent
+until_true "SIPHON notices" is_online "$agent" false
+sleep 2
+if on pgrep -x siphon-agent; then fail "the agent came back by itself"; fi
+start_agent
+until_true "the agent is online again" is_online "$agent"
+until_true "the test page answers again" browse "$link"
+
+step "The same script updates the agent, and does not replace it"
+until_true "the agent says that it is connected" on sh -c 'sudo siphon-agent status > /tmp/status'
+status="$(on cat /tmp/status)"
+if said="$(on sh -c "$setup" 2>&1)"; then fail "installed over an agent"; fi
+grep -q 'agent of https://localhost:18100 already' <<< "$said" || fail "no good reason: $said"
+update="$(request 18100 GET /api/v1/agents/update-command | field command)"
+on sh -c "$update" || fail "the update does not work"
+[[ "$(on sh -c 'sudo siphon-agent status || true' | grep -E '^(Server|Agent):')" == "$(grep -E '^(Server|Agent):' <<< "$status")" ]] \
+  || fail "the update changed the agent"
+
+step "When SIPHON's certificate has another key, the command for an update helps"
+on sudo siphon-agent trust https://localhost:18100 --pin 'sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+on pkill -x siphon-agent
+until_true "SIPHON notices" is_online "$agent" false
+start_agent
+says_another_key() { on sh -c 'sudo siphon-agent status || true' 2>&1 | grep -q 'uses another key'; }
+until_true "the agent names the cause" says_another_key
+on sh -c "$update" || fail "the update does not work"
+on pkill -x siphon-agent
+sleep 1
+start_agent
+until_true "the agent is online again" is_online "$agent"
+request 18100 GET /agent/siphon-agent-aarch64 > /dev/null
+docker cp -q "$work/answer" "$machine:/tmp/arm"
+on file /tmp/arm | grep 'ARM aarch64' | grep -q 'static' || fail "not a static ARM program: $(on file /tmp/arm)"
+
+step "The agent is removed from its machine, but not while only it has results"
+uninstall() { on sudo siphon-agent uninstall "$@" 2>&1; }
+end_agent() { on pkill -x siphon-agent; until_true "the agent has ended" on sh -c '! pgrep -x siphon-agent'; }
+if said="$(uninstall)"; then fail "removed while it was running"; fi
+grep -q 'is running' <<< "$said" || fail "no good reason: $said"
+compose one stop siphon
+browse "$link" > /dev/null || fail "the page is gone without SIPHON"
+end_agent
+if said="$(uninstall)"; then fail "results were lost"; fi
+grep -q 'https://localhost:18100 does not have yet' <<< "$said" || fail "no good reason: $said"
+compose one up -d --wait
+start_agent
+until_true "the agent is online after that" is_online "$agent"
+nothing_waits() { on sudo siphon-agent status | grep -q '^Waiting: *0 '; }
+until_true "it could deliver them" nothing_waits
+end_agent
+said="$(uninstall)" || fail "it is not removed: $said"
+nothing_there
+# Set up again, without a word about the one before; this one is given up with what it has.
+setup="$(post 18100 /api/v1/agents '{"name": "Machine 1 again"}' | field setup.command)"
+on sh -c "$setup" || fail "it cannot be set up again"
+uninstall --discard-results > /dev/null || fail "it is not removed again"
+nothing_there
+
+step "The agent as a container"
+docker build -q --target agent -t "$SIPHON_AGENT_IMAGE" "$work/one" > /dev/null
+made="$(post 18100 /api/v1/agents '{"name": "Machine 2"}')"
+second="$(field agent.id <<< "$made")"
+setup="$(field setup.command <<< "$made")"
+# In the network of the other machine, where localhost:18100 leads to SIPHON.
+docker run -d --name "$contained" --network "container:$machine" -e SIPHON_SERVER=https://localhost:18100 \
+  -e SIPHON_CODE="$(grep -oE '[a-z2-7]{5}(-[a-z2-7]{5}){3}' <<< "$setup")" \
+  -e SIPHON_PIN="$(pin_in "$setup")" "$SIPHON_AGENT_IMAGE" > /dev/null
+until_true "the agent in the container is online" is_online "$second"
+entry="$(request 18100 GET /api/v1/library | field 0.id)"
+example="$(post 18100 "/api/v1/scenarios/$entry/copy" "{\"company\": \"$company\", \"name\": \"Remote work\"}" | field id)"
+address="$(address_on "$second" 8443 "$example")"
+link="$(test_of "$address" | field link)"
+shows() { grep -q "$1" <<< "$(browse "${@:2}")"; }
+until_true "it shows the first page of the example" shows 'Working from home' "$link"
+shows 'Sign in with your work account' "$link" --data 'days=None' --data 'device=Both' || fail "the second page does not follow"
+sign_in_page="${link%/*}/sign-in"
+shows 'Enter your password' "$sign_in_page" --data 'username=anna' || fail "the rule of the example does not work"
+shows 'This was a security exercise' "$sign_in_page" --data 'username=anna' --data 'password=secret-of-anna' \
+  || fail "the last page does not follow"
+until_true "what was sent arrives" arrived
+if test_of "$address" | grep -q 'secret-of-anna\|Both'; then fail "a test keeps what was typed"; fi
+if docker exec "$contained" grep -rqs 'secret-of-anna' /var/lib/siphon-agent; then fail "it is on the agent's disk"; fi
+# A folder that it cannot use is not taken for a new agent.
+if said="$(docker run --rm --tmpfs /var/lib/siphon-agent:uid=0,mode=700 "$SIPHON_AGENT_IMAGE" 2>&1)"; then
+  fail "it runs without its folder"
+fi
+grep -q 'SIPHON_' <<< "$said" && fail "it asks for a setup instead of naming the cause: $said"
+grep -q '/var/lib/siphon-agent' <<< "$said" || fail "no good reason: $said"
+docker restart "$contained" > /dev/null
+until_true "it goes on after a restart" is_online "$second"
+docker rm -f "$contained" "$machine" > /dev/null
+
+step "Install a second time and restore the backup there"
+compose one exec -T siphon siphon backup --output - > "$work/moved.siphonbak"
+password="$SIPHON_PASSWORD"
+SIPHON_PASSWORD="Another-Pass-$$" install two 18101 --no-tls --image "$SIPHON_IMAGE"
+if compose two run --rm -T siphon restore --input - --yes < "$work/moved.siphonbak"; then
+  fail "restored with the wrong keys"
+fi
+for key in ENCRYPTION_KEYS DEFAULT_ENCRYPTION_KEY_ID BACKUP_KEY; do
+  sed -i "/^$key=/d" "$work/two/deploy/app.env"
+  grep "^$key=" "$work/one/deploy/app.env" >> "$work/two/deploy/app.env"
+done
+compose two stop siphon
+compose two run --rm -T siphon restore --input - --yes < "$work/moved.siphonbak"
+compose two up -d --wait
+SIPHON_PASSWORD="$password" sign_in 18101
+request 18101 GET "/api/v1/companies/$company" | grep -q '"Acme"' || fail "company missing"
+request 18101 GET "/api/v1/companies/$company/logo" | cmp - "$work/logo.png"
+compose two exec -T siphon siphon local-ca | cmp - "$work/authority.pem"
+compose two exec -T siphon siphon check
+
+step "Lost files are noticed"
+compose two exec -T siphon sh -c 'rm -r /data/*'
+if found="$(compose two exec -T siphon siphon check)"; then fail "siphon check finds nothing wrong"; fi
+# The logo and the signed authorization.
+grep -q 'Stored files: 2 of 2 missing' <<< "$found" || fail "not reported: $found"
+for lost in $(grep -A2 'Stored files:' <<< "$found" | tail -2); do
+  compose one exec -T siphon cat "/data/$lost" > "$work/lost"
+  compose two exec -T siphon sh -c "mkdir -p /data/${lost%/*} && cat > /data/$lost" < "$work/lost"
+done
+compose two exec -T siphon siphon check
+request 18101 GET "/api/v1/companies/$company/logo" | cmp - "$work/logo.png"

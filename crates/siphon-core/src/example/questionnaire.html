@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Working from home - {{company.name}}</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px 16px; font: 16px/1.5 system-ui, sans-serif; color: #1f2933; background: #f3f5f7; }
+main { max-width: 34rem; margin: 0 auto; padding: 32px; background: #ffffff; border: 1px solid #d5dbe1; border-top: 4px solid {{company.colour}}; }
+.logo { display: block; max-width: 180px; max-height: 48px; margin-bottom: 24px; }
+h1 { margin: 0 0 8px; font-size: 1.5rem; line-height: 1.25; }
+p { margin: 0 0 16px; }
+fieldset { margin: 24px 0 0; padding: 0; border: 0; }
+legend, .question { display: block; margin: 0 0 8px; padding: 0; font-weight: 600; }
+.option { display: block; padding: 4px 0; }
+.question { margin-top: 24px; }
+select, textarea { width: 100%; padding: 10px 12px; font: inherit; color: #1f2933; background: #ffffff; border: 1px solid #7b8794; border-radius: 4px; }
+button { margin-top: 24px; padding: 10px 24px; font: inherit; font-weight: 600; color: #ffffff; background: #1f2933; border: 0; border-radius: 4px; cursor: pointer; }
+footer { max-width: 34rem; margin: 16px auto 0; font-size: 0.875rem; color: #52606d; }
+</style>
+</head>
+<body>
+<main>
+<img class="logo" src="{{company.logo}}" alt="">
+<h1>Working from home</h1>
+<p>Hello {{first_name}}, please tell us how you work outside the office. It takes about a minute.</p>
+<form method="post">
+<label class="question" for="days">How many days a week do you work from home?</label>
+<select id="days" name="days" required>
+<option value="">Choose one</option>
+<option>None</option>
+<option>1 or 2 days</option>
+<option>3 or 4 days</option>
+<option>Every day</option>
+</select>
+<fieldset>
+<legend>What do you work on?</legend>
+<label class="option"><input type="radio" name="device" value="Company laptop" required> Company laptop</label>
+<label class="option"><input type="radio" name="device" value="My own computer"> My own computer</label>
+<label class="option"><input type="radio" name="device" value="Both"> Both</label>
+</fieldset>
+<label class="question" for="missing">What would make it easier?</label>
+<textarea id="missing" name="missing" rows="3"></textarea>
+<button type="submit">Continue</button>
+</form>
+</main>
+<footer>{{company.name}}</footer>
+</body>
+</html>

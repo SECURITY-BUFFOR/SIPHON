@@ -1,0 +1,29 @@
+[package]
+publish = false
+name = "siphon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SIPHON campaign server"
+
+[[bin]]
+name = "siphon"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+clap.workspace = true
+rpassword = "7"
+serde_json.workspace = true
+siphon-config.workspace = true
+siphon-core.workspace = true
+siphon-crypto.workspace = true
+siphon-db.workspace = true
+siphon-http.workspace = true
+siphon-protocol.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

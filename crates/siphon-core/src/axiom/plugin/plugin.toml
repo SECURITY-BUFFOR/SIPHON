@@ -1,0 +1,15 @@
+id = "b6d1f0a4-7c1e-4e0f-9a53-2e8d3c5f7a10"
+name = "siphon"
+version = "{{version}}"
+description = "Imports the results of social engineering campaigns from SIPHON"
+min_axiom_version = "1.0"
+
+[backend]
+kind = "sidecar"
+# The address of SIPHON, as this server reaches it, with /api/axiom at the end.
+url = {{url}}
+timeout_ms = 60000
+
+[frontend]
+entry = "plugin.js"
+static = "static"

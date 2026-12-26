@@ -1,0 +1,88 @@
+import { defineStore } from 'pinia';
+import { api, ApiError } from '@/api/client';
+import type { ApiSettings, LoginResponse, User } from '@/api/types';
+
+const operated = (user: User | null) => (user?.companies ?? []).filter((c) => c.roles.includes('operator'));
+
+export const useAuthStore = defineStore('auth', {
+  state: () => ({
+    user: null as User | null,
+    settings: null as ApiSettings | null,
+    loaded: false,
+    /** What single sign-on asks for before the sign-in is done. */
+    asked: null as LoginResponse | null,
+  }),
+  getters: {
+    loggedIn: (s) => !!s.user,
+    can(s) {
+      const scope = s.user?.scope ?? [];
+      return {
+        /** Administrator mode is on. */
+        admin: scope.includes('admin'),
+        /** May switch it on. */
+        superuser: s.user?.is_superuser ?? false,
+        libraryEditor: s.user?.is_library_editor ?? false,
+        changeLibrary: scope.includes('library_editor'),
+        /** Reviewers and viewers do not see it: they can be people of a client. */
+        library: scope.includes('library_editor') || operated(s.user).length > 0,
+      };
+    },
+    /** The companies whose scenarios and campaigns this person changes. */
+    operatorOf: (s) => operated(s.user),
+  },
+  actions: {
+    async fetchSettings() {
+      this.settings = await api<ApiSettings>('GET', '/api/public/utils/settings');
+    },
+    async fetchUser() {
+      try {
+        this.user = await api<User>('GET', '/api/v1/users/self');
+      } catch {
+        this.user = null;
+      }
+      return this.user;
+    },
+    /** Load the session user and the public settings once. */
+    async init() {
+      if (this.loaded) return;
+      await this.fetchUser();
+      await this.fetchSettings();
+      this.loaded = true;
+    },
+    async login(username: string, password: string) {
+      return api<LoginResponse>('POST', '/api/v1/auth/login', { username, password });
+    },
+    async loginCode(id: string, code: string) {
+      return api<LoginResponse>('POST', '/api/v1/auth/login/code', { id, code });
+    },
+    async loginChangePassword(password: string) {
+      return api<LoginResponse>('POST', '/api/v1/auth/login/change-password', { password });
+    },
+    async finishLogin() {
+      await this.fetchUser();
+      await this.fetchSettings();
+    },
+    async logout() {
+      try {
+        await api('POST', '/api/v1/auth/logout', {});
+      } catch {
+        // ignore
+      }
+      this.user = null;
+      await this.fetchSettings();
+    },
+    /** Switch administrator mode on. Returns false when the identity must be confirmed first. */
+    async enableAdmin(): Promise<boolean> {
+      try {
+        this.user = await api<User>('POST', '/api/v1/users/self/admin/enable', {});
+        return true;
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'reauth-required') return false;
+        throw e;
+      }
+    },
+    async disableAdmin() {
+      this.user = await api<User>('POST', '/api/v1/users/self/admin/disable', {});
+    },
+  },
+});

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in - {{company.name}}</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px 16px; font: 16px/1.5 system-ui, sans-serif; color: #1f2933; background: #f3f5f7; }
+main { max-width: 24rem; margin: 0 auto; padding: 32px; background: #ffffff; border: 1px solid #d5dbe1; border-top: 4px solid {{company.colour}}; }
+.logo { display: block; max-width: 180px; max-height: 48px; margin-bottom: 24px; }
+h1 { margin: 0 0 8px; font-size: 1.5rem; line-height: 1.25; }
+p { margin: 0 0 16px; }
+.message { padding: 10px 12px; color: #8a1c1c; background: #fdecec; border-radius: 4px; }
+label { display: block; margin: 16px 0 4px; font-weight: 600; }
+input { width: 100%; padding: 10px 12px; font: inherit; color: #1f2933; background: #ffffff; border: 1px solid #7b8794; border-radius: 4px; }
+button { width: 100%; margin-top: 24px; padding: 10px 24px; font: inherit; font-weight: 600; color: #ffffff; background: #1f2933; border: 0; border-radius: 4px; cursor: pointer; }
+footer { max-width: 24rem; margin: 16px auto 0; font-size: 0.875rem; color: #52606d; }
+</style>
+</head>
+<body>
+<main>
+<img class="logo" src="{{company.logo}}" alt="">
+<h1>Sign in</h1>
+<p>Sign in with your work account to send your answers.</p>
+<form method="post">
+<p class="message" role="alert" data-message></p>
+<label for="username">User name</label>
+<input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password">
+<button type="submit">Sign in</button>
+</form>
+</main>
+<footer>{{company.name}}</footer>
+</body>
+</html>

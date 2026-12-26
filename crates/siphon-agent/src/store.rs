@@ -1,0 +1,966 @@
+//! Everything the agent must still have after a crash, in one SQLite database.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use siphon_protocol::identity::{SigningKey, VerifyingKey};
+use siphon_protocol::link::TokenHash;
+use siphon_protocol::message::{Event, EventKind};
+use siphon_protocol::state::{Campaign, Digest, Person, SignedState, WantedState};
+use uuid::Uuid;
+
+const DATABASE: &str = "agent.db";
+const LOCK: &str = "running.lock";
+/// Rises when the tables change.
+const VERSION: i64 = 2;
+const TABLES: &str = "
+CREATE TABLE identity (
+    one        INTEGER PRIMARY KEY CHECK (one = 1),
+    agent      BLOB NOT NULL,
+    server     TEXT NOT NULL,
+    server_key BLOB NOT NULL,
+    key        BLOB NOT NULL,
+    pin        TEXT
+) STRICT;
+-- The last event number that was given.
+CREATE TABLE numbers (
+    one          INTEGER PRIMARY KEY CHECK (one = 1),
+    last         INTEGER NOT NULL DEFAULT 0,
+    stopped_here INTEGER NOT NULL DEFAULT 0,
+    -- What the running agent says about itself, for `siphon-agent status`.
+    status       TEXT NOT NULL DEFAULT ''
+) STRICT;
+INSERT INTO numbers (one) VALUES (1);
+CREATE TABLE state (
+    one    INTEGER PRIMARY KEY CHECK (one = 1),
+    signed TEXT NOT NULL
+) STRICT;
+CREATE TABLE blobs (
+    sha256 BLOB PRIMARY KEY,
+    data   BLOB NOT NULL
+) STRICT;
+-- The last stage that a person may open.
+CREATE TABLE progress (
+    campaign BLOB NOT NULL,
+    person   BLOB NOT NULL,
+    stage    BLOB NOT NULL,
+    PRIMARY KEY (campaign, person)
+) STRICT, WITHOUT ROWID;
+-- The private key of a certificate that SIPHON issues for a site. It never leaves this machine.
+CREATE TABLE keys (
+    site BLOB PRIMARY KEY,
+    key  TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+-- Only what the server has not confirmed yet.
+CREATE TABLE events (
+    number     INTEGER PRIMARY KEY,
+    id         BLOB NOT NULL UNIQUE,
+    engagement BLOB NOT NULL,
+    event      TEXT NOT NULL
+) STRICT;
+";
+/// What version 2 adds to version 1.
+const CAMPAIGNS: &str = "
+-- Whether somebody got to the end.
+ALTER TABLE progress ADD COLUMN finished INTEGER NOT NULL DEFAULT 0;
+-- Campaigns that are over, as long as something of them is still here.
+CREATE TABLE ended (
+    campaign BLOB PRIMARY KEY,
+    site     BLOB NOT NULL,
+    -- The list of its people.
+    people   BLOB NOT NULL
+) STRICT, WITHOUT ROWID;
+-- Their links, by site. Whoever opens one is not trying links out.
+CREATE TABLE old_links (
+    site BLOB NOT NULL,
+    link BLOB NOT NULL,
+    PRIMARY KEY (site, link)
+) STRICT, WITHOUT ROWID;
+";
+
+/// The links of campaigns that are over, by site.
+pub type OldLinks = HashMap<Uuid, HashSet<TokenHash>>;
+
+/// Where the last form of a person led them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reached {
+    /// A stage, or the campaign when that is somewhere else.
+    pub stage: Uuid,
+    /// Whether they got to the end, then or before.
+    pub finished: bool,
+}
+
+/// Who this agent is, and whom it obeys.
+#[derive(Debug)]
+pub struct Identity {
+    pub agent: Uuid,
+    /// Address of the server, without a slash at the end.
+    pub server: String,
+    pub server_key: VerifyingKey,
+    pub key: SigningKey,
+    /// The only key accepted for HTTPS, as `sha256//…`.
+    pub pin: Option<String>,
+}
+
+/// Something a person did, before it has a number.
+#[derive(Clone, Debug)]
+pub struct NewEvent {
+    pub id: Uuid,
+    pub engagement: Uuid,
+    pub campaign: Uuid,
+    pub person: Uuid,
+    pub test: bool,
+    pub kind: EventKind,
+    pub stage: Uuid,
+    pub at: DateTime<Utc>,
+    /// For the engagement's key, with `id` as context.
+    pub sealed: Vec<u8>,
+    /// Where it leads the person, if that is somewhere new.
+    pub reaches: Option<Reached>,
+}
+
+pub struct Store {
+    db: Mutex<Connection>,
+}
+
+/// While this exists, no other program runs an agent in the folder.
+pub struct RunLock(#[allow(dead_code)] File);
+
+/// Only the folder's owner may read it.
+fn private_folder(folder: &Path) -> Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    let shown = folder.display();
+    builder
+        .create(folder)
+        .with_context(|| format!("The folder {shown} cannot be created"))?;
+    fs::set_permissions(folder, Permissions::from_mode(0o700))
+        .with_context(|| format!("The folder {shown} belongs to another user, try sudo"))?;
+    Ok(())
+}
+
+fn private_file(folder: &Path, name: &str) -> Result<(PathBuf, File)> {
+    let path = folder.join(name);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).mode(0o600);
+    let file = options
+        .open(&path)
+        .with_context(|| format!("{} cannot be opened", path.display()))?;
+    Ok((path, file))
+}
+
+/// Fails when an agent runs in this folder.
+pub fn lock(folder: &Path) -> Result<RunLock> {
+    private_folder(folder)?;
+    let (_, file) = private_file(folder, LOCK)?;
+    match file.try_lock() {
+        Ok(()) => Ok(RunLock(file)),
+        Err(TryLockError::WouldBlock) => bail!(
+            "siphon-agent is running in {}. End it first, with Ctrl+C where it runs.",
+            folder.display()
+        ),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Deletes what an agent stored, and the folder if nothing else is in it. Says whether that is gone.
+pub fn remove(folder: &Path) -> Result<bool> {
+    let mut files = vec![LOCK.to_string()];
+    files.extend(["", "-wal", "-shm", "-journal"].map(|end| format!("{DATABASE}{end}")));
+    let missing = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+    for file in files {
+        let path = folder.join(file);
+        match fs::remove_file(&path) {
+            Err(e) if !missing(&e) => {
+                return Err(e).with_context(|| format!("{} cannot be removed", path.display()));
+            }
+            _ => {}
+        }
+    }
+    match fs::remove_dir(folder) {
+        Err(e) if missing(&e) => Ok(true),
+        // In a container it is a volume.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::ResourceBusy
+            ) =>
+        {
+            Ok(false)
+        }
+        done => done
+            .map(|()| true)
+            .with_context(|| format!("{} cannot be removed", folder.display())),
+    }
+}
+
+fn uuid(row: &Row<'_>, column: usize) -> rusqlite::Result<Uuid> {
+    row.get::<_, [u8; 16]>(column).map(Uuid::from_bytes)
+}
+
+fn unsigned(n: i64) -> u64 {
+    n.try_into().unwrap_or_default()
+}
+
+fn signed(n: u64) -> Result<i64> {
+    n.try_into().context("The number is too large")
+}
+
+/// As the server signed them; none if the text cannot be read any more.
+fn campaigns(state: &SignedState) -> Vec<Campaign> {
+    let state: Option<WantedState> = serde_json::from_str(&state.body).ok();
+    state.map(|s| s.campaigns).unwrap_or_default()
+}
+
+/// Deletes the rows whose key nobody needs. Names of tables and columns are not from outside.
+fn delete_others(
+    change: &Transaction<'_>,
+    table: &str,
+    column: &str,
+    needed: impl Fn(&[u8]) -> bool,
+) -> Result<()> {
+    let keys: Vec<Vec<u8>> = {
+        let mut query = change.prepare(&format!("SELECT DISTINCT {column} FROM {table}"))?;
+        let rows = query.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut delete = change.prepare(&format!("DELETE FROM {table} WHERE {column} = ?1"))?;
+    for key in keys.iter().filter(|key| !needed(key)) {
+        delete.execute([key])?;
+    }
+    Ok(())
+}
+
+fn add_event(change: &Transaction<'_>, new: &NewEvent) -> Result<u64> {
+    let number: i64 = change.query_row(
+        "UPDATE numbers SET last = last + 1 RETURNING last",
+        [],
+        |r| r.get(0),
+    )?;
+    let event = Event {
+        number: unsigned(number),
+        id: new.id,
+        engagement: new.engagement,
+        campaign: new.campaign,
+        person: new.person,
+        test: new.test,
+        kind: new.kind,
+        stage: new.stage,
+        at: new.at,
+        sealed: new.sealed.clone(),
+    };
+    change.execute(
+        "INSERT INTO events (number, id, engagement, event) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            number,
+            event.id.as_bytes(),
+            event.engagement.as_bytes(),
+            serde_json::to_string(&event)?,
+        ],
+    )?;
+    if let Some(to) = new.reaches {
+        change.execute(
+            "INSERT INTO progress (campaign, person, stage, finished) VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT DO UPDATE SET stage = ?3, finished = max(finished, ?4)",
+            params![
+                new.campaign.as_bytes(),
+                new.person.as_bytes(),
+                to.stage.as_bytes(),
+                to.finished,
+            ],
+        )?;
+    }
+    Ok(event.number)
+}
+
+impl Store {
+    pub fn open(folder: &Path) -> Result<Self> {
+        private_folder(folder)?;
+        let (path, _) = private_file(folder, DATABASE)?;
+        let mut db = Connection::open(&path)?;
+        db.busy_timeout(Duration::from_secs(10))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        // A commit is on the disk when it returns, also if the power fails.
+        db.pragma_update(None, "synchronous", "FULL")?;
+        // What is deleted is overwritten.
+        db.pragma_update(None, "secure_delete", true)?;
+        let change = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version: i64 = change.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > VERSION {
+            bail!(
+                "{} was used by a newer siphon-agent. Update this one",
+                folder.display()
+            );
+        }
+        if version < 1 {
+            change.execute_batch(TABLES)?;
+        }
+        if version < VERSION {
+            change.execute_batch(CAMPAIGNS)?;
+            change.pragma_update(None, "user_version", VERSION)?;
+        }
+        change.commit()?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        // A transaction that a panic interrupted was rolled back.
+        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // ---- identity ----
+
+    pub fn identity(&self) -> Result<Option<Identity>> {
+        let db = self.db();
+        let row = db
+            .query_row(
+                "SELECT agent, server, server_key, key, pin FROM identity",
+                [],
+                |r| {
+                    Ok((
+                        uuid(r, 0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, [u8; 32]>(2)?,
+                        r.get::<_, [u8; 32]>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((agent, server, server_key, key, pin)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(Identity {
+            agent,
+            server,
+            server_key: VerifyingKey::from_bytes(&server_key)?,
+            key: SigningKey::from_bytes(&key),
+            pin,
+        }))
+    }
+
+    /// Becomes another agent. Events that wait stay and are delivered under the new identity; the state was meant for the old one. For another server everything goes: call
+    /// this only when nothing waits for the old one.
+    pub fn set_identity(&self, new: &Identity) -> Result<()> {
+        let old = self.identity()?;
+        let mut db = self.db();
+        let change = db.transaction()?;
+        change.execute("DELETE FROM state", [])?;
+        if old.is_some_and(|old| old.server_key != new.server_key) {
+            change.execute("DELETE FROM events", [])?;
+            change.execute("DELETE FROM blobs", [])?;
+        }
+        change.execute(
+            "INSERT OR REPLACE INTO identity (one, agent, server, server_key, key, pin) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+            params![
+                new.agent.as_bytes(),
+                new.server,
+                new.server_key.as_bytes(),
+                new.key.to_bytes().as_slice(),
+                new.pin,
+            ],
+        )?;
+        change.commit()?;
+        Ok(())
+    }
+
+    /// The only key to accept from the server; `None` for any certificate this machine trusts.
+    pub fn set_pin(&self, pin: Option<&str>) -> Result<()> {
+        self.db().execute("UPDATE identity SET pin = ?1", [pin])?;
+        Ok(())
+    }
+
+    // ---- state ----
+
+    /// The last state that was applied, as the server signed it.
+    pub fn state(&self) -> Result<Option<SignedState>> {
+        let text: Option<String> = self
+            .db()
+            .query_row("SELECT signed FROM state", [], |r| r.get(0))
+            .optional()?;
+        Ok(text.map(|t| serde_json::from_str(&t)).transpose()?)
+    }
+
+    /// Notes also which campaigns are over with it, for [`Self::tidy`].
+    pub fn set_state(&self, state: &SignedState) -> Result<()> {
+        let mut db = self.db();
+        let change = db.transaction()?;
+        let before: Option<String> = change
+            .query_row("SELECT signed FROM state", [], |r| r.get(0))
+            .optional()?;
+        let before = before.and_then(|text| serde_json::from_str(&text).ok());
+        let before = before.as_ref().map(campaigns).unwrap_or_default();
+        let now: HashSet<Uuid> = campaigns(state).iter().map(|c| c.id).collect();
+        for gone in before.iter().filter(|c| !now.contains(&c.id)) {
+            change.execute(
+                "INSERT OR REPLACE INTO ended (campaign, site, people) VALUES (?1, ?2, ?3)",
+                params![
+                    gone.id.as_bytes(),
+                    gone.site.as_bytes(),
+                    gone.people.sha256.as_bytes(),
+                ],
+            )?;
+        }
+        change.execute(
+            "INSERT OR REPLACE INTO state (one, signed) VALUES (1, ?1)",
+            [serde_json::to_string(state)?],
+        )?;
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Deletes everything that the state does not need any more: pages, people, and how far they
+    /// got. Of campaigns that are over only the hashes of their links stay, as long as the site is
+    /// there. Afterwards nothing of the rest is in the files.
+    pub fn tidy(&self, state: &WantedState) -> Result<()> {
+        let mut db = self.db();
+        let change = db.transaction()?;
+        let ended: Vec<(Uuid, Uuid, [u8; 32])> = {
+            let mut query = change.prepare("SELECT campaign, site, people FROM ended")?;
+            let rows = query.query_map([], |r| Ok((uuid(r, 0)?, uuid(r, 1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (campaign, site, people) in &ended {
+            // One that is back is not over.
+            if state.campaigns.iter().any(|c| c.id == *campaign) {
+                continue;
+            }
+            let list: Option<Vec<u8>> = change
+                .query_row("SELECT data FROM blobs WHERE sha256 = ?1", [people], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            let list = list.and_then(|list| serde_json::from_slice::<Vec<Person>>(&list).ok());
+            for person in list.iter().flatten() {
+                change.execute(
+                    "INSERT OR IGNORE INTO old_links (site, link) VALUES (?1, ?2)",
+                    params![site.as_bytes(), person.token.as_bytes()],
+                )?;
+            }
+        }
+        change.execute("DELETE FROM ended", [])?;
+        let keep: HashSet<[u8; 32]> = state.blobs().map(|b| *b.sha256.as_bytes()).collect();
+        delete_others(&change, "blobs", "sha256", |key| {
+            <[u8; 32]>::try_from(key).is_ok_and(|key| keep.contains(&key))
+        })?;
+        let is = |id: &Uuid, key: &[u8]| id.as_bytes() == key;
+        delete_others(&change, "progress", "campaign", |key| {
+            state.campaigns.iter().any(|c| is(&c.id, key))
+        })?;
+        delete_others(&change, "old_links", "site", |key| {
+            state.sites.iter().any(|s| is(&s.id, key))
+        })?;
+        change.commit()?;
+        // Until then the old pages of the database are still in its main file.
+        let busy: bool = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            r.get::<_, bool>(0)
+        })?;
+        if busy {
+            bail!("another program is reading the agent's folder");
+        }
+        Ok(())
+    }
+
+    pub fn old_links(&self) -> Result<OldLinks> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT site, link FROM old_links")?;
+        let rows = query.query_map([], |r| Ok((uuid(r, 0)?, r.get::<_, [u8; 32]>(1)?)))?;
+        let mut links = OldLinks::new();
+        for row in rows {
+            let (site, link) = row?;
+            links
+                .entry(site)
+                .or_default()
+                .insert(TokenHash::from_bytes(link));
+        }
+        Ok(links)
+    }
+
+    /// Damaged content is deleted, so the agent asks the server for it again.
+    pub fn blob(&self, digest: &Digest) -> Result<Option<Vec<u8>>> {
+        let key = [digest.as_bytes()];
+        let db = self.db();
+        let data: Option<Vec<u8>> = db
+            .query_row("SELECT data FROM blobs WHERE sha256 = ?1", key, |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if data.as_ref().is_some_and(|d| Digest::of(d) != *digest) {
+            tracing::error!("something in the agent's folder is damaged and is fetched again");
+            db.execute("DELETE FROM blobs WHERE sha256 = ?1", key)?;
+            return Ok(None);
+        }
+        Ok(data)
+    }
+
+    pub fn has_blob(&self, digest: &Digest) -> Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM blobs WHERE sha256 = ?1)",
+            [digest.as_bytes()],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn add_blob(&self, data: &[u8]) -> Result<()> {
+        self.db().execute(
+            "INSERT OR IGNORE INTO blobs (sha256, data) VALUES (?1, ?2)",
+            params![Digest::of(data).as_bytes(), data],
+        )?;
+        Ok(())
+    }
+
+    // ---- certificates ----
+
+    /// The private key this machine made for a site, as PEM.
+    pub fn key(&self, site: Uuid) -> Result<Option<String>> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT key FROM keys WHERE site = ?1",
+                [site.as_bytes()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Keeps a new key, unless the site has one already; returns the one that counts from now on.
+    pub fn keep_key(&self, site: Uuid, new: &str) -> Result<String> {
+        let mut db = self.db();
+        let change = db.transaction()?;
+        change.execute(
+            "INSERT OR IGNORE INTO keys (site, key) VALUES (?1, ?2)",
+            params![site.as_bytes(), new],
+        )?;
+        let kept = change.query_row(
+            "SELECT key FROM keys WHERE site = ?1",
+            [site.as_bytes()],
+            |r| r.get(0),
+        )?;
+        change.commit()?;
+        Ok(kept)
+    }
+
+    /// Throws away the keys of sites that are not served from here any more.
+    pub fn keep_keys_of(&self, sites: &[Uuid]) -> Result<()> {
+        let mut db = self.db();
+        let change = db.transaction()?;
+        let all: Vec<Uuid> = {
+            let mut query = change.prepare("SELECT site FROM keys")?;
+            let rows = query.query_map([], |r| uuid(r, 0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for gone in all.iter().filter(|site| !sites.contains(site)) {
+            change.execute("DELETE FROM keys WHERE site = ?1", [gone.as_bytes()])?;
+        }
+        change.commit()?;
+        Ok(())
+    }
+
+    // ---- events ----
+
+    /// Where the last form of a person led them, if they sent one.
+    pub fn reached(&self, campaign: Uuid, person: Uuid) -> Result<Option<Reached>> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT stage, finished FROM progress WHERE campaign = ?1 AND person = ?2",
+                [campaign.as_bytes(), person.as_bytes()],
+                |r| {
+                    Ok(Reached {
+                        stage: uuid(r, 0)?,
+                        finished: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Returns the last number when all of them are safely on the disk, together with the progress.
+    /// Either all are or none is.
+    pub fn add_events(&self, new: &[NewEvent]) -> Result<u64> {
+        let mut db = self.db();
+        let change = db.transaction()?;
+        let mut last = 0;
+        for event in new {
+            last = add_event(&change, event)?;
+        }
+        change.commit()?;
+        Ok(last)
+    }
+
+    /// The first events that the server has not confirmed, at most `limit`.
+    pub fn undelivered(&self, limit: usize) -> Result<Vec<Event>> {
+        let db = self.db();
+        let mut query =
+            db.prepare_cached("SELECT number, event FROM events ORDER BY number LIMIT ?1")?;
+        let rows = query.query_map([i64::try_from(limit)?], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (number, text) = row?;
+            let mut event: Event = serde_json::from_str(&text)?;
+            event.number = unsigned(number);
+            Ok(event)
+        })
+        .collect()
+    }
+
+    /// How many events the server has not confirmed.
+    pub fn held(&self) -> Result<u64> {
+        let count = "SELECT count(*) FROM events";
+        let count: i64 = self.db().query_row(count, [], |r| r.get(0))?;
+        Ok(unsigned(count))
+    }
+
+    pub fn last_number(&self) -> Result<u64> {
+        let last = "SELECT last FROM numbers";
+        let last: i64 = self.db().query_row(last, [], |r| r.get(0))?;
+        Ok(unsigned(last))
+    }
+
+    /// The server confirmed everything up to this number: from now on only the server has it.
+    pub fn delivered(&self, up_to: u64) -> Result<()> {
+        self.db()
+            .execute("DELETE FROM events WHERE number <= ?1", [signed(up_to)?])?;
+        Ok(())
+    }
+
+    // ---- this machine ----
+
+    /// Somebody ran `siphon-agent stop`.
+    pub fn stopped_here(&self) -> Result<bool> {
+        Ok(self
+            .db()
+            .query_row("SELECT stopped_here FROM numbers", [], |r| r.get(0))?)
+    }
+
+    pub fn set_stopped_here(&self, stopped: bool) -> Result<()> {
+        self.db()
+            .execute("UPDATE numbers SET stopped_here = ?1", [stopped])?;
+        Ok(())
+    }
+
+    /// What the running agent said about itself last, as JSON.
+    pub fn status(&self) -> Result<String> {
+        Ok(self
+            .db()
+            .query_row("SELECT status FROM numbers", [], |r| r.get(0))?)
+    }
+
+    pub fn set_status(&self, json: &str) -> Result<()> {
+        self.db()
+            .execute("UPDATE numbers SET status = ?1", [json])?;
+        Ok(())
+    }
+
+    /// Fails with an explanation when the machine is not an agent yet.
+    pub fn expect_identity(&self) -> Result<Identity> {
+        self.identity()?.ok_or_else(|| {
+            anyhow!(
+                "This machine is not set up as an agent. In SIPHON, add one under Agents and run the command from there"
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use siphon_protocol::link::Token;
+    use siphon_protocol::state::{Blob, Site, Stage, Version};
+
+    use super::*;
+
+    fn event() -> NewEvent {
+        NewEvent {
+            id: Uuid::new_v4(),
+            engagement: Uuid::new_v4(),
+            campaign: Uuid::new_v4(),
+            person: Uuid::new_v4(),
+            test: false,
+            kind: EventKind::Submitted,
+            stage: Uuid::new_v4(),
+            at: Utc::now(),
+            sealed: vec![3; 60],
+            reaches: None,
+        }
+    }
+
+    #[test]
+    fn events_from_many_threads_have_no_gap_and_survive_a_crash() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path()).unwrap();
+        std::thread::scope(|threads| {
+            for _ in 0..8 {
+                threads.spawn(|| {
+                    for _ in 0..125 {
+                        store.add_events(&[event()]).unwrap();
+                    }
+                });
+            }
+        });
+        // As a killed program leaves the folder: nothing was closed or tidied up.
+        let left = tempfile::tempdir().unwrap();
+        for entry in fs::read_dir(folder.path()).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), left.path().join(entry.file_name())).unwrap();
+        }
+        let after = Store::open(left.path()).unwrap();
+        let events = after.undelivered(2000).unwrap();
+        let numbers: Vec<u64> = events.iter().map(|e| e.number).collect();
+        assert_eq!(numbers, (1..=1000).collect::<Vec<_>>());
+        assert_eq!(after.add_events(&[event()]).unwrap(), 1001);
+    }
+
+    #[test]
+    fn what_the_server_has_is_deleted_here() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path()).unwrap();
+        for _ in 0..5 {
+            store.add_events(&[event()]).unwrap();
+        }
+        let rows = || -> i64 {
+            let count = "SELECT count(*) FROM events";
+            store.db().query_row(count, [], |r| r.get(0)).unwrap()
+        };
+        store.delivered(3).unwrap();
+        assert_eq!(rows(), 2);
+        let left = store.undelivered(10).unwrap();
+        assert_eq!(left.iter().map(|e| e.number).collect::<Vec<_>>(), [4, 5]);
+        assert_eq!(store.held().unwrap(), 2);
+        store.delivered(5).unwrap();
+        assert_eq!((rows(), store.held().unwrap()), (0, 0));
+        // A number is never given twice.
+        assert_eq!(store.add_events(&[event()]).unwrap(), 6);
+    }
+
+    #[test]
+    fn only_its_own_user_can_read_the_folder() {
+        let parent = tempfile::tempdir().unwrap();
+        let folder = parent.path().join("a/b");
+        let store = Store::open(&folder).unwrap();
+        let _lock = lock(&folder).unwrap();
+        store.add_events(&[event()]).unwrap();
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&folder), 0o700);
+        let files: Vec<PathBuf> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert!(files.len() >= 3, "database, its log and the lock");
+        for file in files {
+            assert_eq!(mode(&file), 0o600, "{}", file.display());
+        }
+
+        // One that was open to others is closed.
+        drop(store);
+        fs::set_permissions(&folder, Permissions::from_mode(0o755)).unwrap();
+        Store::open(&folder).unwrap();
+        assert_eq!(mode(&folder), 0o700);
+    }
+
+    #[test]
+    fn one_agent_for_each_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = lock(folder.path()).unwrap();
+        let second = lock(folder.path()).err().unwrap().to_string();
+        assert!(second.contains("is running"), "{second}");
+        drop(first);
+        lock(folder.path()).unwrap();
+    }
+
+    #[test]
+    fn a_newer_folder_is_left_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path()).unwrap();
+        store
+            .db()
+            .pragma_update(None, "user_version", VERSION + 1)
+            .unwrap();
+        drop(store);
+        let error = Store::open(folder.path()).err().unwrap().to_string();
+        assert!(error.contains("newer siphon-agent"), "{error}");
+    }
+
+    const PAGE: &str = "<h1>Questions for the staff</h1>";
+
+    fn signed(state: &WantedState) -> SignedState {
+        state.sign(&SigningKey::generate()).unwrap()
+    }
+
+    /// Two campaigns at one site, with their pages and people.
+    fn state(store: &Store) -> (WantedState, [TokenHash; 2]) {
+        let mut state = WantedState::empty(
+            Uuid::new_v4(),
+            Version {
+                epoch: 1,
+                counter: 1,
+            },
+        );
+        let site = Site {
+            id: Uuid::new_v4(),
+            host: "portal.example.com".into(),
+            port: 443,
+            tls: None,
+            neutral: None,
+        };
+        let links = ["Rumpelstiltskin", "Rapunzel"].map(|name| {
+            let token = Token::random().hash();
+            let people = [Person {
+                id: Uuid::new_v4(),
+                token,
+                test: false,
+                values: [("first_name".to_string(), name.to_string())].into(),
+            }];
+            let people = serde_json::to_vec(&people).unwrap();
+            let page = format!("{PAGE} {name}").into_bytes();
+            store.add_blob(&people).unwrap();
+            store.add_blob(&page).unwrap();
+            state.campaigns.push(Campaign {
+                id: Uuid::new_v4(),
+                engagement: Uuid::new_v4(),
+                site: site.id,
+                public_key: siphon_protocol::seal::generate().1,
+                serve: true,
+                from: Utc::now(),
+                until: Utc::now(),
+                stages: vec![Stage {
+                    id: Uuid::new_v4(),
+                    slug: "start".into(),
+                    page: Blob::of(&page),
+                    again: None,
+                    fields: vec![],
+                    rules: vec![],
+                }],
+                redirect: None,
+                close_links: true,
+                people: Blob::of(&people),
+                visitors: None,
+            });
+            token
+        });
+        state.sites.push(site);
+        (state, links)
+    }
+
+    fn holds(folder: &Path, what: &str) -> bool {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|f| fs::read(f.unwrap().path()).unwrap())
+            .any(|f| f.windows(what.len()).any(|w| w == what.as_bytes()))
+    }
+
+    #[test]
+    fn of_an_ended_campaign_only_its_links_stay() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path()).unwrap();
+        let (mut state, [ended, goes_on]) = state(&store);
+        store.set_state(&signed(&state)).unwrap();
+        store.tidy(&state).unwrap();
+        assert_eq!(store.old_links().unwrap(), OldLinks::new());
+        let [first, second] = [0, 1].map(|n| state.campaigns[n].id);
+        let person = Uuid::new_v4();
+        for campaign in [first, second] {
+            let stage = Uuid::new_v4();
+            let mut event = event();
+            (event.campaign, event.person) = (campaign, person);
+            event.reaches = Some(Reached {
+                stage,
+                finished: true,
+            });
+            store.add_events(&[event]).unwrap();
+        }
+        store.delivered(2).unwrap();
+
+        state.campaigns.remove(0);
+        store.set_state(&signed(&state)).unwrap();
+        // The program can end here, before it has tidied up.
+        drop(store);
+        let store = Store::open(folder.path()).unwrap();
+        store.tidy(&state).unwrap();
+        let site = state.sites[0].id;
+        assert_eq!(store.old_links().unwrap(), [(site, [ended].into())].into());
+        assert_eq!(store.reached(first, person).unwrap(), None);
+        assert!(store.reached(second, person).unwrap().unwrap().finished);
+        assert!(!holds(folder.path(), "Rumpelstiltskin"));
+        assert!(holds(folder.path(), "Rapunzel") && holds(folder.path(), PAGE));
+
+        // When the site is gone, nobody can open its links.
+        state.campaigns.clear();
+        store.set_state(&signed(&state)).unwrap();
+        store.tidy(&state).unwrap();
+        let both: HashSet<TokenHash> = [ended, goes_on].into();
+        assert_eq!(store.old_links().unwrap(), [(site, both)].into());
+        state.sites.clear();
+        store.tidy(&state).unwrap();
+        assert_eq!(store.old_links().unwrap(), OldLinks::new());
+        assert!(!holds(folder.path(), "Rapunzel") && !holds(folder.path(), PAGE));
+    }
+
+    #[test]
+    fn whoever_got_to_the_end_did_so_for_good() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path()).unwrap();
+        let [end, start] = [(); 2].map(|()| Uuid::new_v4());
+        let mut new = event();
+        for (stage, finished) in [(end, true), (start, false)] {
+            new.id = Uuid::new_v4();
+            new.reaches = Some(Reached { stage, finished });
+            store.add_events(std::slice::from_ref(&new)).unwrap();
+            let expected = Reached {
+                stage,
+                finished: true,
+            };
+            assert_eq!(
+                store.reached(new.campaign, new.person).unwrap(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn events_of_one_moment_are_kept_together() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path()).unwrap();
+        let twice = event();
+        assert!(store.add_events(&[event(), twice.clone(), twice]).is_err());
+        assert_eq!(
+            (store.held().unwrap(), store.last_number().unwrap()),
+            (0, 0)
+        );
+        assert_eq!(store.add_events(&[event(), event()]).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_folder_of_the_version_before_is_taken_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(DATABASE);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(TABLES).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        let ids = [(); 3].map(|()| Uuid::new_v4());
+        db.execute(
+            "INSERT INTO progress (campaign, person, stage) VALUES (?1, ?2, ?3)",
+            ids.map(Uuid::into_bytes),
+        )
+        .unwrap();
+        drop(db);
+        for _ in 0..2 {
+            let store = Store::open(folder.path()).unwrap();
+            let expected = Reached {
+                stage: ids[2],
+                finished: false,
+            };
+            assert_eq!(store.reached(ids[0], ids[1]).unwrap(), Some(expected));
+            assert_eq!(store.old_links().unwrap(), OldLinks::new());
+        }
+    }
+}

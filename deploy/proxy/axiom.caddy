@@ -1,0 +1,15 @@
+# AXIOM on the same machine. axiom.yml switches it on.
+
+https://{$AXIOM_HOST} {
+	import {$AXIOM_CERTIFICATE} axiom {$AXIOM_LETSENCRYPT}
+	request_body {
+		max_size 200MiB
+	}
+	# AXIOM can sign in whoever this header names. This proxy signs nobody in, so nobody may send it.
+	request_header -Remote-User
+	reverse_proxy axiom:8000
+}
+
+http://{$AXIOM_HOST} {
+	redir https://{$AXIOM_HOST}:{$HTTPS_PORT}{uri} 308
+}

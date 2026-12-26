@@ -1,0 +1,55 @@
+[package]
+publish = false
+name = "siphon-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+axum-server = { workspace = true, features = ["tls-rustls-no-provider"] }
+base64.workspace = true
+chrono.workspace = true
+cookie.workspace = true
+form_urlencoded.workspace = true
+http.workspace = true
+mime_guess.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+siphon-config.workspace = true
+siphon-core.workspace = true
+siphon-crypto.workspace = true
+siphon-db.workspace = true
+siphon-protocol.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+urlencoding.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+zip.workspace = true
+futures-util.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite = { workspace = true, features = ["connect"] }
+x509-parser.workspace = true
+reqwest.workspace = true
+hmac.workspace = true
+lettre.workspace = true
+mail-parser.workspace = true
+cfb.workspace = true
+http-body-util.workspace = true
+sha2.workspace = true
+siphon-db = { workspace = true, features = ["testing"] }
+totp-rs.workspace = true
+tracing-subscriber.workspace = true
+calamine = { version = "0.40", features = ["chrono"] }
+chrono-tz.workspace = true
+csv.workspace = true
