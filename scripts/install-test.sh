@@ -7,6 +7,7 @@
 #
 #   scripts/install-test.sh
 #   scripts/install-test.sh proxy    only the part with the proxy
+#   scripts/install-test.sh checks   only what the installer checks before it does anything (seconds)
 #
 # Uses ports 18100 to 18102, 18143 and 18144, and names of its own. Containers, volumes, the image and the copies
 # are removed at the end, also after a failure.
@@ -123,6 +124,118 @@ until_true() {
   fail "never happened: $what"
 }
 
+# ---- What the installer checks before it asks or writes anything ----
+
+checks_part() {
+  local fake="$work/fake" dir="$work/checks/deploy" said
+  copy_of_repository checks
+  # A Docker as FAKE_… describe it, root, and Docker's script for installing it.
+  mkdir "$fake"
+  cat > "$fake/docker" <<'SH'
+#!/bin/sh
+[ ! -e "$FAKE_DIR/installed" ] || { FAKE_VERSION=29.0.0 FAKE_WITHOUT=; }
+case "$1 $2" in
+  "version "*) [ -n "$FAKE_VERSION" ] || { echo "permission denied" >&2; exit 1; }; echo "$FAKE_VERSION" ;;
+  "$FAKE_WITHOUT version") echo "docker: '$FAKE_WITHOUT' is not a docker command." >&2; exit 1 ;;
+  "buildx version" | "compose version") echo v9.9.9 ;;
+  *) echo "docker $*: not expected here" >&2; exit 1 ;;
+esac
+SH
+  printf '#!/bin/sh\necho 0\n' > "$fake/id"
+  cat > "$fake/curl" <<'SH'
+#!/bin/sh
+case "$*" in *https://get.docker.com*) ;; *) echo "curl $*: not expected here" >&2; exit 1 ;; esac
+while [ "$1" != -o ]; do shift; done
+echo 'touch "$FAKE_DIR/installed"' > "$2"
+SH
+  chmod +x "$fake"/*
+  # check <version of Docker> <missing plugin> [arguments]: what the installer says.
+  check() {
+    local version="$1" without="$2"
+    shift 2
+    env -u SIPHON_ADMIN -u SIPHON_PASSWORD PATH="$fake:$PATH" FAKE_DIR="$fake" FAKE_VERSION="$version" \
+      FAKE_WITHOUT="$without" "$dir/install.sh" "$@" < /dev/null 2>&1 || true
+  }
+  # answers <text to type> <arguments>: the same with somebody in front of it, and Docker 20.10.24 without buildx.
+  answers() {
+    local typed="$1"
+    shift
+    env -u SIPHON_ADMIN -u SIPHON_PASSWORD PATH="$fake:$PATH" FAKE_DIR="$fake" FAKE_VERSION=20.10.24+dfsg1 \
+      FAKE_WITHOUT=buildx timeout 20 python3 -I -c '
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+os.write(fd, sys.argv[1].encode())
+try:
+    while data := os.read(fd, 4096):
+        os.write(1, data)
+except OSError:
+    pass
+os.waitpid(pid, 0)' "$typed" "$dir/install.sh" "$@" || true
+  }
+  # says <text> …: whether all of it is in what the installer said.
+  says() { local text; for text; do grep -qF -- "$text" <<< "$said" || fail "it does not say \"$text\": $said"; done; }
+  written() { [[ -e "$dir/.env" || -e "$dir/app.env" || -e "$dir/proxy/.env" ]]; }
+
+  step "A Docker that cannot do it is refused before anything is asked or written"
+  said="$(check 20.10.24+dfsg1 buildx --host siphon.test --proxy)"
+  says 'Docker 20.10.24 is too old' '25 or newer' buildx 'https://get.docker.com'
+  said="$(check 29.0.0 buildx --host siphon.test --proxy)"
+  says buildx 'https://get.docker.com'
+  if grep -q 'too old' <<< "$said"; then fail "Docker 29 is new enough: $said"; fi
+  said="$(check 29.0.0 compose --host siphon.test)"
+  says 'Compose plugin'
+  said="$(check '' '' --host siphon.test)"
+  says 'does not answer' 'permission denied'
+  mkdir "$work/no-docker"
+  ln -s /usr/bin/* "$work/no-docker/"
+  rm "$work/no-docker/docker"
+  said="$(PATH="$work/no-docker" "$dir/install.sh" --host siphon.test < /dev/null 2>&1 || true)"
+  says 'Docker is not installed' 'https://get.docker.com'
+  if written; then fail "settings were written"; fi
+
+  step "It installs Docker's own packages, but only when somebody says yes"
+  said="$(answers $'n\n' --host siphon.test)"
+  says '20.10.24 is too old' '[y/N]'
+  [[ ! -e "$fake/installed" ]] || fail "it installed Docker without a yes"
+  # What comes after the check: here SIPHON is installed already.
+  echo ALLOWED_HOSTS=siphon.test > "$dir/app.env"
+  said="$(answers $'y\n' --host siphon.test)"
+  [[ -e "$fake/installed" ]] || fail "it did not install Docker: $said"
+  says 'SIPHON is installed already'
+  rm "$fake/installed"
+  said="$(check 25.0.0 '' --host siphon.test)"
+  says 'SIPHON is installed already'
+  # Nothing is built then.
+  said="$(check 25.0.0 buildx --host siphon.test --image registry.test/siphon:1)"
+  says 'SIPHON is installed already'
+  rm "$dir/app.env"
+
+  step "The name from the guide is no name for an installation"
+  said="$(check 29.0.0 '' --host siphon.example.com --proxy)"
+  says 'example from the guide'
+  said="$(check 29.0.0 '' --proxy)"
+  says 'Pass --host'
+  # Somebody in front of it is asked again. Ctrl+D ends it at the next question.
+  touch "$fake/installed"
+  said="$(answers $'siphon.test\n\x04' --local)"
+  says 'Name under which people will open SIPHON' 'Username of the first administrator'
+  said="$(answers $'siphon\nsiphon.test\n\x04' --host siphon.example.com --local)"
+  says 'example from the guide' 'Username of the first administrator'
+  if written; then fail "settings were written"; fi
+
+  step "It says how to get another example certificate, when an earlier try made one for another name"
+  printf '%s\n' SIPHON_HOST=other.test HTTP_PORT=18146 HTTPS_PORT=18147 > "$dir/proxy/.env"
+  "$dir/proxy/example-certs.sh" > /dev/null
+  said="$(check 29.0.0 '' --host siphon.test --proxy)"
+  says 'not for siphon.test' 'rm deploy/proxy/certs/siphon.pem'
+  rm "$dir/proxy/certs/siphon.pem"
+  said="$(answers $'\x04' --host siphon.test --proxy)"
+  says 'Username of the first'
+  rm -r "$fake"
+}
+
 # ---- The proxy, in front of an installation of its own ----
 
 proxy_part() {
@@ -203,6 +316,7 @@ proxy_part() {
 
   step "Install with the proxy and example certificates"
   install_proxy three | tee "$work/said"
+  grep -qE "^  [0-9.]+ $host\$" "$work/said" || fail "it does not say how computers find $host"
   grep -q 'copy of deploy/proxy/certs' "$work/said" || fail "it does not say that the key of the proxy is in no backup"
   for line in "PUBLIC_URL=https://$host:$https" "ALLOWED_HOSTS=$host" SECURE_SSL_REDIRECT=true USE_X_FORWARDED_FOR=true; do
     grep -qx "$line" "$work/three/deploy/app.env" || fail "not in app.env: $line"
@@ -394,6 +508,8 @@ print(urllib.request.urlopen('https://$host:$https/api/public/utils/healthcheck'
 pin_in() { grep -oE 'sha256//[A-Za-z0-9+/=]+' <<< "$1" | head -1; }
 
 base64 -d > "$work/logo.png" <<< iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+[[ "${1:-}" == proxy ]] || checks_part
+[[ "${1:-}" != checks ]] || exit 0
 proxy_part
 [[ "${1:-}" != proxy ]] || exit 0
 

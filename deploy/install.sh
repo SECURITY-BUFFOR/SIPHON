@@ -2,9 +2,11 @@
 # Installs SIPHON with Docker Compose: makes secrets, builds or downloads the image, starts
 # everything and creates the first administrator.
 #
-#   deploy/install.sh --host siphon.example.com [--port 127.0.0.1:8100]
+#   deploy/install.sh [--host siphon.example.com] [--port 127.0.0.1:8100]
 #                     [--image registry.example.com/siphon:1.0.0] [--proxy | --local | --no-tls]
 #
+# Asks for the name under which people open SIPHON, unless --host has it. Offers to install Docker when
+# it is missing or too old.
 # A TLS reverse proxy belongs in front of SIPHON. --proxy sets one up (deploy/proxy), with the
 # certificate in deploy/proxy/certs or an example. Without it, use your own.
 # With --local, SIPHON answers HTTPS itself with a certificate of its own: for one machine or a
@@ -23,14 +25,26 @@ while [[ $# -gt 0 ]]; do
     --no-tls) TLS=false; shift ;;
     --local) LOCAL=true; shift ;;
     --proxy) PROXY=true; shift ;;
-    -h|--help) sed -n '2,12s/^# \?//p' "${0##*/}"; exit 0 ;;
+    -h|--help) sed -n '2,14s/^# \?//p' "${0##*/}"; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
 
-[[ -n "$HOST" ]] || { echo "Pass --host <the name people open SIPHON under>." >&2; exit 2; }
-if [[ "$HOST" == */* ]]; then
-  echo "Pass only the name, without https:// and without a path: --host siphon.example.com" >&2
+# host_problem: why SIPHON cannot be opened under $HOST, or nothing.
+host_problem() {
+  case "$HOST" in
+    "") echo "Pass --host <the name people open SIPHON under>." ;;
+    */*) echo "Pass only the name, without https:// and without a path: --host siphon.example.com" ;;
+    example.com | *.example.com)
+      echo "$HOST is the example from the guide. Pass the name under which people will open SIPHON." ;;
+    *)
+      if $PROXY && ! is_name "$HOST"; then
+        echo "The proxy needs a full name such as siphon.example.com, not \"$HOST\"."
+      fi ;;
+  esac
+}
+if [[ ! -t 0 && -n "$(host_problem)" ]]; then
+  host_problem >&2
   exit 2
 fi
 if $LOCAL && ! $TLS; then
@@ -41,8 +55,7 @@ if $PROXY && { $LOCAL || ! $TLS; }; then
   echo "Pass --proxy without --local and --no-tls: the proxy answers HTTPS." >&2
   exit 2
 fi
-command -v docker >/dev/null || { echo "Docker is required." >&2; exit 1; }
-docker compose version >/dev/null 2>&1 || { echo "Docker Compose v2 is required." >&2; exit 1; }
+if [[ -n "$IMAGE" ]]; then require_docker; else require_docker build; fi
 if [[ -s app.env ]]; then
   echo "SIPHON is installed already (deploy/app.env exists). Use deploy/update.sh to update it." >&2
   echo "To finish an interrupted installation: cd deploy && docker compose up -d, then" >&2
@@ -61,6 +74,11 @@ if docker volume inspect "${project}_db-data" >/dev/null 2>&1; then
   exit 1
 fi
 
+while [[ -n "$(host_problem)" ]]; do
+  [[ -z "$HOST" ]] || host_problem >&2
+  read -rp "Name under which people will open SIPHON, such as siphon.your-company.com: " HOST
+done
+
 # The proxy uses what is in deploy/proxy/.env and deploy/proxy/certs already.
 HTTP_PORT="$(get_env proxy/.env HTTP_PORT)" HTTPS_PORT="$(get_env proxy/.env HTTPS_PORT)"
 HTTP_PORT="${HTTP_PORT:-80}" HTTPS_PORT="${HTTPS_PORT:-443}"
@@ -71,10 +89,6 @@ with_proxy() { (cd proxy && COMPOSE_PROJECT_NAME="$project-proxy" docker compose
 check_proxy() {
   local number name host problem
   command -v openssl > /dev/null || { echo "openssl is required for --proxy." >&2; exit 1; }
-  if ! is_name "$HOST"; then
-    echo "The proxy needs a full name such as siphon.example.com, not \"$HOST\"." >&2
-    exit 2
-  fi
   for number in "$HTTP_PORT" "$HTTPS_PORT"; do
     if [[ ! "$number" =~ ^[0-9]{1,5}$ ]]; then
       echo "\"$number\" is not a port. Change it in deploy/proxy/.env." >&2
@@ -94,6 +108,10 @@ check_proxy() {
     problem="$(certificate_problem "proxy/certs/$name.pem" "proxy/certs/$name.key" "$host")"
     if [[ -n "$problem" ]]; then
       echo "The proxy cannot use this certificate: deploy/$problem" >&2
+      if openssl verify -CAfile proxy/authority/authority.pem "proxy/certs/$name.pem" > /dev/null 2>&1; then
+        echo "It is an example. Remove it and start this again to get a new one for the same key:" >&2
+        echo "  rm deploy/proxy/certs/$name.pem" >&2
+      fi
       exit 1
     fi
   done
@@ -213,6 +231,7 @@ elif $TLS; then
 else
   echo "SIPHON runs on $URL. Without TLS this is only for trying it out."
 fi
+how_to_find "$HOST"
 cat <<'MSG'
 
 To do now (https://siphon.securitybuffor.com/docs/setup/backups/):
