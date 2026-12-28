@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use siphon_core::campaigns::participants;
 use siphon_core::{agents, backup};
 use siphon_db::sqlx;
-use siphon_protocol::message::PROTOCOL;
+use siphon_protocol::message::{PROTOCOL, PROTOCOL_PEOPLE};
 use siphon_protocol::state::WantedState;
 use uuid::Uuid;
 
@@ -585,4 +585,66 @@ async fn it_starts_once() {
         .filter(|e| *e == "campaign.started")
         .count();
     assert_eq!(started, 1);
+}
+
+#[tokio::test]
+async fn a_campaign_never_loses_its_signed_file() {
+    let mut w = World::started(1).await;
+    let url = format!("/api/v1/engagements/{}", w.engagement);
+    let files = format!("{url}/authorizations");
+    let covers = |e: &Value| e["scope_authorization"].as_str().unwrap().to_string();
+    let first = covers(&w.operator.get(&url).await.1);
+    let (status, said) = w.operator.delete(&format!("{files}/{first}")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{said}");
+    assert!(said.to_string().contains("under way"), "{said}");
+    assert_eq!(covers(&w.operator.get(&url).await.1), first);
+
+    // Neither while everything is stopped, for it can go on.
+    let stopped = w.operator.post(&format!("{url}/stop"), json!({})).await;
+    assert_eq!(stopped.0, StatusCode::OK);
+    let refused = w.operator.delete(&format!("{files}/{first}")).await;
+    assert_eq!(refused.0, StatusCode::CONFLICT);
+    let on = json!({"reason": "Go on"});
+    let (status, _) = w.operator.post(&format!("{url}/resume"), on).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // With the right one it goes on, without a break.
+    let (_, right) = w
+        .operator
+        .upload(&files, "file", "right.pdf", b"%PDF right")
+        .await;
+    let (status, e) = w.operator.delete(&format!("{files}/{first}")).await;
+    assert_eq!(status, StatusCode::OK, "{e}");
+    assert_eq!(e["scope_authorization"], right["id"]);
+    assert_eq!(e["state"], "running");
+
+    w.step("end").await;
+    let right = covers(&e);
+    let (status, e) = w.operator.delete(&format!("{files}/{right}")).await;
+    assert_eq!(status, StatusCode::OK, "{e}");
+    assert_eq!(e["missing"], json!(["authorization"]));
+}
+
+#[tokio::test]
+async fn a_running_campaign_gets_no_rule_that_its_agent_ignores() {
+    let mut w = World::started(0).await;
+    w.connect(PROTOCOL_PEOPLE - 1, Vec::new()).await;
+    let (_, copy) = w.operator.get(&w.copy).await;
+    let url = format!("{}/stages/{}", w.copy, text(&copy["stages"][0]["id"]));
+    let test = json!({"is": "one_of", "value": ["HR"]});
+    let rules = json!([{"person": "department", "test": test, "then": {"do": "finish"}}]);
+    let change = async |w: &mut World, rules: &Value| {
+        let (_, page) = w.operator.get(&url).await;
+        let body = json!({"version": page["version"], "rules": rules});
+        w.operator.patch(&url, body).await
+    };
+    // With it this agent would serve nothing from now on.
+    let (status, v) = change(&mut w, &rules).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    let said = text(&v["detail"]);
+    assert!(said.contains("“Agent 1” is too old"), "{said}");
+    assert_eq!(change(&mut w, &json!([])).await.0, StatusCode::OK);
+    w.connect(PROTOCOL, Vec::new()).await;
+    let (status, v) = change(&mut w, &rules).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
 }

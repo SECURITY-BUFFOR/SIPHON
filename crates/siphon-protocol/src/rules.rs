@@ -1,13 +1,14 @@
 //! What becomes of the answers in a form, and which page follows. The agent decides with it for
 //! people, the server for the preview.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::masked::mask;
+use crate::text::same_name;
 
 /// Longest pattern, in characters.
 pub const PATTERN_MAX: usize = 200;
@@ -15,6 +16,10 @@ pub const PATTERN_MAX: usize = 200;
 const PATTERN_SIZE: usize = 256 * 1024;
 /// Longest message of a rule, in characters.
 pub const MESSAGE_MAX: usize = 300;
+/// Most departments or positions in one rule.
+pub const VALUES_MAX: usize = 100;
+/// Longest one, in characters.
+pub const VALUE_MAX: usize = 200;
 
 /// Most answers in one form. A page cannot have more fields that give one.
 pub const ANSWERS_MAX: usize = 2000;
@@ -89,6 +94,39 @@ pub enum Test {
     Contains(String),
     /// A regular expression.
     Matches(String),
+    /// For what is known of a person.
+    OneOf(Vec<String>),
+}
+
+/// What the list of people says about somebody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Known {
+    Department,
+    Position,
+}
+
+impl Known {
+    /// As in [`crate::text::PERSON`].
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Department => "department",
+            Self::Position => "position",
+        }
+    }
+}
+
+/// What a rule looks at.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum About {
+    /// The answers to a question, by its name in the form.
+    Field {
+        field: String,
+    },
+    Person {
+        person: Known,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,9 +144,20 @@ pub enum Then {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
-    pub field: String,
+    #[serde(flatten)]
+    pub about: About,
     pub test: Test,
     pub then: Then,
+}
+
+impl Rule {
+    /// What must be known of people to follow it.
+    pub fn person(&self) -> Option<Known> {
+        match self.about {
+            About::Person { person } => Some(person),
+            About::Field { .. } => None,
+        }
+    }
 }
 
 /// A page as far as the way through the pages is concerned.
@@ -139,6 +188,9 @@ impl Test {
     fn fits<'a>(&self, mut answers: impl Iterator<Item = &'a str>) -> bool {
         let plain = |text: &str| text.trim().to_lowercase();
         match self {
+            Self::OneOf(values) => {
+                answers.any(|a| values.iter().any(|v| same_name(a) == same_name(v)))
+            }
             Self::Empty => answers.all(|a| a.trim().is_empty()),
             Self::NotEmpty => answers.any(|a| !a.trim().is_empty()),
             Self::Equals(value) => answers.any(|a| plain(a) == plain(value)),
@@ -150,12 +202,22 @@ impl Test {
     }
 }
 
-/// Where the form of the page `at` leads. `None` when there is no such page.
+impl Rule {
+    /// Whether it fits somebody of whom this is known. Never for a rule about a field.
+    pub fn fits_person(&self, value: Option<&String>) -> bool {
+        let value = value.map(String::as_str);
+        self.person().is_some() && self.test.fits(value.into_iter())
+    }
+}
+
+/// Where the form of the page `at` leads somebody of whom `person` is known, by the names in
+/// [`crate::text::PERSON`]. `None` when there is no such page.
 pub fn next<'a>(
     steps: &[Step<'a>],
     redirect: Option<&'a str>,
     at: Uuid,
     answers: &[(String, String)],
+    person: &BTreeMap<String, String>,
 ) -> Option<Next<'a>> {
     let number = steps.iter().position(|s| s.id == at)?;
     let end = || match redirect {
@@ -163,8 +225,14 @@ pub fn next<'a>(
         None => Next::Stage(steps[steps.len() - 1].id),
     };
     for rule in steps[number].rules {
-        let given = answers.iter().filter(|(name, _)| *name == rule.field);
-        if !rule.test.fits(given.map(|(_, value)| value.as_str())) {
+        let fits = match &rule.about {
+            About::Field { field } => {
+                let given = answers.iter().filter(|(name, _)| name == field);
+                rule.test.fits(given.map(|(_, value)| value.as_str()))
+            }
+            About::Person { person: known } => rule.fits_person(person.get(known.name())),
+        };
+        if !fits {
             continue;
         }
         match &rule.then {
@@ -203,7 +271,7 @@ pub fn ways(steps: &[Step<'_>], forms: &[bool], redirect: Option<&str>) -> Vec<W
     for (number, step) in steps.iter().enumerate() {
         let mut to_here = Vec::new();
         let mut on = forms.get(number).is_some_and(|form| *form);
-        // Fields for which one half of the answers leads elsewhere already.
+        // What one half of the people says, or is, when it leads them elsewhere already.
         let (mut empty, mut filled) = (HashSet::new(), HashSet::new());
         for rule in step.rules {
             if !on {
@@ -219,11 +287,11 @@ pub fn ways(steps: &[Step<'_>], forms: &[bool], redirect: Option<&str>) -> Vec<W
                 Then::Finish => to_here.push(steps.len() - 1),
             }
             match rule.test {
-                Test::Empty => empty.insert(&rule.field),
-                Test::NotEmpty => filled.insert(&rule.field),
+                Test::Empty => empty.insert(&rule.about),
+                Test::NotEmpty => filled.insert(&rule.about),
                 _ => false,
             };
-            on = !(empty.contains(&rule.field) && filled.contains(&rule.field));
+            on = !(empty.contains(&rule.about) && filled.contains(&rule.about));
         }
         ways[number].leads_on = on;
         if on && number + 1 < steps.len() {
@@ -280,34 +348,22 @@ pub fn kept(
 
 /// Why a rule cannot work, for the person who writes it.
 pub fn problem(rule: &Rule, fields: &[Field], stages: &[Uuid]) -> Option<String> {
-    let name = &rule.field;
-    let Some(field) = fields.iter().find(|f| f.name == *name) else {
-        return Some(format!("The page has no field “{name}”."));
+    let of_test = match &rule.about {
+        About::Field { field } => problem_with_field(field, &rule.test, fields),
+        About::Person { person } => problem_with_person(*person, &rule.test),
     };
-    let value = match &rule.test {
-        Test::Empty | Test::NotEmpty => None,
-        Test::Equals(v) | Test::Contains(v) | Test::Matches(v) => Some(v),
-    };
-    if value.is_some() && field.handling.is_secret() {
-        return Some(format!(
-            "“{name}” is secret: a rule can only ask whether it was filled in."
-        ));
-    }
-    if value.is_some_and(|v| v.trim().is_empty()) {
-        return Some(format!("Enter a value to compare “{name}” with."));
-    }
-    if let Test::Matches(text) = &rule.test {
-        if text.chars().count() > PATTERN_MAX {
-            return Some(format!("A pattern has up to {PATTERN_MAX} characters."));
-        }
-        if pattern(text).is_none() {
-            return Some(format!("“{text}” is not a pattern that can be used."));
-        }
+    if of_test.is_some() {
+        return of_test;
     }
     match &rule.then {
         Then::GoTo { stage } if !stages.contains(stage) => {
             Some("The page that it leads to does not exist.".into())
         }
+        Then::AskAgain { .. } if rule.person().is_some() => Some(
+            "A rule about people cannot ask again: they would never get on. Lead them to a page \
+             instead."
+                .into(),
+        ),
         Then::AskAgain { message } if message.trim().is_empty() => {
             Some("Enter the message that people see when the page asks again.".into())
         }
@@ -318,16 +374,90 @@ pub fn problem(rule: &Rule, fields: &[Field], stages: &[Uuid]) -> Option<String>
     }
 }
 
+fn problem_with_person(person: Known, test: &Test) -> Option<String> {
+    let name = person.name();
+    let values = match test {
+        Test::Empty | Test::NotEmpty => return None,
+        Test::OneOf(values) => values.as_slice(),
+        Test::Contains(value) => std::slice::from_ref(value),
+        Test::Equals(_) | Test::Matches(_) => {
+            return Some(format!(
+                "A rule about the {name} can only say which ones it is for, or what is in its name."
+            ));
+        }
+    };
+    if values.is_empty() || values.iter().any(|v| v.trim().is_empty()) {
+        return Some(format!("Say for which {name} the rule is."));
+    }
+    if values.len() > VALUES_MAX {
+        return Some(format!("A rule is for up to {VALUES_MAX} {name}s."));
+    }
+    let is_long = |v: &String| v.chars().count() > VALUE_MAX;
+    let long = values.iter().any(is_long);
+    long.then(|| format!("The name of a {name} has up to {VALUE_MAX} characters."))
+}
+
+fn problem_with_field(name: &str, test: &Test, fields: &[Field]) -> Option<String> {
+    let Some(field) = fields.iter().find(|f| f.name == name) else {
+        return Some(format!("The page has no field “{name}”."));
+    };
+    let value = match test {
+        Test::Empty | Test::NotEmpty => None,
+        Test::Equals(v) | Test::Contains(v) | Test::Matches(v) => Some(v),
+        Test::OneOf(_) => {
+            return Some(format!("“{name}” can only be compared with one value."));
+        }
+    };
+    if value.is_some() && field.handling.is_secret() {
+        return Some(format!(
+            "“{name}” is secret: a rule can only ask whether it was filled in."
+        ));
+    }
+    if value.is_some_and(|v| v.trim().is_empty()) {
+        return Some(format!("Enter a value to compare “{name}” with."));
+    }
+    if let Test::Matches(text) = test {
+        if text.chars().count() > PATTERN_MAX {
+            return Some(format!("A pattern has up to {PATTERN_MAX} characters."));
+        }
+        if pattern(text).is_none() {
+            return Some(format!("“{text}” is not a pattern that can be used."));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn rule(field: &str, test: Test, then: Then) -> Rule {
         Rule {
-            field: field.into(),
+            about: About::Field {
+                field: field.into(),
+            },
             test,
             then,
         }
+    }
+
+    fn of_person(person: Known, test: Test, then: Then) -> Rule {
+        let about = About::Person { person };
+        Rule { about, test, then }
+    }
+
+    fn one_of(values: &[&str]) -> Test {
+        Test::OneOf(values.iter().map(|v| v.to_string()).collect())
+    }
+
+    /// The way on for somebody of whom only this is known.
+    fn next<'a>(
+        steps: &[Step<'a>],
+        redirect: Option<&'a str>,
+        at: Uuid,
+        answers: &[(String, String)],
+    ) -> Option<Next<'a>> {
+        super::next(steps, redirect, at, answers, &BTreeMap::new())
     }
 
     fn again(message: &str) -> Then {
@@ -478,6 +608,110 @@ mod tests {
         assert!(!fits(Test::Matches("(".into()), &["("]));
     }
 
+    /// Whether a rule about this fits a person with these values.
+    fn fits_person(person: Known, test: Test, values: &[(&str, &str)]) -> bool {
+        let [a, b] = [(); 2].map(|()| Uuid::new_v4());
+        let rules = [of_person(person, test, Then::GoTo { stage: a })];
+        let steps = [(a, &rules[..]), (b, &[])].map(|(id, rules)| Step { id, rules });
+        let values = values.iter();
+        let values = values
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect();
+        super::next(&steps, None, a, &[], &values) == Some(Next::Stage(a))
+    }
+
+    #[test]
+    fn departments_and_positions_decide_on_the_way() {
+        use Known::{Department, Position};
+        let hr = &[("department", "HR"), ("position", "HR Director")][..];
+        let it = &[("department", " it  security "), ("position", "")][..];
+        assert!(fits_person(Department, one_of(&["Sales", "hr"]), hr));
+        assert!(!fits_person(Department, one_of(&["Sales", "hr"]), it));
+        assert!(!fits_person(Department, one_of(&["Sales", "hr"]), &[]));
+        // As in the results, where these are one department.
+        assert!(fits_person(Department, one_of(&["IT Security"]), it));
+        // "HR" is not a part of a word somewhere, but the whole department.
+        assert!(!fits_person(Position, one_of(&["Director"]), hr));
+        assert!(fits_person(Position, Test::Contains("director".into()), hr));
+        assert!(!fits_person(
+            Position,
+            Test::Contains("director".into()),
+            it
+        ));
+        assert!(fits_person(Position, Test::Empty, it) && fits_person(Position, Test::Empty, &[]));
+        assert!(!fits_person(Position, Test::Empty, hr));
+        assert!(fits_person(Position, Test::NotEmpty, hr));
+        assert!(!fits_person(Position, Test::NotEmpty, it));
+        // What somebody types into a field of that name does not count.
+        let id = Uuid::new_v4();
+        let rules = [of_person(Department, one_of(&["HR"]), Then::Finish)];
+        let steps = [(id, &rules[..]), (Uuid::new_v4(), &[])];
+        let steps = steps.map(|(id, rules)| Step { id, rules });
+        let to = Some("https://acme.com");
+        let typed = answers(&[("department", "HR")]);
+        assert_eq!(next(&steps, to, id, &typed), Some(Next::Stage(steps[1].id)));
+    }
+
+    #[test]
+    fn rules_about_people_that_cannot_work_are_named() {
+        let stage = Uuid::new_v4();
+        let fields = [Field {
+            name: "f".into(),
+            handling: Handling::Keep,
+        }];
+        let to = || Then::GoTo { stage };
+        let about = |test, then| of_person(Known::Department, test, then);
+        let many: Vec<String> = (0..=VALUES_MAX).map(|n| n.to_string()).collect();
+        for (rule, part) in [
+            (about(one_of(&[]), to()), "department"),
+            (about(one_of(&["HR", " "]), to()), "department"),
+            (about(Test::OneOf(many), to()), "100"),
+            (about(one_of(&["x".repeat(201).as_str()]), to()), "200"),
+            (about(Test::Contains(" ".into()), to()), "department"),
+            (about(Test::Equals("HR".into()), to()), "department"),
+            (about(Test::Matches("HR".into()), to()), "department"),
+            // It would never let them go on.
+            (about(one_of(&["HR"]), again("No")), "ask again"),
+            (rule("f", one_of(&["x"]), to()), "“f”"),
+        ] {
+            let said = problem(&rule, &fields, &[stage]).expect(part);
+            assert!(said.contains(part), "{said} lacks {part}");
+        }
+        for test in [
+            one_of(&["HR", "IT"]),
+            Test::Contains("Dir".into()),
+            Test::Empty,
+            Test::NotEmpty,
+        ] {
+            assert_eq!(problem(&about(test.clone(), to()), &[], &[stage]), None);
+            assert_eq!(problem(&about(test, Then::Finish), &[], &[stage]), None);
+        }
+    }
+
+    #[test]
+    fn a_rule_about_people_leaves_the_way_on_open() {
+        let [a, b, c] = [(); 3].map(|()| Uuid::new_v4());
+        let to = |stage| Then::GoTo { stage };
+        let about = |person, test, then| of_person(person, test, then);
+        let look = |rules: &[Rule]| {
+            let steps = [(a, rules), (b, &[]), (c, &[])].map(|(id, rules)| Step { id, rules });
+            ways(&steps, &[true; 3], None)
+        };
+        let ways = look(&[about(Known::Department, one_of(&["HR"]), to(c))]);
+        assert!(ways.iter().all(|w| w.reached) && ways[0].leads_on);
+        // Those with a department and those without one are all.
+        let ways = look(&[
+            about(Known::Department, Test::Empty, to(c)),
+            about(Known::Department, Test::NotEmpty, to(c)),
+        ]);
+        assert!(!ways[0].leads_on && !ways[1].reached);
+        let ways = look(&[
+            about(Known::Department, Test::Empty, to(c)),
+            about(Known::Position, Test::NotEmpty, to(c)),
+        ]);
+        assert!(ways[0].leads_on && ways[1].reached);
+    }
+
     #[test]
     fn secrets_are_only_tested_for_being_there() {
         let text = || "x".to_string();
@@ -577,5 +811,11 @@ mod tests {
         let short = r#"{"field":"vpn","test":{"is":"empty"},"then":{"do":"finish"}}"#;
         let expected = rule("vpn", Test::Empty, Then::Finish);
         assert_eq!(serde_json::from_str::<Rule>(short).unwrap(), expected);
+        let person = r#"{"person":"department","test":{"is":"one_of","value":["HR","IT"]},"then":{"do":"finish"}}"#;
+        let expected = of_person(Known::Department, one_of(&["HR", "IT"]), Then::Finish);
+        assert_eq!(serde_json::from_str::<Rule>(person).unwrap(), expected);
+        assert_eq!(serde_json::to_string(&expected).unwrap(), person);
+        let nobody = r#"{"person":"shoe_size","test":{"is":"empty"},"then":{"do":"finish"}}"#;
+        assert!(serde_json::from_str::<Rule>(nobody).is_err());
     }
 }

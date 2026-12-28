@@ -295,6 +295,38 @@ pub async fn on_list(
     .await
 }
 
+/// How many people have each of these, by the names that most of them have. Without those who have
+/// none.
+fn counted<'a>(all: impl Iterator<Item = &'a String>) -> Vec<Value> {
+    let mut found: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    for name in all.filter(|name| !name.trim().is_empty()) {
+        let words: Vec<&str> = name.split_whitespace().collect();
+        let written = found.entry(text::same_name(name)).or_default();
+        *written.entry(words.join(" ")).or_default() += 1;
+    }
+    let groups = found.into_values().map(|written| {
+        let people: usize = written.values().sum();
+        let name = written.into_iter().rev().max_by_key(|(_, n)| *n);
+        json!({"name": name.map(|(name, _)| name), "people": people})
+    });
+    groups.collect()
+}
+
+/// The departments and positions of the people who are on a list of the company.
+pub async fn groups(ctx: &AppContext, access: &CompanyAccess) -> Result<Value, ApiError> {
+    let lists = db::lists(&ctx.db.pool, access.company.id).await?;
+    let lists: Vec<Uuid> = lists.iter().map(|l| l.id).collect();
+    let people = on_lists(ctx, &lists).await?;
+    aside(move || {
+        Ok(json!({
+            "people": people.len(),
+            "departments": counted(people.iter().map(|(_, p)| &p.department)),
+            "positions": counted(people.iter().map(|(_, p)| &p.position)),
+        }))
+    })
+    .await
+}
+
 /// How a file is to be imported.
 #[derive(Clone, Debug, Default)]
 pub struct Import {

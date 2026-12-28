@@ -165,6 +165,14 @@ impl Language {
         }
     }
 
+    /// So many of something, by its forms for one, a few and many.
+    pub fn some(self, n: usize, forms: [&str; 3]) -> String {
+        match self {
+            Self::English => format!("{n} {}", if n == 1 { forms[0] } else { forms[2] }),
+            Self::Polish => some(i64::try_from(n).unwrap_or(i64::MAX), forms),
+        }
+    }
+
     pub fn day(self, day: NaiveDate) -> String {
         match self {
             Self::English => day.format("%-d %B %Y").to_string(),

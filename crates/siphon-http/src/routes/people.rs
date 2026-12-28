@@ -33,6 +33,15 @@ pub async fn lists(
     Ok(Json(json!(people::lists(&ctx, &access).await?)))
 }
 
+pub async fn groups(
+    State(ctx): State<AppContext>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let access = access::company(&ctx, &auth.caller(), parse_id(&id)?).await?;
+    Ok(Json(people::groups(&ctx, &access).await?))
+}
+
 pub async fn create(
     State(ctx): State<AppContext>,
     auth: AuthUser,

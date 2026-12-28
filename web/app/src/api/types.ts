@@ -217,9 +217,13 @@ export type Authorization = { id: string; created: string; uploaded_by: UserShor
 /** What is stored of an answer. `masked_password`: only its first and last character and its length. */
 export type Handling = 'keep' | 'record_only' | 'username' | 'password' | 'masked_password' | 'one_time_code';
 export type StageField = { name: string; label: string; handling: Handling };
-export type RuleTest = { is: 'empty' | 'not_empty' } | { is: 'equals' | 'contains' | 'matches'; value: string };
+export type RuleTest = { is: 'empty' | 'not_empty' } | { is: 'equals' | 'contains' | 'matches'; value: string } | { is: 'one_of'; value: string[] };
 export type RuleThen = { do: 'go_to'; stage: string } | { do: 'ask_again'; message: string } | { do: 'finish' };
-export type Rule = { field: string; test: RuleTest; then: RuleThen };
+/** What the lists of people say about somebody. */
+export type Known = 'department' | 'position';
+export type Rule = ({ field: string } | { person: Known }) & { test: RuleTest; then: RuleThen };
+/** How many people have it. */
+export type Group = { name: string; people: number };
 
 /** A page of a scenario, without its text. */
 export type StageShort = { id: string; name: string; slug: string; service: string | null; /** What it imitates as long as no service is chosen. */ service_kind: string | null; version: number; updated: string; fields: StageField[]; rules: Rule[]; /** Whether there is a report about its import. */ imported: boolean };

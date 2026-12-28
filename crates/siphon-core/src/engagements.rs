@@ -9,7 +9,7 @@ use chrono::{DateTime, Days, NaiveDate, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use siphon_db::engagements::{AuthorizationRow, EngagementRow, NewEngagement, NewScope};
+use siphon_db::engagements::{AuthorizationRow, EngagementRow, NewEngagement, NewScope, Removed};
 use siphon_protocol::seal;
 use uuid::Uuid;
 
@@ -887,6 +887,44 @@ pub async fn authorization_file(
     let file = files::get(ctx, row.file_id).await?;
     let data = files::read(ctx, &file).await?;
     Ok((file, data))
+}
+
+/// Removes a signed file, for example the wrong one. Its name and its hash stay in the audit log. A
+/// campaign that goes on needs one, so its last one stays until there is another.
+pub async fn remove_authorization(
+    ctx: &AppContext,
+    access: &CompanyAccess,
+    e: &Engagement,
+    id: Uuid,
+) -> Result<Engagement, ApiError> {
+    access.require(CompanyRole::Operator)?;
+    let pool = &ctx.db.pool;
+    let rows = siphon_db::engagements::authorizations(pool, e.id).await?;
+    let row = rows.iter().find(|a| a.id == id);
+    let row = row.ok_or_else(ApiError::not_found)?;
+    let file = files::get(ctx, row.file_id).await?;
+    let is_over = state(e, Utc::now()) == State::Ended;
+    let removed = siphon_db::engagements::remove_authorization(pool, e.id, id, is_over);
+    let (now, key) = match removed.await? {
+        Removed::Gone(now, key) => (open_row(ctx, *now)?, key),
+        Removed::NotThere => return Err(ApiError::not_found()),
+        Removed::Needed => {
+            return Err(ApiError::conflict(
+                "A campaign is under way with this file. Upload the right one first, then remove \
+                 this one.",
+            ));
+        }
+    };
+    files::remove_content(ctx, &[key]).await;
+    let details = json!({
+        "file": file.name,
+        "sha256": siphon_crypto::hash::hex(&file.sha256),
+        "id": id,
+        "covered_scope": e.scope_authorization == Some(id),
+        "authorization": now.scope_authorization,
+    });
+    record(ctx, Event::AuthorizationRemoved, access, &now, details).await;
+    Ok(now)
 }
 
 #[cfg(test)]

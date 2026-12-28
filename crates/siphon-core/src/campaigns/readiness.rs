@@ -13,10 +13,12 @@ use uuid::Uuid;
 
 use super::{Campaign, begins};
 use crate::agents;
+use crate::axiom::language::Language;
 use crate::certificates::Status;
 use crate::companies::Company;
 use crate::emails::Email;
 use crate::engagements::{self, Engagement, State};
+use crate::flow;
 use crate::people::{self, Person};
 use crate::reach::{self, Problem};
 use crate::scenarios::{self, Stage, aside};
@@ -371,6 +373,37 @@ fn values<'a>(
     found
 }
 
+/// Rules about departments and positions that fit nobody: most likely the list has no such column.
+fn ways<'a>(
+    stages: &[Stage],
+    people: impl Iterator<Item = &'a (Uuid, Person)> + Clone,
+) -> Vec<Check> {
+    if people.clone().next().is_none() {
+        return Vec::new();
+    }
+    let rules = stages
+        .iter()
+        .flat_map(|s| s.rules.iter().map(move |r| (s, r)));
+    let rules = rules.filter_map(|(s, rule)| Some((s, rule, rule.person()?)));
+    let without = rules.filter(|(_, rule, known)| {
+        let mut people = people.clone();
+        !people.any(|(_, p)| rule.fits_person(p.value(known.name()).as_ref()))
+    });
+    let checks = without.map(|(stage, rule, known)| {
+        let test = flow::test_of(&rule.test, Language::English);
+        let text = format!(
+            "“{}” has a rule for people whose {} {test}, but there is nobody like that.",
+            stage.name,
+            known.name(),
+        );
+        Check {
+            stage: Some(stage.id),
+            ..Check::advice("ways", text)
+        }
+    });
+    checks.collect()
+}
+
 /// The first page that has a field like this.
 fn asks(stages: &[Stage], handling: Handling) -> Option<&Stage> {
     let has = |s: &&Stage| s.fields.iter().any(|f| f.handling == handling);
@@ -458,6 +491,8 @@ async fn address(
         Some(format!(
             "The agent “{name}” is too old to leave passwords out. Update it."
         ))
+    } else if agents::ignores_people(&agent) && super::asks_about_people(stages) {
+        Some(agents::too_old_for_people(name))
     } else {
         let problem = agents::problem_at(&agent, address.id, address.port);
         problem.map(|p| format!("The agent “{name}”: {p}"))
@@ -595,7 +630,8 @@ pub(super) async fn examine(
     let (stages, checks, all) = aside(move || {
         let outside = all.outside.iter().filter(|_| !leave_out);
         let people = all.inside.iter().chain(outside);
-        let mut checks = values(email.as_ref(), &stages, &company, people);
+        let mut checks = values(email.as_ref(), &stages, &company, people.clone());
+        checks.extend(ways(&stages, people));
         checks.extend(pages(email.as_ref(), &stages));
         checks.extend(passwords(&stages));
         (stages, checks, all)

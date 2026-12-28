@@ -12,7 +12,8 @@ use uuid::Uuid;
 use super::counting::{self, Collected, Given, One, Someone};
 use super::language::{Language, Words};
 use super::markdown;
-use super::numbers::{Campaign, Department, Numbers, People, Service};
+use super::numbers::{Campaign, Department, Numbers, People, Scenario, Service};
+use super::scenarios;
 use super::texts::{self, About, Filled, Values, percent, some};
 use crate::access::Caller;
 use crate::results::departments;
@@ -76,6 +77,7 @@ struct Said<'a> {
     company: &'a str,
     engagement: &'a str,
     services: &'a HashMap<Uuid, String>,
+    scenarios: &'a [Scenario],
     language: Language,
 }
 
@@ -497,6 +499,7 @@ impl Said<'_> {
             siphon_campaigns: all.campaigns.iter().map(campaign).collect(),
             siphon_services: self.services_in_order().into_iter().map(service).collect(),
             siphon_departments: self.groups(|_| false).iter().map(department).collect(),
+            siphon_scenarios: self.scenarios.to_vec(),
         }
     }
 
@@ -695,6 +698,7 @@ pub async fn of(
     let too_many = campaigns.len().saturating_sub(CAMPAIGNS_MAX);
     campaigns.drain(..too_many);
     let zone = e.scope.time_zone;
+    let scenarios = scenarios::read(ctx, &access.company, &campaigns, language).await?;
     let all = counting::collect(ctx, zone, campaigns).await?;
     let services = siphon_db::services::list(pool, access.company.id).await?;
     let services: HashMap<Uuid, String> = services
@@ -707,6 +711,7 @@ pub async fn of(
             company: access.company.name(),
             engagement: &e.name,
             services: &services,
+            scenarios: &scenarios,
             language,
         };
         said.all()

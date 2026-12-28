@@ -156,6 +156,7 @@ events! {
     VisitorsChanged => "engagement.visitors.changed", "Allowed visitors changed";
     MarkChanged => "engagement.mark.changed", "Engagement header changed";
     AuthorizationAdded => "engagement.authorization.added", "Authorization added";
+    AuthorizationRemoved => "engagement.authorization.removed", "Authorization removed";
     EngagementStopped => "engagement.stopped", "Engagement stopped";
     EngagementResumed => "engagement.resumed", "Engagement resumed";
     EngagementDeleted => "engagement.deleted", "Engagement deleted";

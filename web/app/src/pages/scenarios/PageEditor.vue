@@ -170,7 +170,7 @@
         />
         <email-parts v-if="isEmail" :url="url" :html="html" :text="extra.text" :plain="plain" :links="links" :readonly="!canChange" @typing="typing = true" @change="(text) => tell({ text })" @point="point" />
         <stage-fields v-if="!isEmail" :fields="extra.fields" :script="withScript" :busy="settingPasswords" :readonly="!canChange" @change="(fields) => set({ fields })" @reveal="goToInput" @leave-out="leaveOut" @open-script="goTo(SCRIPT, 0)" />
-        <stage-rules v-if="!isEmail" :rules="extra.rules" :fields="extra.fields" :stages="s.stages" :here="p.id" :redirect="s.redirect_url" :has-form="inspection.has_form" :problems="problems" :readonly="!canChange" :open="rule" @change="(rules) => set({ rules })" />
+        <stage-rules v-if="!isEmail" :rules="extra.rules" :fields="extra.fields" :stages="s.stages" :here="p.id" :redirect="s.redirect_url" :has-form="inspection.has_form" :problems="problems" :readonly="!canChange" :open="rule" :company="s.company?.id" @change="(rules) => set({ rules })" />
         <stage-files :url="url" :files="p.files" :missing="missing" :elsewhere="elsewhere" :email="isEmail" :readonly="!canChange" @changed="filesChanged" />
       </div>
     </div>
@@ -514,7 +514,7 @@ function step(which: 'undo' | 'redo') {
 function rename(name: string) {
   const old = field.value?.name;
   const fields = extra.value.fields.filter((f) => f.name !== name || f.name === old).map((f) => (f.name === old ? { ...f, name } : f));
-  const rules = extra.value.rules.map((r) => (r.field === old ? { ...r, field: name } : r));
+  const rules = extra.value.rules.map((r) => ('field' in r && r.field === old ? { ...r, field: name } : r));
   act((s, at) => s.rename(at, name), old ? { ...extra.value, fields, rules } : undefined);
 }
 

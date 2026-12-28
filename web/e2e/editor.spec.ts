@@ -105,6 +105,71 @@ test('rules are added, ordered and explained', async ({ page, newPage }) => {
   await expect(rule(1).getByRole('combobox', { name: 'Field' })).toHaveValue('user');
 });
 
+test('a rule is for departments and positions of the company', async ({ page, newPage }) => {
+  const made = await world(page, newPage, LOGIN);
+  await api(page, 'POST', `/api/v1${made.scenario}/import`, { name: 'For everybody', html: '<h1>For everybody</h1>' });
+  const last = await api(page, 'POST', `/api/v1${made.scenario}/import`, { name: 'Thanks', html: '<h1>Thanks</h1>' });
+  const { id } = await api(page, 'POST', `/api/v1/companies/${made.company.id}/lists`, { name: 'Staff' });
+  const staff = [['anna', 'HR', 'HR Director'], ['jan', 'hr', 'Clerk'], ['ewa', 'IT', 'Director'], ['ola', 'Sales', '']];
+  for (const [name, department, position] of staff) await api(page, 'POST', `/api/v1/lists/${id}/people`, { email: `${name}@acme.com`, department, position });
+  await page.goto(made.url);
+  await button(page, 'Add rule').click();
+  const rule = (n: number) => rules(page).getByRole('listitem').nth(n - 1);
+  const list = (n: number, name: string) => rule(n).getByRole('combobox', { name, exact: true });
+  await pick(list(1, 'Field'), /^Department/);
+  await list(1, 'Test').press('ArrowDown');
+  await expect(page.getByRole('option')).toHaveText(['is', 'contains', 'is empty', 'is filled in']);
+  await page.keyboard.press('Escape');
+  await expect(rule(1)).toContainText('Say for which department the rule is.');
+  await list(1, 'Departments').click();
+  await expect(page.getByRole('option')).toHaveText([/HR\s*2 people/, /IT\s*1 person/, /Sales\s*1 person/]);
+  await page.getByRole('option', { name: 'HR' }).click();
+  await page.getByRole('option', { name: 'IT' }).click();
+  await page.keyboard.press('Escape');
+  await expect(rule(1)).toContainText('Fits 3 of 4 people in this company.');
+  // People cannot answer what their department is, so nothing is asked again.
+  await list(1, 'Then').press('ArrowDown');
+  await expect(page.getByRole('option')).toHaveText(['finish', 'go to “For everybody”', 'go to “Thanks”']);
+  await page.getByRole('option', { name: 'go to “Thanks”' }).click();
+
+  await button(page, 'Add rule').click();
+  await pick(list(2, 'Field'), /^Position/);
+  await pick(list(2, 'Test'), 'contains');
+  await rule(2).getByRole('textbox', { name: 'Value' }).fill('director');
+  await pick(list(2, 'Then'), 'go to “Thanks”');
+  await expect(rule(2)).toContainText('Fits 2 of 4 people in this company.');
+  // Somebody who is not on a list yet.
+  await button(page, 'Add rule').click();
+  await pick(list(3, 'Field'), /^Department/);
+  await list(3, 'Departments').fill('Legal');
+  await list(3, 'Departments').press('Enter');
+  await expect(rule(3)).toContainText('Nobody in this company has “Legal”.');
+  await expect(rules(page)).not.toContainText('Say for which department the rule is.');
+  await checkPhone(page);
+  await save(page);
+  const to = { do: 'go_to', stage: last.id };
+  expect((await api(page, 'GET', made.api)).rules).toEqual([
+    { person: 'department', test: { is: 'one_of', value: ['HR', 'IT'] }, then: to },
+    { person: 'position', test: { is: 'contains', value: 'director' }, then: to },
+    { person: 'department', test: { is: 'one_of', value: ['Legal'] }, then: { do: 'finish' } },
+  ]);
+
+  // The walk is that of somebody in Finance, until somebody says otherwise.
+  await view(page, 'Preview');
+  const walked = page.frameLocator('iframe');
+  await walked.getByRole('button', { name: 'Go on' }).click();
+  await expect(walked.getByRole('heading', { name: 'For everybody' })).toBeVisible();
+  await button(page, 'Start again').click();
+  await page.getByRole('combobox', { name: 'Department' }).fill('IT');
+  await page.keyboard.press('Enter');
+  await walked.getByRole('button', { name: 'Go on' }).click();
+  await expect(walked.getByRole('heading', { name: 'Thanks' })).toBeVisible();
+
+  await page.goto(`${made.scenario}?view=ways`);
+  await expect(page.getByRole('link', { name: 'Department is “HR” or “IT”: go to “Thanks”' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Position contains “director”: go to “Thanks”' })).toBeVisible();
+});
+
 test('a problem is marked in its line and stops the save', async ({ page, newPage }) => {
   const made = await world(page, newPage, LOGIN);
   await page.goto(made.url);

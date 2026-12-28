@@ -261,6 +261,84 @@ pub async fn authorizations(pool: &PgPool, engagement: Uuid) -> DbResult<Vec<Aut
     .await?)
 }
 
+/// What became of a signed file that somebody wants to remove.
+pub enum Removed {
+    /// The engagement as it is now, and the key of the content in the storage.
+    Gone(Box<EngagementRow>, String),
+    /// A campaign goes on with it, and nothing can take its place.
+    Needed,
+    NotThere,
+}
+
+/// Removes a signed file. When it covered the scope, the newest one that came after it does now: an
+/// older one may have been signed for less. Without `is_over` a campaign that has started and not
+/// ended keeps its last one.
+pub async fn remove_authorization(
+    pool: &PgPool,
+    engagement: Uuid,
+    id: Uuid,
+    is_over: bool,
+) -> DbResult<Removed> {
+    let mut tx = pool.begin().await?;
+    // A start is either before or behind this.
+    let covers: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT scope_authorization_id FROM engagements WHERE id = $1 FOR UPDATE",
+    )
+    .bind(engagement)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let file: Option<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT file_id, created FROM engagement_authorizations \
+         WHERE id = $1 AND engagement_id = $2",
+    )
+    .bind(id)
+    .bind(engagement)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (Some(covers), Some((file, created))) = (covers, file) else {
+        return Ok(Removed::NotThere);
+    };
+    let mut covers_now = covers;
+    if covers == Some(id) {
+        covers_now = sqlx::query_scalar(
+            "SELECT id FROM engagement_authorizations WHERE engagement_id = $1 AND created > $2 \
+             ORDER BY created DESC, id LIMIT 1",
+        )
+        .bind(engagement)
+        .bind(created)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let goes_on: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM campaigns WHERE engagement_id = $1 \
+             AND started_at IS NOT NULL AND ended_at IS NULL)",
+        )
+        .bind(engagement)
+        .fetch_one(&mut *tx)
+        .await?;
+        if covers_now.is_none() && goes_on && !is_over {
+            return Ok(Removed::Needed);
+        }
+    }
+    let now: EngagementRow = sqlx::query_as(&format!(
+        "UPDATE engagements SET scope_authorization_id = $2, updated = clock_timestamp() \
+         WHERE id = $1 RETURNING {COLUMNS}"
+    ))
+    .bind(engagement)
+    .bind(covers_now)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM engagement_authorizations WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let key = sqlx::query_scalar("DELETE FROM stored_files WHERE id = $1 RETURNING storage_key")
+        .bind(file)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Removed::Gone(Box::new(now), key))
+}
+
 /// Pulls the kill switch; `None` when it is pulled already (or the engagement is gone).
 pub async fn stop(
     pool: &PgPool,

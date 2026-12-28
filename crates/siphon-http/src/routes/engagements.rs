@@ -177,6 +177,17 @@ pub async fn add_authorization(
     Ok(created(made))
 }
 
+pub async fn remove_authorization(
+    State(ctx): State<AppContext>,
+    auth: AuthUser,
+    Path((id, authorization)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (e, access) = reach(&ctx, &auth, &id).await?;
+    let id = parse_id(&authorization)?;
+    let now = engagements::remove_authorization(&ctx, &access, &e, id).await?;
+    Ok(Json(engagements::to_json(&ctx, &now, &access).await?))
+}
+
 pub async fn authorization_file(
     State(ctx): State<AppContext>,
     auth: AuthUser,

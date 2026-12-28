@@ -285,6 +285,19 @@ test('charts can be saved as pictures, and what people chose, too', async ({ pag
   expect(pixels).toEqual({ corner: [255, 255, 255, 255], colours: 3 });
 });
 
+/** Where something is once it stays there: in a small window the menu at the side goes a moment later. */
+async function settled(what: Locator) {
+  let before = '';
+  const stays = async () => {
+    const now = JSON.stringify(await what.boundingBox());
+    const same = now === before;
+    before = now;
+    return same;
+  };
+  await expect.poll(stays, { intervals: [150] }).toBe(true);
+  return (await what.boundingBox())!;
+}
+
 test('nothing in a chart covers something else', async ({ page, newPage, machine }) => {
   // Lines that end at nearly the same height, or have one person.
   for (const numbers of [pace(41, 41, 40), pace(131, 2, 1), pace(1, 1, 1), pace(9500, 9400, 9450)]) {
@@ -298,7 +311,7 @@ test('nothing in a chart covers something else', async ({ page, newPage, machine
       for (const name of ['After the email', 'Day by day']) {
         const chart = page.getByRole('slider', { name });
         await expect(chart.locator('.end')).toHaveCount(3);
-        const { x, width: wide } = (await chart.boundingBox())!;
+        const { x, width: wide } = await settled(chart);
         await expect.poll(async () => (await chart.locator('svg').boundingBox())!.width).toBeLessThanOrEqual(wide);
         for (const texts of [chart.locator('.end'), chart.locator('.tick'), chart.locator('.level')]) {
           await apart(texts);

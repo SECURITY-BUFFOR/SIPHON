@@ -460,6 +460,121 @@ async fn a_wrong_signed_file_can_be_replaced() {
 }
 
 #[tokio::test]
+async fn a_wrong_signed_file_can_be_removed() {
+    let app = TestApp::new().await;
+    let acme = app.company("Acme").await;
+    let id = app.engagement(acme).await;
+    let mut op = app.member(acme, &["operator"]).await;
+    let url = format!("/api/v1/engagements/{id}");
+    let files = format!("{url}/authorizations");
+    let first = op.get(&url).await.1["scope_authorization"].clone();
+    let file = |id: &Value| format!("{files}/{}", id.as_str().unwrap());
+    let before = (app.files_on_disk(), app.stored_file_count().await);
+
+    // One that does not cover the scope just goes, with its content.
+    let (_, other) = op
+        .upload(&files, "file", "other client.pdf", b"%PDF other")
+        .await;
+    let (status, e) = op.delete(&file(&other["id"])).await;
+    assert_eq!(status, StatusCode::OK, "{e}");
+    assert_eq!(
+        (&e["scope_authorization"], &e["state"]),
+        (&first, &json!("running"))
+    );
+    assert_eq!((app.files_on_disk(), app.stored_file_count().await), before);
+    let (_, left) = op.get(&files).await;
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    assert_eq!(
+        op.delete(&file(&other["id"])).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // A newer one takes the place of the one that covers the scope.
+    let (_, second) = op.upload(&files, "file", "second.pdf", b"%PDF 2").await;
+    let (_, third) = op.upload(&files, "file", "third.pdf", b"%PDF 3").await;
+    let (_, e) = op.delete(&file(&second["id"])).await;
+    assert_eq!(e["scope_authorization"], first);
+    let (status, e) = op.delete(&file(&first)).await;
+    assert_eq!(status, StatusCode::OK, "{e}");
+    assert_eq!(e["scope_authorization"], third["id"]);
+
+    // Without any nothing can start, and the next one covers the scope.
+    let (status, e) = op.delete(&file(&third["id"])).await;
+    assert_eq!(status, StatusCode::OK, "{e}");
+    assert_eq!(e["scope_authorization"], Value::Null);
+    assert_eq!(
+        (&e["state"], &e["missing"]),
+        (&json!("incomplete"), &json!(["authorization"]))
+    );
+    let (_, right) = op.upload(&files, "file", "right.pdf", b"%PDF right").await;
+    let (_, e) = op.get(&url).await;
+    assert_eq!(e["scope_authorization"], right["id"]);
+    assert_eq!(e["state"], "running");
+
+    let mut admin = app.admin().await;
+    let (_, log) = admin
+        .get("/api/v1/utils/auditlog?type=engagement.authorization.removed")
+        .await;
+    let entries = log["results"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "{log}");
+    let entry = &entries[3]["data"];
+    assert_eq!(entry["file"], "other client.pdf");
+    assert_eq!(entry["sha256"], other["sha256"]);
+    assert_eq!(entry["id"], other["id"]);
+}
+
+#[tokio::test]
+async fn an_older_signed_file_covers_the_scope_only_when_somebody_says_so() {
+    let app = TestApp::new().await;
+    let acme = app.company("Acme").await;
+    let id = app.engagement(acme).await;
+    let mut op = app.member(acme, &["operator"]).await;
+    let url = format!("/api/v1/engagements/{id}");
+    let files = format!("{url}/authorizations");
+    let old = op.get(&url).await.1["scope_authorization"].clone();
+    let (_, new) = op.upload(&files, "file", "wider.pdf", b"%PDF wider").await;
+    let wider = json!({"domains": ["acme.com", "acme.pl"], "authorization": new["id"]});
+    assert_eq!(
+        op.put(&format!("{url}/scope"), wider).await.0,
+        StatusCode::OK
+    );
+
+    // It may have been signed for less.
+    let (status, e) = op
+        .delete(&format!("{files}/{}", new["id"].as_str().unwrap()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{e}");
+    assert_eq!(e["missing"], json!(["authorization"]));
+    let (status, e) = op
+        .put(&format!("{url}/scope"), json!({"authorization": old}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{e}");
+    assert_eq!(e["scope_authorization"], old);
+    assert_eq!(e["state"], "running");
+}
+
+#[tokio::test]
+async fn only_operators_remove_signed_files() {
+    let app = TestApp::new().await;
+    let acme = app.company("Acme").await;
+    let (one, two) = (app.engagement(acme).await, app.engagement(acme).await);
+    let mut op = app.member(acme, &["operator"]).await;
+    let url = format!("/api/v1/engagements/{one}");
+    let covers = op.get(&url).await.1["scope_authorization"].clone();
+    let covers = covers.as_str().unwrap();
+    for role in ["reviewer", "viewer"] {
+        let mut other = app.member(acme, &[role]).await;
+        let (status, _) = other
+            .delete(&format!("{url}/authorizations/{covers}"))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role}");
+    }
+    let of_other = format!("/api/v1/engagements/{two}/authorizations/{covers}");
+    assert_eq!(op.delete(&of_other).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(op.get(&url).await.1["scope_authorization"], covers);
+}
+
+#[tokio::test]
 async fn operators_change_the_header_of_an_engagement() {
     let app = TestApp::new().await;
     let acme = app.company("Acme").await;

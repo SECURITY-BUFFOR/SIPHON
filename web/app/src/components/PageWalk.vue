@@ -4,6 +4,9 @@
     <span class="muted">Fill it in and send it to walk on. Nothing is kept.</span>
     <span v-if="shown">Page {{ number + 1 }} of {{ scenario.stages.length }}: {{ shown.name }}</span>
     <router-link v-if="shown && shown.id !== start" :to="{ name: 'page', params: { scenarioId: scenario.id, stageId: shown.id } }" class="link">{{ canChange ? 'Change this page' : 'Open this page' }}</router-link>
+    <template v-if="asked.length">
+      <v-combobox v-for="k in asked" :key="k" v-model="person[k]" :label="KNOWN[k]" :items="(groups?.[k] ?? []).map((g) => g.name)" density="compact" hide-details class="known" />
+    </template>
     <v-btn variant="outlined" size="small" :disabled="busy" @click="begin">Start again</v-btn>
   </div>
   <div class="work">
@@ -38,10 +41,12 @@
 
 <script setup lang="ts">
 // A walk through the saved pages of a scenario, as somebody would see them.
-import { computed, ref, shallowRef } from 'vue';
+import { computed, reactive, ref, shallowRef } from 'vue';
 import { api } from '@/api/client';
-import type { Scenario } from '@/api/types';
+import type { Known, Scenario } from '@/api/types';
+import { useGroups } from '@/composables/groups';
 import { useSubmit } from '@/composables/submit';
+import { KNOWN } from '@/util/scenario';
 import PageFrame from '@/components/PageFrame.vue';
 
 type Step = {
@@ -50,6 +55,8 @@ type Step = {
   /** `value` is `null` when only the fact is stored that something was filled in. */
   stored: { label: string; value: string | null; /** A password that the browser should have shortened. */ whole: boolean }[];
   redirect: string | null;
+  /** What the saved rules look at. */
+  asks_about: Known[];
 };
 const props = defineProps<{
   scenario: Scenario;
@@ -67,9 +74,15 @@ const count = ref(0);
 const number = computed(() => props.scenario.stages.findIndex((p) => p.id === step.value?.stage));
 const shown = computed(() => props.scenario.stages[number.value]);
 
+/** What the rules ask about people, and what is to be true of Anna. */
+const asked = computed(() => step.value?.asks_about ?? []);
+const person = reactive<Record<Known, string | null>>({ department: 'Finance', position: 'Accountant' });
+const groups = useGroups(() => props.scenario.company?.id, () => asked.value.length > 0);
+
 async function go(body: { at: string; answers?: [string, string][] }): Promise<Step | undefined> {
   if (busy.value) return undefined;
-  const next = await submit(() => api<Step>('POST', `/api/v1/scenarios/${props.scenario.id}/preview`, body));
+  const is = Object.fromEntries(asked.value.map((k) => [k, person[k] ?? '']));
+  const next = await submit(() => api<Step>('POST', `/api/v1/scenarios/${props.scenario.id}/preview`, { ...body, person: is }));
   if (next) {
     step.value = next;
     count.value++;
@@ -90,6 +103,7 @@ void begin();
 
 <style scoped>
 .walk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 16px; border-bottom: 1px solid var(--ax-line); }
+.known { flex: 0 1 190px; }
 .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .pair b { font-weight: 600; }
 .whole { grid-column: 1 / -1; }

@@ -21,11 +21,7 @@ pub(crate) struct Department {
     pub reported: usize,
 }
 
-/// "Sales", "sales " and "SALES" are the same.
-pub(crate) fn key(name: &str) -> String {
-    let words: Vec<&str> = name.split_whitespace().collect();
-    words.join(" ").to_lowercase()
-}
+pub(crate) use siphon_protocol::text::same_name as key;
 
 /// By name, and at the end those without one.
 pub(crate) fn departments(all: &[Went]) -> Vec<Department> {

@@ -10,6 +10,7 @@ mod markdown;
 pub mod numbers;
 mod polish;
 pub mod projects;
+mod scenarios;
 pub mod setup;
 pub mod signature;
 pub mod texts;

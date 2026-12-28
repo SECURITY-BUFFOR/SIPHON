@@ -400,6 +400,66 @@ table.numbers th:not(:first-child), table.numbers td:not(:first-child) { text-al
 table.numbers td:not(:first-child) { white-space: nowrap; }
 table.numbers tbody tr { break-inside: avoid; }
 
+/* =====================================================================
+   COURSE OF THE CAMPAIGN
+   The flow graph has a box for the email, for every page and for the end.
+   Its lines are the borders of table cells, so they fit whatever the text
+   beside them is long.
+   ===================================================================== */
+.scenario + .scenario { break-before: page; }
+.scenario + .scenario > h2 { margin-top: 0; }
+table.flow { table-layout: fixed; border: none; margin: 0; break-inside: avoid; }
+/* so that no gap is left in a lane where two tables meet */
+table.flow + table.flow { margin-top: -0.3mm; }
+.flow td { border: none; padding: 0; vertical-align: bottom; }
+.flow-col-box { width: 76mm; }
+.flow td.flow-box { border: var(--line); padding: 2.2mm 3mm 2.5mm 3mm; vertical-align: top; }
+.flow-end td.flow-box { border: 1.1mm double var(--black); }
+.flow-title { font: 11pt/1.25 var(--vga); }
+.flow-about { font-size: 8.5pt; line-height: 1.35; color: var(--dim); }
+.flow td.is-line { border-bottom: 0.25mm solid var(--black); }
+.flow td.is-lane { border-left: 0.25mm solid var(--black); }
+.flow-words { font-size: 8.5pt; line-height: 1.3; padding: 1.2mm 2mm 0.6mm 4mm; }
+.flow-gap td { height: 9mm; }
+.flow-arrives td { height: 4.5mm; }
+.flow-rest td { height: 3mm; }
+/* arrow heads: at the end of a line, and below the way to the next box */
+.flow-arrow {
+    width: 0; height: 0;
+    border-top: 1.1mm solid transparent;
+    border-bottom: 1.1mm solid transparent;
+    border-right: 2.2mm solid var(--black);
+    margin-bottom: -1.2mm;
+}
+.flow-down { position: relative; height: 9mm; margin-left: 38mm; border-left: 0.25mm solid var(--black); }
+.flow-down::after {
+    content: "";
+    position: absolute;
+    left: -1.22mm; bottom: 0;
+    width: 0; height: 0;
+    border-left: 1.1mm solid transparent;
+    border-right: 1.1mm solid transparent;
+    border-top: 2.2mm solid var(--black);
+}
+.flow-down span { position: absolute; left: 2.5mm; top: 1.8mm; font-size: 8.5pt; line-height: 1.3; color: var(--dim); }
+/* back into the same box */
+.flow td.flow-again { position: relative; vertical-align: middle; }
+.flow-loop { position: absolute; left: 0; top: 50%; margin-top: -1.1mm; width: 3mm; height: 2.4mm; border: 0.25mm solid var(--black); border-left: none; }
+.flow-loop .flow-arrow { position: absolute; left: 0; bottom: 0; }
+.flow-again .flow-words { padding: 1.4mm 2mm 1.4mm 5mm; }
+
+/* Screenshots */
+.shot { break-inside: avoid; }
+.shot h3 { margin-top: 7mm; }
+table.shot-fields { margin-bottom: 3mm; }
+.shot-fields td, .shot-fields th { width: 50%; padding: 1.1mm 3mm; }
+.shot-frame { border: var(--line); padding: 3mm; text-align: center; }
+.shot-frame figure, .shot-frame p { margin: 0; text-align: center; }
+.shot-frame img { display: block; max-width: 100%; max-height: 84mm; margin: 0 auto; }
+.shot-frame figcaption { margin-top: 2mm; }
+.shot-frame.is-empty { border-style: dashed; padding: 22mm 6mm; font-size: 8.5pt; color: var(--dim); }
+.shot-place { font: 11pt/1.4 var(--vga); color: var(--black); }
+
 .sev-pill.is-unrated { border-style: dashed; }
 td.finding-score.is-unrated { color: var(--dim); }
 .finding-score-word { font: 12pt/1.1 var(--vga); }

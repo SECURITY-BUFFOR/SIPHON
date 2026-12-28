@@ -6,7 +6,9 @@ use chrono::{Days, Utc};
 use http::StatusCode;
 use serde_json::{Value, json};
 use siphon_db::sqlx;
-use siphon_protocol::message::{PROTOCOL, PROTOCOL_CAMPAIGNS, PROTOCOL_MASKED, PortReport};
+use siphon_protocol::message::{
+    PROTOCOL, PROTOCOL_CAMPAIGNS, PROTOCOL_MASKED, PROTOCOL_PEOPLE, PortReport,
+};
 
 mod common;
 use common::mailbox::Answer;
@@ -297,6 +299,54 @@ async fn answers_need_https() {
         let https = found.iter().any(|(kind, _, _)| kind == "https");
         assert_eq!(https, handling != "record_only", "{handling}: {found:?}");
     }
+}
+
+#[tokio::test]
+async fn rules_about_people_fit_somebody() {
+    let mut w = World::new().await;
+    let (_, copy) = w.operator.get(&w.copy).await;
+    let last = copy["stages"][2]["id"].clone();
+    let rule = |person: &str, test: Value| {
+        let then = json!({"do": "go_to", "stage": last});
+        json!({"person": person, "test": test, "then": then})
+    };
+    let one_of = |names: Value| json!({"is": "one_of", "value": names});
+    let rules = json!([
+        rule("department", one_of(json!(["HR", "IT"]))),
+        rule("position", json!({"is": "contains", "value": "director"})),
+    ]);
+    // An agent from before works as long as there is no such rule.
+    w.connect(PROTOCOL_PEOPLE - 1, Vec::new()).await;
+    assert!(missing(&mut w).await.is_empty());
+    w.page(0, json!({"rules": rules})).await;
+    let found = missing(&mut w).await;
+    let (_, required, said) = found.iter().find(|(kind, _, _)| kind == "agent").unwrap();
+    assert!(*required, "{found:?}");
+    for words in ["“Agent 1”", "too old", "department", "Update it"] {
+        assert!(said.contains(words), "{said}");
+    }
+
+    // Most likely the list has no such column. It may still be meant like that.
+    w.connect(PROTOCOL, Vec::new()).await;
+    let ways = async |w: &mut World| -> Vec<(bool, String)> {
+        let found = missing(w).await.into_iter();
+        let ways = found.filter(|(kind, _, _)| kind == "ways");
+        ways.map(|(_, required, said)| (required, said)).collect()
+    };
+    let found = ways(&mut w).await;
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        !found[0].0 && found[0].1.contains("“HR” or “IT”"),
+        "{found:?}"
+    );
+    assert!(found[0].1.contains("“Questionnaire”"), "{found:?}");
+    assert!(found[1].1.contains("“director”"), "{found:?}");
+    let person = json!({"email": "ola@acme.com", "first_name": "Ola", "department": "it"});
+    let person = w.person(person).await;
+    assert_eq!(ways(&mut w).await.len(), 1);
+    let now = json!({"email": "ola@acme.com", "first_name": "Ola", "department": "it", "position": "IT Director"});
+    assert_eq!(w.operator.put(&person, now).await.0, StatusCode::OK);
+    assert_eq!(missing(&mut w).await, []);
 }
 
 #[tokio::test]

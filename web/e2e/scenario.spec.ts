@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
+import { select } from './editing';
 import { api, checkPhone, EXAMPLE, expect, largeWindow, login, newAccounts, newScenario, pick, png, running, test, zip } from './helpers';
 
 const pages = (page: Page) => page.getByRole('list', { name: 'Pages' }).getByRole('listitem');
@@ -225,7 +226,7 @@ test('a walk with rules and a message', async ({ page, newPage }) => {
   await expect(shown(page).getByRole('heading')).toHaveText('Sign in');
   await expect(page.getByRole('region', { name: 'Fields on this page' })).toContainText('username');
   // On the way back to the other page nothing is lost without a question.
-  await shown(page).getByRole('heading').click();
+  await select(page, shown(page).getByRole('heading'));
   await page.getByLabel('Text', { exact: true }).fill('Changed');
   await page.getByLabel('Text', { exact: true }).press('Tab');
   await expect(shown(page).getByRole('heading')).toHaveText('Changed');

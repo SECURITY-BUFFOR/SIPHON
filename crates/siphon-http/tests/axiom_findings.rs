@@ -414,7 +414,8 @@ async fn a_report_gets_the_numbers() {
         let one = value.get(0).unwrap_or(value);
         if let Some(object) = one.as_object() {
             let mut names: Vec<&str> = object.keys().map(String::as_str).collect();
-            let mut expected: Vec<&str> = field.parts.iter().map(|p| p.id).collect();
+            let sent = field.parts.iter().filter(|p| !p.is_own);
+            let mut expected: Vec<&str> = sent.map(|p| p.id).collect();
             names.sort_unstable();
             expected.sort_unstable();
             assert_eq!(names, expected, "{}", field.id);
@@ -446,6 +447,85 @@ async fn a_report_gets_the_numbers() {
     let polish = a.offer_in("pl").await;
     let last = &polish["report"]["siphon_campaigns"][1];
     assert_eq!(last["first_report"], "40 minut");
+}
+
+/// For the drawing in the report, and the places for its screenshots.
+#[tokio::test]
+async fn a_report_shows_how_the_scenario_goes() {
+    let mut a = Asked::new().await;
+    let id = a.s.w.campaign_id();
+    let offer = a.offer_of(&[id]).await;
+    let all = &offer["report"]["siphon_scenarios"];
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+    let one = &all[0];
+    assert_eq!(one["name"], "Remote work");
+    assert_eq!(one["subject"], "How do you work best?");
+    assert_eq!(one["sender"], "IT <it@acme-support.com>");
+    assert!(text(&one["address"]).starts_with("https://"), "{one}");
+    assert_eq!(one["end"], "People stay on the last page");
+    let pages = one["pages"].as_array().unwrap();
+    let short = |p: &Value| {
+        let fields = p["fields"].as_array().unwrap().len();
+        json!([p["name"], p["asks"], fields, p["ways"], p["goes_on"]])
+    };
+    let short: Vec<Value> = pages.iter().map(short).collect();
+    let again = json!({"rule": "“Password” is empty", "to": 0});
+    assert_eq!(
+        json!(short),
+        json!([
+            ["Questionnaire", "3 fields", 3, [], true],
+            ["Sign in", "Username, password", 2, [again], true],
+            ["Explanation", "", 0, [], true],
+        ])
+    );
+    let kept = json!([
+        {"label": "User name", "kept": "The username"},
+        {"label": "Password", "kept": "The password, encrypted"},
+    ]);
+    assert_eq!(pages[1]["fields"], kept);
+    let polish = a.offer_in("pl").await;
+    let one = &polish["report"]["siphon_scenarios"][0];
+    assert_eq!(one["pages"][1]["ways"][0]["rule"], "„Password” jest puste");
+    assert_eq!(one["pages"][1]["asks"], "Nazwa użytkownika, hasło");
+    assert_eq!(one["end"], "Ostatnia strona pozostaje otwarta");
+
+    // Rules that lead somewhere, and one that leads to a page that is gone.
+    let to = |id: Uuid| json!({"do": "go_to", "stage": id});
+    let of_field =
+        |field: &str, test: Value, then: Value| json!({"field": field, "test": test, "then": then});
+    let equals = |value: &str| json!({"is": "equals", "value": value});
+    let people = json!({"is": "one_of", "value": ["HR", "IT"]});
+    let rules = json!([
+        {"person": "department", "test": people, "then": to(a.s.last)},
+        of_field("username", equals("a.kowalska"), json!({"do": "finish"})),
+        of_field("username", json!({"is": "not_empty"}), to(Uuid::new_v4())),
+        of_field("password", json!({"is": "empty"}), to(a.s.questions)),
+    ]);
+    let sql = "UPDATE stages SET rules = $1 WHERE id = $2";
+    let query = sqlx::query(sql).bind(rules).bind(a.s.sign_in);
+    query.execute(&a.s.w.app.ctx.db.pool).await.unwrap();
+    a.s.w
+        .sql("UPDATE scenario_emails SET subject = 'Hi {{ first_name }}, {{ company.name }} asks'")
+        .await;
+    a.s.w
+        .sql("UPDATE scenarios SET redirect_url = 'https://www.acme.com/'")
+        .await;
+    let offer = a.offer_of(&[id]).await;
+    let one = &offer["report"]["siphon_scenarios"][0];
+    // Nobody can tell from it who somebody was looking for.
+    assert!(!offer.to_string().contains("a.kowalska"), "{offer}");
+    assert_eq!(
+        one["pages"][1]["ways"],
+        json!([
+            {"rule": "Department is “HR” or “IT”", "to": 3},
+            {"rule": "“User name” is “…”", "to": 4},
+            {"rule": "“Password” is empty", "to": 1},
+        ])
+    );
+    assert_eq!(one["subject"], "Hi [first name], Acme asks");
+    assert_eq!(one["end"], "People go to https://www.acme.com/");
+    // It has no form, so nobody gets on from there.
+    assert_eq!(one["pages"][2]["goes_on"], false);
 }
 
 #[tokio::test]
@@ -1158,6 +1238,18 @@ fn the_reference_has_every_field_and_placeholder() {
         .unwrap();
         for part in f.parts {
             writeln!(now, "| `{}` | {} | {} |", part.id, part.kind, part.means).unwrap();
+            for inner in part.parts {
+                let id = format!("{}.{}", part.id, inner.id);
+                writeln!(now, "| `{id}` | {} | {} |", inner.kind, inner.means).unwrap();
+                for last in inner.parts {
+                    writeln!(
+                        now,
+                        "| `{id}.{}` | {} | {} |",
+                        last.id, last.kind, last.means
+                    )
+                    .unwrap();
+                }
+            }
         }
     }
     now += "\n## Placeholders\n\n| Placeholder | | Only in |\n|---|---|---|\n";

@@ -1,11 +1,12 @@
 //! A walk through the pages of a scenario, one step at a time, as somebody would see them.
 //! Nothing that is typed on the way is kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use siphon_protocol::masked::Masked;
-use siphon_protocol::rules::{self, Handling, Next, Step};
+use siphon_protocol::rules::{self, Handling, Known, Next, Rule, Step};
 use siphon_protocol::text;
 use uuid::Uuid;
 
@@ -32,13 +33,21 @@ pub fn sample() -> BTreeMap<String, String> {
         .collect()
 }
 
+/// What somebody wants to be true of the made-up person.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wanted {
+    department: Option<String>,
+    position: Option<String>,
+}
+
 fn is_whole(password: &str) -> bool {
     !password.trim().is_empty() && Masked::read(password).is_none()
 }
 
 /// `{at, answers: [[name, value]]}`: the page that follows when the form of the page `at` is sent
 /// with these answers, and what would be stored of them. Without `answers` it is the page `at`
-/// itself, and without both the first one.
+/// itself, and without both the first one. `person` can say another department and position.
 pub async fn step(
     ctx: &AppContext,
     place: &Place,
@@ -49,8 +58,18 @@ pub async fn step(
     let at: Option<Option<Uuid>> = input.json("at", "This must be the id of a page.");
     let answers = "This must be a list of [name, value].";
     let answers: Option<Vec<(String, String)>> = input.json("answers", answers);
+    let wanted = "This must be {department, position}.";
+    let wanted: Option<Option<Wanted>> = input.json("person", wanted);
     input.finish()?;
 
+    let mut person = sample();
+    let wanted = wanted.flatten().unwrap_or_default();
+    for (known, value) in [
+        (Known::Department, wanted.department),
+        (Known::Position, wanted.position),
+    ] {
+        person.extend(value.map(|value| (known.name().to_string(), value)));
+    }
     let stages = scenarios::stages(ctx, s.id).await?;
     let Some(first) = stages.first() else {
         return Err(ApiError::bad_request("This scenario has no page yet."));
@@ -82,13 +101,21 @@ pub async fn step(
         });
         let steps: Vec<Step<'_>> = steps.collect();
         let redirect = s.about.redirect_url.as_deref();
-        next = rules::next(&steps, redirect, page.id, &answers).unwrap_or(next);
+        next = rules::next(&steps, redirect, page.id, &answers, &person).unwrap_or(next);
     }
+    // What the rules of any page look at, so that whoever walks can say what is true of the person.
+    let of_people = stages
+        .iter()
+        .flat_map(|s| s.rules.iter().filter_map(Rule::person));
+    let asks_about: BTreeSet<Known> = of_people.collect();
     let (id, message) = match next {
         Next::Stage(id) => (id, None),
         Next::AskAgain(message) => (page.id, Some(message.to_string())),
         Next::Redirect(url) => {
-            return Ok(json!({"stage": null, "html": null, "stored": stored, "redirect": url}));
+            return Ok(json!({
+                "stage": null, "html": null, "stored": stored, "redirect": url,
+                "asks_about": asks_about,
+            }));
         }
     };
     let html = match stages.iter().find(|s| s.id == id) {
@@ -97,16 +124,20 @@ pub async fn step(
     };
     let files = page_files::read_all(ctx, Owner::Stage(id)).await?;
     let brand = place.brand(ctx).await?;
-    let html = for_sample(html, files, brand, message).await?;
-    Ok(json!({"stage": id, "html": html, "stored": stored, "redirect": null}))
+    let html = for_sample(html, files, brand, message, person).await?;
+    Ok(json!({
+        "stage": id, "html": html, "stored": stored, "redirect": null,
+        "asks_about": asks_about,
+    }))
 }
 
-/// A page as the made-up person sees it, again with `message` when it asked again.
+/// A page as this person sees it, again with `message` when it asked again.
 pub(crate) async fn for_sample(
     html: String,
     files: Files,
     brand: Brand,
     message: Option<String>,
+    person: BTreeMap<String, String>,
 ) -> Result<String, ApiError> {
     aside(move || {
         let view = match message {
@@ -114,7 +145,6 @@ pub(crate) async fn for_sample(
             None => View::Page,
         };
         let page = pages::render(&html, &files, &brand, view)?;
-        let person = sample();
         let page = text::fill(&page, |name| match name {
             text::MESSAGE => message.clone(),
             _ => person.get(name).cloned(),

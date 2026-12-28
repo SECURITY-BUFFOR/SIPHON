@@ -285,8 +285,8 @@ async fn an_agent_of_the_version_before_goes_on() {
 async fn a_newer_program_is_told_so_whatever_it_says() {
     let w = world().await;
     let mut c = Scripted::open(&w.app, w.server.addr()).await;
-    c.say_text(r#"{"type":"hello","protocol":7,"who":"me"}"#)
-        .await;
+    let newer = json!({"type": "hello", "protocol": PROTOCOL + 1, "who": "me"});
+    c.say_text(&newer.to_string()).await;
     let reason = Refusal::ProtocolTooNew;
     let refused = ServerMessage::Refused { reason };
     assert_eq!(c.hear().await, Heard::Message(refused));

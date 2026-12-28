@@ -141,6 +141,23 @@ test('a wrong signed file is replaced, and the days have a time zone of their ow
   await expect(page.getByRole('button', { name: 'Use for the scope' })).toHaveCount(0);
   await checkPhone(page);
 
+  // The wrong one goes. The last one can go, too, but then nothing can start.
+  const removes = async (name: string, says: string) => {
+    await row(name).getByRole('button', { name: `Remove ${name}` }).click();
+    await expect(page.getByRole('dialog')).toContainText(says);
+    await checkPhone(page);
+    await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
+    await expect(row(name)).toHaveCount(0);
+  };
+  await removes('Signed.pdf', 'Its name stays in the audit log.');
+  await expect(state(page)).toHaveText('Running');
+  await removes('Right.pdf', 'No campaign can start until another file covers it.');
+  await expect(state(page)).toHaveText('Not ready');
+  await expect(page.getByRole('region', { name: /missing before a campaign can start/ })).toContainText('Signed authorization');
+  await page.getByLabel('Signed authorization').setInputFiles(pdf('Newest.pdf'));
+  await expect(row('Newest.pdf').getByText('covers the scope')).toBeVisible();
+  await expect(state(page)).toHaveText('Running');
+
   await page.getByRole('button', { name: 'Change scope' }).click();
   await choose(page, 'Time zone', 'America/Los_Angeles');
   await page.getByRole('button', { name: 'Save' }).click();

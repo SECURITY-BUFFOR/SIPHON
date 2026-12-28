@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { FrameLocator, Page } from '@playwright/test';
 import { Axiom, FIELDS, KEY, Refusal, type Data, type Field } from './axiom';
 import { answer, linkIn, PATIENT, part, ready, signIn, start } from './campaigns';
@@ -135,6 +137,44 @@ test('numbers go into the fields that a design has for them', async () => {
   expect(isSame({ a: 1, b: [{ c: null }] }, { b: [{ c: null }], a: 1 })).toBe(true);
   expect(isSame({ a: 1 }, { a: 2 })).toBe(false);
   expect(isSame([1], [1, 2])).toBe(false);
+});
+
+test('screenshots stay when a scenario is imported again', async () => {
+  const { keepOwn, numbersFor } = await import('../../crates/siphon-core/src/axiom/plugin/static/numbers.js' as string);
+  const page = (name: string, more = {}) => ({ name, goes_on: true, ways: [], ...more });
+  const scenario = (name: string, subject: string, pages: object[], more = {}) => ({ name, subject, pages, ...more });
+  // Yes and no are kept as they are.
+  const fields: Field[] = [{ id: 'siphon_scenarios', type: 'list', label: 'S', items: { type: 'object', properties: [line('name', 'Name'), { id: 'pages', type: 'list', label: 'P', items: { type: 'object', properties: [{ id: 'goes_on', type: 'boolean', label: 'On' }, { id: 'screenshot', type: 'markdown', label: 'Picture' }] } }] } }];
+  expect(numbersFor({ siphon_scenarios: [scenario('A', 'x', [page('One')])] }, [{ id: 's', label: 'S', fields }])).toEqual([{ id: 's', data: { siphon_scenarios: [{ name: 'A', pages: [{ goes_on: true }] }] } }]);
+
+  // The first time there is nothing to keep.
+  const first = [scenario('May', 'Survey', [page('Ask'), page('Sign in')])];
+  expect(keepOwn(first, null)).toEqual({ list: first, lost: [] });
+  // Pages and scenarios are known by their names, wherever they stand now.
+  const before = [
+    scenario('June', 'Parking', [page('Sign in', { screenshot: 'p' })], { email_screenshot: null }),
+    scenario('May', 'Survey', [page('Sign in', { screenshot: 's' }), page('Ask', { screenshot: 'a', goes_on: false })], { email_screenshot: 'e', note: 'mine' }),
+  ];
+  expect(keepOwn(first, before)).toEqual({
+    list: [scenario('May', 'Survey', [page('Ask', { screenshot: 'a' }), page('Sign in', { screenshot: 's' })], { email_screenshot: 'e', note: 'mine' })],
+    lost: ['June'],
+  });
+  // One more campaign went like this one, so its name is another. A page that was renamed is in the same place.
+  const more = [scenario('May, July', 'Survey', [page('Sign in'), page('Ask')])];
+  expect(keepOwn(more, before).list[0]).toMatchObject({ name: 'May, July', email_screenshot: 'e', pages: [{ screenshot: 's' }, { screenshot: 'a' }] });
+  const renamed = [scenario('May', 'Other', [page('Log in'), page('Ask')])];
+  expect(keepOwn(renamed, [before[1]])).toMatchObject({ list: [{ pages: [{ name: 'Log in', screenshot: 's' }, { screenshot: 'a' }] }], lost: [] });
+  // Another campaign never gets the pictures of this one.
+  expect(keepOwn([scenario('August', 'Gift card', [page('Sign in')])], [before[1]])).toEqual({ list: [scenario('August', 'Gift card', [page('Sign in')])], lost: ['May'] });
+  // A page that is gone is a loss only with a picture, and one at its place that asks for something else is another.
+  const shorter = [scenario('May', 'Survey', [page('Ask')])];
+  expect(keepOwn(shorter, [before[1]]).lost).toEqual(['Sign in (May)']);
+  expect(keepOwn(shorter, [scenario('May', 'Survey', [page('Ask'), page('Sign in', { screenshot: null })])]).lost).toEqual([]);
+  const replaced = [scenario('May', 'Survey', [page('Download', { asks: 'File' }), page('Ask')])];
+  expect(keepOwn(replaced, [before[1]])).toMatchObject({ list: [{ pages: [{ name: 'Download' }, { screenshot: 'a' }] }], lost: ['Sign in (May)'] });
+  expect(keepOwn(replaced, [before[1]]).list[0].pages[0]).not.toHaveProperty('screenshot');
+  // Nothing is lost with an empty one.
+  expect(keepOwn(first, [{ name: null, email_screenshot: '', pages: [] }])).toEqual({ list: first, lost: [] });
 });
 
 // ---- the tab ----
@@ -310,6 +350,57 @@ test('the numbers of the campaigns go into the report', async ({ page, newPage, 
   // A design without such fields.
   tab = await axiom.open(browser, axiom.project());
   await expect(tab.getByText('The design of this project has no fields for the numbers of campaigns, so only findings are imported.')).toBeVisible();
+  await expect(row()).toHaveCount(0);
+  await axiom.stop();
+});
+
+test('the scenarios go into the report, and screenshots in there stay', async ({ page, newPage, machine }) => {
+  test.slow();
+  const { axiom, operator } = await results(page, newPage, machine);
+  // The fields of the design that SIPHON has for AXIOM.
+  const design = JSON.parse(await readFile(join(__dirname, '../../crates/siphon-core/src/axiom/design/design.json'), 'utf8'));
+  const project = axiom.project({}, FIELDS, design.report_sections);
+  const browser = await newPage();
+  let tab = await axiom.open(browser, project);
+  await tab.getByLabel('Code').fill(await newCode(page, operator));
+  await browser.keyboard.press('Enter');
+  const row = () => finding(tab, 'Scenarios with their flow graph');
+  await expect(row()).toContainText('Remote work: 3 pages');
+  await expect(row()).toContainText('SIPHON brings no pictures.');
+  await expect(row().getByRole('checkbox')).toBeChecked();
+  await tab.getByRole('button', { name: 'Import 3 findings, the numbers and the scenarios' }).click();
+  await expect(tab.getByText('3 findings, the numbers and the scenarios are in the project now.')).toBeVisible();
+  type Shown = { name: string; subject: string; address: string; email_screenshot?: string; pages: { name: string; ways: object[]; screenshot?: string }[] };
+  const scenarios = () => project.report.siphon_scenarios as Shown[];
+  expect(scenarios()).toHaveLength(1);
+  expect(scenarios()[0]).toMatchObject({ name: 'Remote work', subject: 'How do you work best?', address: expect.stringMatching(/^https:\/\/localhost/) });
+  expect(scenarios()[0].pages.map((p) => p.name)).toEqual(['Questionnaire', 'Sign in', 'Explanation']);
+  expect(scenarios()[0].pages[1].ways).toEqual([{ rule: '“Password” is empty', to: 0 }]);
+
+  tab = await axiom.open(browser, project);
+  await expect(row()).toContainText('In the project');
+  await expect(row().getByRole('checkbox')).not.toBeChecked();
+  // Somebody puts pictures in while the page of the plugin is open, and one name is changed.
+  scenarios()[0].subject = 'Mine';
+  tab = await axiom.open(browser, project);
+  await expect(row()).toContainText('The report has them, but something is different. What SIPHON knows would be replaced, and your pictures stay.');
+  scenarios()[0].email_screenshot = '![](/images/name/email.png)';
+  scenarios()[0].pages[1].screenshot = '![](/images/name/sign-in.png)';
+  await tab.getByRole('button', { name: 'Import the scenarios', exact: true }).click();
+  await expect(tab.getByText('The scenarios are in the project now.')).toBeVisible();
+  expect(scenarios()[0]).toMatchObject({ subject: 'How do you work best?', email_screenshot: '![](/images/name/email.png)' });
+  expect(scenarios()[0].pages[1].screenshot).toBe('![](/images/name/sign-in.png)');
+
+  // Pictures of a campaign that is not among these are never lost without a word.
+  Object.assign(scenarios()[0], { name: 'Spring', subject: 'Gift card' });
+  tab = await axiom.open(browser, project);
+  await expect(row()).toContainText('This would take out of the report, with everything that you put in there: Spring.');
+  await expect(row().getByRole('checkbox')).not.toBeChecked();
+
+  // The numbers are for every design, and a graph needs a newer one.
+  const older = design.report_sections.map((s: { fields: Field[] }) => ({ ...s, fields: s.fields.filter((f) => f.id !== 'siphon_scenarios') }));
+  tab = await axiom.open(browser, axiom.project({}, FIELDS, older));
+  await expect(tab.getByText('The design of this project has no field for scenarios, so its reports have no flow graph and no places for screenshots.')).toBeVisible();
   await expect(row()).toHaveCount(0);
   await axiom.stop();
 });

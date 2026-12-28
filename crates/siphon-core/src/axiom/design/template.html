@@ -313,9 +313,112 @@
 </section>
 
 <!-- ===================== COURSE OF THE CAMPAIGN ===================== -->
-<section v-if="report.scenario_details">
+<section class="course">
     <h1 id="course" class="in-toc numbered">Course of the Campaign</h1>
     <markdown :text="report.scenario_details" />
+
+    <div v-if="!report.siphon_scenarios?.length" class="callout">
+        There is no scenario yet. To add it, open the SIPHON page in the project and import the scenarios. The flow graph and the places for the screenshots appear here then.
+    </div>
+
+    <div v-for="(scenario, number) in report.siphon_scenarios ?? []" class="scenario">
+        <h2 :id="'scenario-' + number" class="in-toc numbered">Scenario: {{ scenario.name }}</h2>
+        <table v-if="scenario.sender || scenario.subject || scenario.address || scenario.pages?.length" class="kv-table">
+            <tr v-if="scenario.sender"><th>Sender</th><td>{{ scenario.sender }}</td></tr>
+            <tr v-if="scenario.subject"><th>Subject</th><td>{{ scenario.subject }}</td></tr>
+            <tr v-if="scenario.address"><th>Web address</th><td>{{ scenario.address }}</td></tr>
+            <tr v-if="scenario.pages?.length"><th>Pages</th><td>{{ scenario.pages.map((page) => page.name).join(', ') }}</td></tr>
+        </table>
+
+        <h3 v-if="scenario.pages?.length">Scenario Flow Graph</h3>
+        <!--
+            One box for the email, for every page, and for the end. The words beside a box are its rules,
+            and the lines on the right lead to other pages: one lane for each page that rules lead to.
+            Every box is a table of its own, so that the graph can go on over several pages of the report.
+            All rows are counted through, and a lane goes from the row of its first rule to that of its box.
+        -->
+        <template v-for="flow in [((scenario) => {
+            const pages = scenario.pages ?? [];
+            const steps = !pages.length ? [] : [
+                { kind: 'email', title: 'Email', about: scenario.subject, ways: [], on: true },
+                ...pages.map((page, i) => ({ kind: 'page', title: (i + 1) + ' ' + page.name, about: page.asks || 'No fields', ways: page.ways ?? [], on: page.goes_on })),
+                { kind: 'end', title: 'The end', about: scenario.end, ways: [], on: false },
+            ];
+            let row = 0;
+            steps.forEach((step, n) => {
+                step.after = n > 0 ? steps[n - 1] : null;
+                step.arrives = ++row;
+                step.ways = step.ways.filter((way) => way.to >= 0 && way.to < steps.length).map((way) => ({ ...way, again: way.to === 0 || way.to === n, row: ++row }));
+                step.rest = ++row;
+                step.gap = ++row;
+            });
+            const lanes = [];
+            steps.forEach((step, n) => {
+                const from = steps.flatMap((other) => other.ways.filter((way) => !way.again && way.to === n).map((way) => way.row));
+                if (from.length) lanes.push({ to: n, first: Math.min(...from, step.arrives), last: Math.max(...from, step.arrives) });
+            });
+            lanes.sort((a, b) => a.first - b.first);
+            const ends = [];
+            lanes.forEach((lane) => {
+                const free = ends.findIndex((end) => end < lane.first);
+                lane.place = free < 0 ? ends.length : free;
+                ends[lane.place] = lane.last;
+            });
+            const lane = (n) => lanes.find((one) => one.to === n)?.place ?? -1;
+            // Which lines go through a cell of the lanes: from above to below, and from the box to a lane.
+            const cells = (row, reach) => ends.map((_, place) => ({
+                'is-lane': lanes.some((one) => one.place === place && row > one.first && row <= one.last),
+                'is-line': place < reach,
+            }));
+            const name = (n) => (n === steps.length - 1 ? 'the end' : steps[n].title);
+            return { steps, lane, cells, name, width: Math.min(5, 40 / (ends.length || 1)), lanes: ends.length };
+        })(scenario)]">
+            <table v-for="(step, n) in flow.steps" class="flow" :class="'flow-' + step.kind">
+                <colgroup><col class="flow-col-box" /><col /><col v-for="_ in flow.lanes" :style="{ width: flow.width + 'mm' }" /></colgroup>
+                <tr v-if="step.after" class="flow-gap">
+                    <td><div v-if="step.after.on" class="flow-down"><span v-if="step.after.ways.length">otherwise</span></div></td>
+                    <td></td>
+                    <td v-for="cell in flow.cells(step.after.gap, -1)" :class="cell"></td>
+                </tr>
+                <tr class="flow-arrives">
+                    <td class="flow-box" :rowspan="step.ways.length + 2">
+                        <div class="flow-title">{{ step.title }}</div>
+                        <div class="flow-about">{{ step.about }}</div>
+                    </td>
+                    <td :class="{ 'is-line': flow.lane(n) >= 0 }"><div v-if="flow.lane(n) >= 0" class="flow-arrow"></div></td>
+                    <td v-for="cell in flow.cells(step.arrives, flow.lane(n))" :class="cell"></td>
+                </tr>
+                <tr v-for="way in step.ways" class="flow-way">
+                    <td v-if="way.again" class="flow-again"><div class="flow-loop"><div class="flow-arrow"></div></div><div class="flow-words">{{ way.rule }}: asks again</div></td>
+                    <td v-else class="is-line"><div class="flow-words">{{ way.rule }} → {{ flow.name(way.to) }}</div></td>
+                    <td v-for="cell in flow.cells(way.row, way.again ? -1 : flow.lane(way.to))" :class="cell"></td>
+                </tr>
+                <tr class="flow-rest">
+                    <td></td>
+                    <td v-for="cell in flow.cells(step.rest, -1)" :class="cell"></td>
+                </tr>
+            </table>
+        </template>
+
+        <!-- A place for a picture of the email and of every page. A dash in the field leaves it out. -->
+        <template v-for="shot in [
+            { title: 'Email', picture: scenario.email_screenshot, fields: [], field: 'Screenshot of the Email' },
+            ...(scenario.pages ?? []).map((page, i) => ({ title: 'Page ' + (i + 1) + ': ' + page.name, picture: page.screenshot, fields: page.fields ?? [], field: 'Screenshot' })),
+        ]">
+            <div v-if="shot.picture?.trim() !== '-' || shot.fields.length" class="shot">
+                <h3>{{ shot.title }}</h3>
+                <table v-if="shot.fields.length" class="shot-fields">
+                    <thead><tr><th>Field</th><th>What was stored</th></tr></thead>
+                    <tbody><tr v-for="field in shot.fields"><td>{{ field.label }}</td><td>{{ field.kept }}</td></tr></tbody>
+                </table>
+                <div v-if="!shot.picture?.trim()" class="shot-frame is-empty">
+                    <div class="shot-place">Place for the screenshot</div>
+                    <div>Put it into the field “{{ shot.field }}” of this scenario, in the section “Course of the Campaign”.</div>
+                </div>
+                <div v-else-if="shot.picture.trim() !== '-'" class="shot-frame"><markdown :text="shot.picture" /></div>
+            </div>
+        </template>
+    </div>
     <pagebreak />
 </section>
 

@@ -12,7 +12,9 @@ use siphon_core::people::Person as Known;
 use siphon_core::testpage;
 use siphon_db::sqlx;
 use siphon_protocol::link::{self, Token};
-use siphon_protocol::message::{PROTOCOL, PROTOCOL_BEFORE, PROTOCOL_CAMPAIGNS, PROTOCOL_MASKED};
+use siphon_protocol::message::{
+    PROTOCOL, PROTOCOL_BEFORE, PROTOCOL_CAMPAIGNS, PROTOCOL_MASKED, PROTOCOL_PEOPLE,
+};
 use siphon_protocol::rules::Handling;
 use siphon_protocol::state::{Blob, Campaign, Person, WantedState};
 use uuid::Uuid;
@@ -331,6 +333,39 @@ async fn older_agents_leave_passwords_out_altogether() {
             assert_eq!(field.handling, handling, "{protocol}");
         }
     }
+}
+
+/// They could not read the state, and would miss a stop.
+#[tokio::test]
+async fn older_agents_serve_nothing_with_rules_about_people() {
+    let w = World::new().await;
+    let mut anna = known("anna@acme.com", "Anna");
+    anna.department = "HR".into();
+    let kept = w.start(vec![anna]).await;
+    w.sql(
+        "UPDATE stages SET rules = '[{\"person\": \"department\", \"test\": {\"is\": \"one_of\", \
+         \"value\": [\"HR\"]}, \"then\": {\"do\": \"finish\"}}]' WHERE position = 0",
+    )
+    .await;
+    let (state, wanted) = w.next_for(PROTOCOL_PEOPLE - 1).await;
+    let c = find(&state, w.id).unwrap();
+    assert!(!c.serve);
+    let rules = |c: &Campaign| {
+        let rules = c.stages.iter().flat_map(|s| &s.rules);
+        rules.filter(|r| r.person().is_some()).count()
+    };
+    assert_eq!(rules(c), 0);
+    assert!(find(&state, w.address).unwrap().serve);
+    drop(wanted);
+
+    // Others learn what the rule needs, although no page shows it.
+    let (state, wanted) = w.next().await;
+    let c = find(&state, w.id).unwrap();
+    assert!(c.serve && rules(c) == 1);
+    let list = people(&wanted, c.people);
+    let anna = list.iter().find(|p| p.id == kept[0].0).unwrap();
+    assert_eq!(anna.values["department"], "HR");
+    assert!(!anna.values.contains_key("position"));
 }
 
 #[tokio::test]

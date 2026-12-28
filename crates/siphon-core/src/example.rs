@@ -4,7 +4,7 @@
 use serde_json::json;
 use siphon_db::emails::EmailContent;
 use siphon_db::scenarios::{About, StageContent, Whole};
-use siphon_protocol::rules::{Rule, Test, Then};
+use siphon_protocol::rules::{self, Rule, Test, Then};
 use uuid::Uuid;
 
 use crate::pages;
@@ -52,7 +52,9 @@ fn stages() -> Vec<StageContent> {
         let fields = pages::suggested(html);
         let password = fields.iter().find(|f| f.name == "password");
         let rules = password.map(|field| Rule {
-            field: field.name.clone(),
+            about: rules::About::Field {
+                field: field.name.clone(),
+            },
             test: Test::Empty,
             then: Then::AskAgain {
                 message: "Enter your password.".into(),

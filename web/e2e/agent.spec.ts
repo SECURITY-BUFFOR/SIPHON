@@ -4,6 +4,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
+import { select } from './editing';
 import { api, checkPhone, enableAdmin, engagementState, expect, largeWindow, login, newAccounts, newCompany, newScenario, pick, running, unique, zip, type Client, slowDelete } from './helpers';
 import { certificateFor, freePort, pemFile, test, world } from './machine';
 
@@ -240,7 +241,7 @@ test('from two own files to the agent', async ({ page, newPage, machine }) => {
   await largeWindow(page);
   await page.getByRole('link', { name: 'Open in the editor' }).click();
   const frame = page.frameLocator('iframe[title="The page as people see it"]');
-  await frame.getByRole('heading').click();
+  await select(page, frame.getByRole('heading'));
   await page.getByLabel('Text', { exact: true }).fill('Our portal');
   await page.getByLabel('Text', { exact: true }).press('Tab');
   await page.getByRole('button', { name: 'Add rule' }).click();
@@ -250,6 +251,8 @@ test('from two own files to the agent', async ({ page, newPage, machine }) => {
   await pick(rules.getByRole('combobox', { name: 'Then', exact: true }), 'ask again with a message');
   await rules.getByLabel('Message').fill('Something is missing.');
   await page.getByRole('group', { name: 'View' }).getByRole('button', { name: 'Preview' }).click();
+  // Until everything is saved, the same page is still there to be changed.
+  await expect(page.getByText('As Anna Kowalska sees it.')).toBeVisible();
   await expect(frame.getByRole('heading')).toHaveText('Our portal');
   await frame.getByRole('button', { name: 'Go on' }).click();
   await expect(frame.getByText('Something is missing.')).toBeVisible();

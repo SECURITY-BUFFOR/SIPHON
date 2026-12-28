@@ -13,7 +13,7 @@ pub use siphon_db::agents::AgentRow as Agent;
 use siphon_db::agents::{self as db, AgentFields};
 use siphon_protocol::message::{
     PROTOCOL, PROTOCOL_ANSWERS, PROTOCOL_BEFORE, PROTOCOL_CAMPAIGNS, PROTOCOL_MASKED,
-    PROTOCOL_VISITORS,
+    PROTOCOL_PEOPLE, PROTOCOL_VISITORS,
 };
 use uuid::Uuid;
 
@@ -110,6 +110,16 @@ pub(crate) fn ignores_campaigns(agent: &Agent) -> bool {
 /// Whether an agent cannot leave passwords out.
 pub(crate) fn ignores_masked(agent: &Agent) -> bool {
     talks_as_before(agent, PROTOCOL_MASKED)
+}
+
+/// Whether an agent cannot follow rules about the department and position of people.
+pub(crate) fn ignores_people(agent: &Agent) -> bool {
+    talks_as_before(agent, PROTOCOL_PEOPLE)
+}
+
+/// Says it about the agent with this name.
+pub(crate) fn too_old_for_people(name: &str) -> String {
+    format!("The agent “{name}” is too old for rules about departments and positions. Update it.")
 }
 
 /// Whether an agent follows the rule about visitors as it is now. Letting everybody in needs no

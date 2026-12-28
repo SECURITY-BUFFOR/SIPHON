@@ -686,11 +686,230 @@
         {
           "id": "scenario_details",
           "type": "markdown",
-          "label": "Scenario, Email and Pages",
+          "label": "Introduction",
           "origin": "custom",
-          "default": "## Scenario\n\nTODO: who the sender pretended to be, the reason for the email, and what the recipient was asked to do.\n\n## Email\n\nTODO: a screenshot of the email, and the signs by which it could be recognized.\n\n## Page\n\nTODO: screenshots of the pages in order.\n",
+          "default": "TODO: who the sender pretended to be, the reason for the email, and what the recipient was asked to do.\n\nThe following signs gave the email and the pages away:\n\n- TODO: the domain of the sender\n- TODO: the address of the link\n- TODO: what was asked for\n",
           "required": false,
-          "help_text": "Put in screenshots of the email and of the pages."
+          "help_text": "What the graph and the screenshots do not show."
+        },
+        {
+          "id": "siphon_scenarios",
+          "type": "list",
+          "label": "Scenarios",
+          "origin": "custom",
+          "default": null,
+          "required": false,
+          "help_text": "Imported from SIPHON: open SIPHON in this project. The flow graph in the report is drawn from it.",
+          "items": {
+            "id": "",
+            "type": "object",
+            "label": "",
+            "origin": "custom",
+            "help_text": null,
+            "properties": [
+              {
+                "id": "name",
+                "type": "string",
+                "label": "Campaigns",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": true,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "sender",
+                "type": "string",
+                "label": "Sender",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": false,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "subject",
+                "type": "string",
+                "label": "Subject",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": false,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "address",
+                "type": "string",
+                "label": "Web address",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": false,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "email_screenshot",
+                "type": "markdown",
+                "label": "Screenshot of the Email",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": "Put a picture in here. The text in its square brackets is the caption, for example what it shows, the version and when it was approved. Importing again keeps it. To leave its place out of the report, type -."
+              },
+              {
+                "id": "pages",
+                "type": "list",
+                "label": "Pages",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "items": {
+                  "id": "",
+                  "type": "object",
+                  "label": "",
+                  "origin": "custom",
+                  "help_text": null,
+                  "properties": [
+                    {
+                      "id": "name",
+                      "type": "string",
+                      "label": "Name",
+                      "origin": "custom",
+                      "default": null,
+                      "pattern": null,
+                      "required": true,
+                      "help_text": null,
+                      "spellcheck": false
+                    },
+                    {
+                      "id": "asks",
+                      "type": "string",
+                      "label": "Asks for",
+                      "origin": "custom",
+                      "default": null,
+                      "pattern": null,
+                      "required": false,
+                      "help_text": null,
+                      "spellcheck": false
+                    },
+                    {
+                      "id": "fields",
+                      "type": "list",
+                      "label": "Fields",
+                      "origin": "custom",
+                      "default": null,
+                      "required": false,
+                      "help_text": null,
+                      "items": {
+                        "id": "",
+                        "type": "object",
+                        "label": "",
+                        "origin": "custom",
+                        "help_text": null,
+                        "properties": [
+                          {
+                            "id": "label",
+                            "type": "string",
+                            "label": "Name",
+                            "origin": "custom",
+                            "default": null,
+                            "pattern": null,
+                            "required": true,
+                            "help_text": null,
+                            "spellcheck": false
+                          },
+                          {
+                            "id": "kept",
+                            "type": "string",
+                            "label": "What was stored",
+                            "origin": "custom",
+                            "default": null,
+                            "pattern": null,
+                            "required": false,
+                            "help_text": null,
+                            "spellcheck": false
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "ways",
+                      "type": "list",
+                      "label": "Rules",
+                      "origin": "custom",
+                      "default": null,
+                      "required": false,
+                      "help_text": null,
+                      "items": {
+                        "id": "",
+                        "type": "object",
+                        "label": "",
+                        "origin": "custom",
+                        "help_text": null,
+                        "properties": [
+                          {
+                            "id": "rule",
+                            "type": "string",
+                            "label": "When",
+                            "origin": "custom",
+                            "default": null,
+                            "pattern": null,
+                            "required": true,
+                            "help_text": null,
+                            "spellcheck": false
+                          },
+                          {
+                            "id": "to",
+                            "type": "number",
+                            "label": "Leads to page",
+                            "origin": "custom",
+                            "default": null,
+                            "required": true,
+                            "help_text": "0: the same page asks again. One more than there are pages: the end.",
+                            "minimum": 0
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "goes_on",
+                      "type": "boolean",
+                      "label": "The next page follows when no rule fits",
+                      "origin": "custom",
+                      "default": null,
+                      "required": false,
+                      "help_text": null
+                    },
+                    {
+                      "id": "screenshot",
+                      "type": "markdown",
+                      "label": "Screenshot",
+                      "origin": "custom",
+                      "default": null,
+                      "required": true,
+                      "help_text": "Put a picture in here. The text in its square brackets is the caption, for example what it shows, the version and when it was approved. Importing again keeps it. To leave its place out of the report, type -."
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "end",
+                "type": "string",
+                "label": "At the end",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": false,
+                "help_text": null,
+                "spellcheck": false
+              }
+            ]
+          }
         }
       ]
     },
@@ -1053,7 +1272,7 @@
           "gave": 2
         }
       ],
-      "scenario_details": "## Scenario\n\nBoth campaigns used topics that every employee knows from daily work. In the first one, the sender pretended to be the human resources department and asked people to take part in a short survey on remote work. In the second one, it announced a new allowance for parking spaces.\n\n## Email\n\nThe emails were short, came with the logo of the company and set a deadline of three days. These signs gave them away:\n\n- The domain of the sender looked similar to that of the company, but was a different one.\n- The link led to an address outside the company.\n- The email asked for a sign-in with the VPN password, which the human resources department never does.\n\n## Page\n\nThe link of the first campaign opened a form with four questions. After that, a page in the style of the VPN sign-in asked for the username and password. In the second campaign, this page came first.\n\nWhoever sent a password then saw a page that explained the test and how to recognize such emails.\n",
+      "scenario_details": "Both campaigns used topics that every employee knows from daily work. In the first one, the sender pretended to be the human resources department and asked people to take part in a short survey on remote work. In the second one, it announced a new allowance for parking spaces.\n\nThe emails were short, came with the name of the company and set a deadline of three days. These signs gave them away:\n\n- The domain of the sender looked similar to that of the company, but was a different one.\n- The link led to an address outside the company.\n- The pages asked for a sign-in with the VPN password, which the human resources department never does.\n",
       "finding_summary": "The results of the campaign led to {{ finding_stats.count_total === 1 ? 'one finding' : finding_stats.count_total + ' findings' }}. The appendix “Severity Ratings” explains what the severities mean.",
       "remediation_summary": "The results of the campaign show several opportunities to make {{ report.customer_short }} more resilient to social engineering. The actions are prioritized below, starting with those that will likely take the least time and effort.",
       "short_term": "- Change the passwords that were given during the campaign wherever they are used, and end the open sessions of these accounts.\n- Inform employees about the test and its results, without singling anybody out.\n- Thank the people who reported the email.\n",
@@ -1062,7 +1281,136 @@
       "appendix_severities": "Every finding has a severity: critical, high, medium, low or informational. It reflects the priority with which the finding should be handled, and its potential impact on the confidentiality, integrity and availability of the organization's data.\n\n<table class=\"finding-header\">\n    <tr>\n        <th class=\"risk-bg-critical\" style=\"text-align: center\">Critical</th>\n        <td>\n            Exploiting the vulnerability leads to a complete takeover of the system or to damage that is critical for the business. The risk of financial loss and harm to the reputation is extreme. There are no effective safeguards, so the attack is easy to carry out and takes effect at once.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-high\" style=\"text-align: center\">High</th>\n        <td>\n            Exploiting the technical or procedural vulnerability causes substantial damage. Significant political, financial or legal losses are likely. The exposure is high, which makes an incident more likely. Safeguards are not in place or do not limit the damage effectively.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-medium\" style=\"text-align: center\">Medium</th>\n        <td>\n            Exploiting the technical or procedural vulnerability has a significant impact on the confidentiality, integrity or availability of the system, application or data. It may cause moderate financial loss or harm to the reputation. The exposure is moderate to high, which makes an incident more likely. However, safeguards are in place that limit the damage and prevent further political, financial or legal harm.\n            <br><div style=\"text-align: center;\">-- OR --</div>\n            The vulnerability would otherwise be rated as high, but the exposure is so limited that it is very unlikely to be exploited.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-low\" style=\"text-align: center\">Low</th>\n        <td>\n            Exploiting the technical or procedural vulnerability has a minimal impact on operations. The confidentiality, integrity and availability of sensitive information are not at risk. It may cause slight financial loss or harm to the reputation. The exposure is moderate to low. Safeguards are in place that limit the damage and prevent further political, financial or legal harm.\n            <br><div style=\"text-align: center;\">-- OR --</div>\n            The vulnerability would otherwise be rated as medium, but the exposure is so limited that it is very unlikely to be exploited.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-info\" style=\"text-align: center\">Informational</th>\n        <td>\n            There is no direct threat. The finding is for information: it describes the configuration or points out small deviations from good practice.\n        </td>\n    </tr>\n</table>\n",
       "appendix_counting": "| Number | Meaning |\n|:---|:---|\n| Received the email | People who were sent at least one email. Whoever took part in several campaigns counts once. All percentages refer to this number. |\n| Opened the link | People who opened the page from the email. Programs that check links automatically are not included. |\n| Sent answers | People who sent a form without a password, such as a survey. |\n| Gave a password | People who typed a password on the page and sent it. |\n| Gave a one-time code | People who sent a code from an app or a text message. The codes themselves were not recorded. |\n| Gave a real password | People whose password was found to be real in the review. |\n| Reported the email | People who told the organization about the suspicious email. |\n| Departments | Small departments are put together in one row so that the results do not point to individual people. |\n",
       "appendix_indicators": "The addresses below belonged to the campaign. With them, the organization can check in its logs what its security systems detected.\n\n| Type | Value | Notes |\n|:---|:---|:---|\n| Sender address | hr@ocelot-people.example | Both campaigns |\n| Subject of the email | How do you work from home? | Survey on remote work |\n| Subject of the email | Your parking allowance for 2027 | Parking allowance |\n| Address of the page | https://portal.ocelot-people.example | Both campaigns |\n| IP address | 203.0.113.45 | Emails and pages |\n",
-      "appendix_cleanup": "| Item | Action | Status |\n|:---|:---|:---|\n| Campaign pages | Taken offline after the end of the campaign | Done on December 15 |\n| Passwords given | Changed by the organization | Done on December 16 |\n| Exceptions in email filters | Removal of the exceptions added for the test | Done on December 15 |\n| Campaign data | Kept as agreed in the contract | Ongoing |\n"
+      "appendix_cleanup": "| Item | Action | Status |\n|:---|:---|:---|\n| Campaign pages | Taken offline after the end of the campaign | Done on December 15 |\n| Passwords given | Changed by the organization | Done on December 16 |\n| Exceptions in email filters | Removal of the exceptions added for the test | Done on December 15 |\n| Campaign data | Kept as agreed in the contract | Ongoing |\n",
+      "siphon_scenarios": [
+        {
+          "name": "Survey on remote work",
+          "sender": "Human Resources <hr@ocelot-staff.example>",
+          "subject": "How do you work best?",
+          "address": "https://portal.ocelot-staff.example",
+          "email_screenshot": "![The email in the mailbox, approved on 24 November 2026](/assets/name/example-email.png)",
+          "pages": [
+            {
+              "name": "Questionnaire",
+              "asks": "3 fields",
+              "fields": [
+                {
+                  "label": "How many days a week do you work from home?",
+                  "kept": "The answer"
+                },
+                {
+                  "label": "What do you work on?",
+                  "kept": "The answer"
+                },
+                {
+                  "label": "What would make it easier?",
+                  "kept": "Only that it was filled in"
+                }
+              ],
+              "ways": [],
+              "goes_on": true,
+              "screenshot": "![The questionnaire, version 1.0](/assets/name/example-questionnaire.png)"
+            },
+            {
+              "name": "Sign in",
+              "asks": "Username, password",
+              "fields": [
+                {
+                  "label": "User name",
+                  "kept": "The username"
+                },
+                {
+                  "label": "Password",
+                  "kept": "The password, encrypted"
+                }
+              ],
+              "ways": [
+                {
+                  "rule": "“Password” is empty",
+                  "to": 0
+                }
+              ],
+              "goes_on": true,
+              "screenshot": "![The sign-in page, version 1.0](/assets/name/example-sign-in.png)"
+            },
+            {
+              "name": "Explanation",
+              "asks": "",
+              "fields": [],
+              "ways": [],
+              "goes_on": true,
+              "screenshot": "![What people read at the end, version 1.0](/assets/name/example-explanation.png)"
+            }
+          ],
+          "end": "People stay on the last page"
+        },
+        {
+          "name": "Parking allowance",
+          "sender": "Human Resources <hr@ocelot-staff.example>",
+          "subject": "[first name], your allowance for parking",
+          "address": "https://portal.ocelot-staff.example",
+          "email_screenshot": null,
+          "pages": [
+            {
+              "name": "Parking form",
+              "asks": "2 fields",
+              "fields": [
+                {
+                  "label": "Days with a car",
+                  "kept": "The answer"
+                },
+                {
+                  "label": "License plate",
+                  "kept": "Only that it was filled in"
+                }
+              ],
+              "ways": [
+                {
+                  "rule": "Department is “Production” or “Logistics”",
+                  "to": 3
+                },
+                {
+                  "rule": "“Days with a car” is “none”",
+                  "to": 3
+                }
+              ],
+              "goes_on": true,
+              "screenshot": null
+            },
+            {
+              "name": "Sign in",
+              "asks": "Username, password",
+              "fields": [
+                {
+                  "label": "User name",
+                  "kept": "The username"
+                },
+                {
+                  "label": "Password",
+                  "kept": "The password, encrypted"
+                }
+              ],
+              "ways": [
+                {
+                  "rule": "“Password” is empty",
+                  "to": 0
+                }
+              ],
+              "goes_on": true,
+              "screenshot": null
+            },
+            {
+              "name": "Explanation",
+              "asks": "",
+              "fields": [],
+              "ways": [],
+              "goes_on": true,
+              "screenshot": null
+            }
+          ],
+          "end": "People stay on the last page"
+        }
+      ]
     },
     "findings": [
       {
@@ -1186,6 +1534,30 @@
       "created": "2026-12-26T12:00:00Z",
       "updated": "2026-12-26T12:00:00Z",
       "name": "end-computer.png"
+    },
+    {
+      "id": "d4b4c65c-65ee-5664-869a-36e85e26494e",
+      "created": "2026-12-28T12:00:00Z",
+      "updated": "2026-12-28T12:00:00Z",
+      "name": "example-email.png"
+    },
+    {
+      "id": "1e5666ba-4129-5603-bddc-79dbe0da117d",
+      "created": "2026-12-28T12:00:00Z",
+      "updated": "2026-12-28T12:00:00Z",
+      "name": "example-explanation.png"
+    },
+    {
+      "id": "2c384b24-3cc6-563a-b066-26f3738fc9a3",
+      "created": "2026-12-28T12:00:00Z",
+      "updated": "2026-12-28T12:00:00Z",
+      "name": "example-questionnaire.png"
+    },
+    {
+      "id": "4da64189-5c64-5831-bde2-0cc6be6bab9d",
+      "created": "2026-12-28T12:00:00Z",
+      "updated": "2026-12-28T12:00:00Z",
+      "name": "example-sign-in.png"
     },
     {
       "id": "e1abb599-f7ce-5ad5-ad0d-06d33a1eda7a",

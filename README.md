@@ -21,16 +21,16 @@ for security consultants and internal security teams. You host it yourself, and 
 ## What it does
 
 - **Scenarios.** An email and the pages behind its link, such as a questionnaire, a sign-in page and an explanation. Rules lead
-  people on by what they answered. A library keeps scenarios for all your clients.
+  people on by what they answered, or by their department and position. A library keeps scenarios for all your clients.
 - **Page editor.** Import a web page and change it by clicking on it, or in its HTML, styles and scripts.
 - **Scope.** Domains, dates and the authorization are checked when a campaign starts and again right before each email. One button
   stops everything.
 - **Review of passwords.** People type invented passwords. Reviewers decide which ones were real. If the client does not want
   passwords collected, only the first and last character and the length leave the browser.
 - **Results.** Who opened, clicked, answered and reported, how fast, and by department. Excel and CSV files, with or without names.
-- **Reports.** A plugin brings findings and numbers into [AXIOM](https://github.com/SECURITY-BUFFOR/AXIOM). SIPHON hands it out
-  [ready to unpack](https://siphon.securitybuffor.com/docs/axiom/import/), together with a
-  [design for the report](https://axiom.securitybuffor.com/designs/#social-engineering).
+- **Reports.** A plugin brings findings, numbers and the flow graph of each scenario into
+  [AXIOM](https://github.com/SECURITY-BUFFOR/AXIOM). SIPHON hands it out [ready to unpack](https://siphon.securitybuffor.com/docs/axiom/import/),
+  together with a [design for the report](https://axiom.securitybuffor.com/designs/#social-engineering).
 
 ## Install
 

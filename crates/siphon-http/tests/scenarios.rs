@@ -1060,6 +1060,61 @@ async fn a_walk_follows_the_rules() {
 }
 
 #[tokio::test]
+async fn a_walk_is_led_by_the_department() {
+    let app = TestApp::new().await;
+    let (_, mut op, url) = scenario(&app).await;
+    let [survey, login, thanks] = three_pages(&mut op, &url).await;
+    let to = json!({"do": "go_to", "stage": thanks["id"]});
+    let one_of = json!({"is": "one_of", "value": ["HR", "IT"]});
+    let contains = json!({"is": "contains", "value": "Director"});
+    let rules = json!([
+        {"person": "department", "test": one_of, "then": to},
+        {"person": "position", "test": contains, "then": to},
+    ]);
+    let v = save(&mut op, &url, &survey, json!({"rules": rules})).await;
+    assert_eq!(v["rules"], rules);
+
+    let preview = format!("{url}/preview");
+    let (_, v) = op.post(&preview, json!({"at": login["id"]})).await;
+    assert_eq!(v["asks_about"], json!(["department", "position"]));
+    let mut walk = async |person: Value| {
+        let body = json!({"at": survey["id"], "answers": [["vpn", "yes"]], "person": person});
+        let (status, v) = op.post(&preview, body).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        v["stage"].clone()
+    };
+    assert_eq!(walk(Value::Null).await, login["id"]);
+    assert_eq!(walk(json!({"department": "hr"})).await, thanks["id"]);
+    assert_eq!(walk(json!({"department": "HR team"})).await, login["id"]);
+    let director = json!({"department": "Sales", "position": "Sales director"});
+    assert_eq!(walk(director).await, thanks["id"]);
+    // The pages show it, too.
+    let body = json!({"at": survey["id"], "person": {"department": "Sales <b>"}});
+    let (_, v) = op.post(&preview, body).await;
+    let html = text(&v["html"]);
+    assert!(html.contains("from Sales &lt;b&gt; at"), "{html}");
+    for wrong in [json!("HR"), json!({"department": 5}), json!({"shoe": "44"})] {
+        let body = json!({"at": survey["id"], "person": wrong});
+        let (status, v) = op.post(&preview, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong} {v}");
+    }
+
+    // What can never work is not saved.
+    let version = op.get(&stage_url(&url, &survey)).await.1["version"].clone();
+    let again = json!({"do": "ask_again", "message": "No"});
+    for (test, then) in [
+        (one_of.clone(), again),
+        (json!({"is": "one_of", "value": []}), to),
+    ] {
+        let rules = json!([{"person": "department", "test": test, "then": then}]);
+        let body = json!({"version": version, "rules": rules});
+        let (status, v) = op.patch(&stage_url(&url, &survey), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v.to_string().contains("department") || v.to_string().contains("ask again"));
+    }
+}
+
+#[tokio::test]
 async fn a_page_leaves_out_all_its_passwords_or_none() {
     let app = TestApp::new().await;
     let (_, mut op, url) = scenario(&app).await;

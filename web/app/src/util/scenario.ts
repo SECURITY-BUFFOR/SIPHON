@@ -1,4 +1,4 @@
-import type { Handling, Rule, Scenario, StageField, StageShort } from '@/api/types';
+import type { Handling, Known, Rule, Scenario, StageField, StageShort } from '@/api/types';
 
 export const HANDLING: Record<Handling, string> = {
   keep: 'Keep the answer',
@@ -38,11 +38,20 @@ export function asks(stage: StageShort): string {
   return said[0].toUpperCase() + said.slice(1);
 }
 
-/** When a rule fits: "“VPN” is “no”". */
-export function ruleTest({ field, test }: Rule, stage: Pick<StageShort, 'fields'>): string {
-  const name = stage.fields.find((f) => f.name === field)?.label ?? field;
-  const fits = { empty: 'is empty', not_empty: 'is filled in', equals: 'is', contains: 'contains', matches: 'matches' }[test.is];
-  return `“${name}” ${fits}${'value' in test ? ` “${test.value}”` : ''}`;
+/** What the lists of people say. */
+export const KNOWN: Record<Known, string> = { department: 'Department', position: 'Position' };
+
+/** "“HR”, “IT” or “Sales”" */
+function anyOf(values: string[]): string {
+  const quoted = values.map((v) => `“${v}”`);
+  return quoted.length > 1 ? `${quoted.slice(0, -1).join(', ')} or ${quoted.at(-1)}` : (quoted[0] ?? '…');
+}
+/** When a rule fits: "“VPN” is “no”", or "Department is “HR” or “IT”". */
+export function ruleTest(rule: Rule, stage: Pick<StageShort, 'fields'>): string {
+  const { test } = rule;
+  const name = 'person' in rule ? KNOWN[rule.person] : `“${stage.fields.find((f) => f.name === rule.field)?.label ?? rule.field}”`;
+  const fits = { empty: 'is empty', not_empty: 'is filled in', equals: 'is', contains: 'contains', matches: 'matches', one_of: 'is' }[test.is];
+  return `${name} ${fits}${'value' in test ? ` ${anyOf([test.value].flat())}` : ''}`;
 }
 /** What it does then: "finish". */
 export const ruleThen = ({ then }: Rule, stages: StageShort[]) =>

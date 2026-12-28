@@ -19,10 +19,14 @@ macro_rules! assets {
     };
 }
 
-/// Fonts and pictures, and the licences of the fonts.
+/// Fonts and pictures, the licences of the fonts, and the screenshots of the example.
 const ASSETS: &[(&str, &[u8])] = assets![
     "cover-computer.png",
     "end-computer.png",
+    "example-email.png",
+    "example-explanation.png",
+    "example-questionnaire.png",
+    "example-sign-in.png",
     "IBM-VGA-9x16.woff2",
     "IBM-VGA-CREDITS.txt",
     "IBMPlex-OFL.txt",
@@ -66,39 +70,41 @@ pub fn archive() -> Result<Vec<u8>, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::axiom::numbers::FIELDS;
+    use crate::axiom::numbers::{FIELDS, Part};
 
-    /// The id and the type of each.
-    fn parts(field: &Value) -> Vec<(&str, &str)> {
-        let inner = match field["type"].as_str().unwrap() {
-            "list" => &field["items"],
-            _ => field,
+    /// Whether `there` are the fields that these parts want, also those within them.
+    fn has(there: &Value, id: &str, parts: &[Part]) {
+        let inner = match there["type"].as_str().unwrap() {
+            "list" => &there["items"],
+            _ => there,
         };
-        let parts = inner["properties"].as_array().unwrap().iter();
-        parts
-            .map(|p| (p["id"].as_str().unwrap(), p["type"].as_str().unwrap()))
-            .collect()
+        let inner = inner["properties"].as_array().unwrap();
+        let known = |p: &Value| (p["id"].clone(), p["type"].clone());
+        let known: Vec<_> = inner.iter().map(known).collect();
+        let expected: Vec<_> = parts.iter().map(|p| (json!(p.id), json!(p.kind))).collect();
+        assert_eq!(known, expected, "{id}");
+        for (part, there) in parts.iter().zip(inner).filter(|(p, _)| p.kind == "list") {
+            has(there, part.id, part.parts);
+        }
     }
 
     #[test]
     fn it_has_a_field_for_every_number() {
         let design = design();
         let sections = design["report_sections"].as_array().unwrap();
-        let fields: Vec<&Value> = sections
+        let fields = sections
             .iter()
-            .flat_map(|s| s["fields"].as_array().unwrap())
-            .collect();
+            .flat_map(|s| s["fields"].as_array().unwrap());
         for field in FIELDS {
-            let there = fields.iter().find(|f| f["id"] == field.id);
+            let there = fields.clone().find(|f| f["id"] == field.id);
             let there = there.unwrap_or_else(|| panic!("{}", field.id));
-            let expected: Vec<_> = field.parts.iter().map(|p| (p.id, p.kind)).collect();
-            assert_eq!(parts(there), expected, "{}", field.id);
+            has(there, field.id, field.parts);
         }
     }
 
     #[test]
     fn every_file_that_it_uses_is_there() {
-        let used = format!("{TEMPLATE}{STYLES}");
+        let used = format!("{TEMPLATE}{STYLES}{DESIGN}");
         for (name, data) in ASSETS {
             assert!(!data.is_empty(), "{name}");
             // The licences of the fonts are for people.

@@ -13,10 +13,12 @@ use chrono_tz::Tz;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use siphon_db::campaigns::{self as db, CampaignRow, Deleted, Refused, Settings, Uses};
+use siphon_db::web_addresses::WebAddressRow;
 use siphon_protocol::link::Token;
 use uuid::Uuid;
 
 use crate::access::{Caller, CompanyAccess, CompanyRole};
+use crate::agents::Agent;
 use crate::audit::{self, Event, Subject};
 use crate::copies::{self, Stored, Wishes};
 use crate::engagements::{self, Engagement};
@@ -117,13 +119,29 @@ pub async fn get(
     Ok((row, engagement, access))
 }
 
+/// Whether a rule of these pages asks for a department or a position.
+fn asks_about_people(pages: &[Stage]) -> bool {
+    let mut rules = pages.iter().flat_map(|s| &s.rules);
+    rules.any(|r| r.person().is_some())
+}
+
 /// Why nobody can open the pages, as far as an agent was to show them.
-fn pages_problem(ctx: &AppContext, c: &Campaign, pages: &[Stage], https: bool) -> Option<String> {
+fn pages_problem(
+    ctx: &AppContext,
+    c: &Campaign,
+    pages: &[Stage],
+    https: bool,
+    agent: Option<&Agent>,
+) -> Option<String> {
     if pages.is_empty() {
         return Some("This campaign has no page any more, so its links lead nowhere.".into());
     }
     if let Some(page) = scenarios::needs_https(pages).filter(|_| !https) {
         let reason = scenarios::https_missing(&page.name);
+        return Some(format!("The pages are not shown: {reason}"));
+    }
+    if let Some(agent) = agent.filter(|a| agents::ignores_people(a) && asks_about_people(pages)) {
+        let reason = agents::too_old_for_people(&agent.name);
         return Some(format!("The pages are not shown: {reason}"));
     }
     let reason = ctx.agents.pages.problem(c.scenario_id)?;
@@ -147,10 +165,11 @@ pub async fn to_json(
         None => None,
     };
     let https = address.as_ref().is_some_and(|row| row.https);
+    let mut agent = None;
     let address = match address {
         Some(row) => {
             let address = web_addresses::open_row(ctx, row)?;
-            let agent = agents::behind_address(ctx, address.agent_id).await?;
+            let agent = &*agent.insert(agents::behind_address(ctx, address.agent_id).await?);
             Some(json!({"id": address.id, "url": address.origin(), "agent": agent.name}))
         }
         None => None,
@@ -171,7 +190,7 @@ pub async fn to_json(
     let people = parts.map(|part| sending[part].as_i64()).into_iter();
     let people: Option<i64> = people.sum();
     let going = !matches!(state, State::Draft | State::Ended);
-    let problem = pages_problem(ctx, c, &pages, https).filter(|_| going);
+    let problem = pages_problem(ctx, c, &pages, https, agent.as_ref()).filter(|_| going);
     let reason = c.paused_reason.as_deref().map(|r| ctx.cipher.dec_str(r));
     let reason = reason.transpose()?;
     let paused = match (state, c.paused_at) {
@@ -325,17 +344,35 @@ pub(crate) async fn check_change(ctx: &AppContext, s: &Scenario) -> Result<(), A
     }
 }
 
-/// Whether people get the pages of this scenario now, without encryption.
-pub(crate) async fn is_open(ctx: &AppContext, s: &Scenario) -> Result<bool, ApiError> {
+/// Where people get the pages of this scenario now.
+async fn live_at(ctx: &AppContext, s: &Scenario) -> Result<Option<WebAddressRow>, ApiError> {
     let c = match of_copy(ctx, s).await? {
-        None | Some((_, _, State::Draft)) => return Ok(false),
+        None | Some((_, _, State::Draft)) => return Ok(None),
         Some((c, _, _)) => c,
     };
-    let address = match c.settings.web_address_id {
+    Ok(match c.settings.web_address_id {
         Some(id) => siphon_db::web_addresses::by_id(&ctx.db.pool, id).await?,
         None => None,
-    };
+    })
+}
+
+/// Whether people get the pages of this scenario now, without encryption.
+pub(crate) async fn is_open(ctx: &AppContext, s: &Scenario) -> Result<bool, ApiError> {
+    let address = live_at(ctx, s).await?;
     Ok(address.is_some_and(|a| !a.https))
+}
+
+/// The agent that leads people through this scenario now, when it cannot follow rules about their
+/// department and position.
+pub(crate) async fn is_led_by_older(
+    ctx: &AppContext,
+    s: &Scenario,
+) -> Result<Option<Agent>, ApiError> {
+    let Some(address) = live_at(ctx, s).await? else {
+        return Ok(None);
+    };
+    let agent = agents::behind_address(ctx, address.agent_id).await?;
+    Ok(Some(agent).filter(agents::ignores_people))
 }
 
 // ---- changing ----

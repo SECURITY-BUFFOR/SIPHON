@@ -26,6 +26,13 @@ pub const EXTRA: &str = "extra.";
 /// Where the message of a rule goes when a page asks again.
 pub const MESSAGE: &str = "message";
 
+/// What two spellings of a department or a position have in common: "Sales", "sales " and "SALES"
+/// are the same.
+pub fn same_name(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
+
 /// Everything between double braces, with its place in the text. The name can be one that does not
 /// exist.
 pub fn placeholders(text: &str) -> Vec<(Range<usize>, &str)> {

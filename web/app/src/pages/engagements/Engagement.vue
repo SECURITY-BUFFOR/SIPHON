@@ -88,7 +88,7 @@
         <file-button v-if="canChange" ref="upload" label="Signed authorization" button-text="Upload file" :loading="busy" @file="addFile" />
       </div>
       <v-table class="ax-table mb-8">
-        <thead><tr><th>File</th><th class="d-none d-sm-table-cell">Added by</th><th>Added</th></tr></thead>
+        <thead><tr><th>File</th><th class="d-none d-sm-table-cell">Added by</th><th>Added</th><th v-if="canChange"><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>
           <tr v-for="a in files" :key="a.id">
             <td class="wrap py-2">
@@ -99,8 +99,15 @@
             </td>
             <td class="d-none d-sm-table-cell">{{ a.uploaded_by ? a.uploaded_by.name || a.uploaded_by.username : '—' }}</td>
             <td>{{ dateTime(a.created) }}</td>
+            <td v-if="canChange" class="text-right">
+              <confirm-dialog title="Remove this file?" button-text="Remove" :action="() => removeFile(a)">
+                <template #activator="{ props: p }"><v-btn v-bind="p" icon="mdi-delete-outline" variant="text" size="small" :aria-label="`Remove ${a.name}`" /></template>
+                <p class="wrap">“{{ a.name }}” is deleted. Its name stays in the audit log.</p>
+                <p v-if="a.covers_scope" class="mt-3">{{ isLast(a) ? 'It covers the scope. No campaign can start until another file covers it.' : 'It covers the scope. The newest file after it takes its place.' }}</p>
+              </confirm-dialog>
+            </td>
           </tr>
-          <tr v-if="!files.length"><td colspan="3" class="muted">No file yet.</td></tr>
+          <tr v-if="!files.length"><td :colspan="canChange ? 4 : 3" class="muted">No file yet.</td></tr>
         </tbody>
       </v-table>
 
@@ -222,10 +229,17 @@ async function addFile(file: File) {
   if (await submit(() => apiFile<Authorization>('POST', `${url.value}/authorizations`, file))) toast.success('File added');
   await load();
 }
-/** Whether this file can take the place of the one that covers the scope: that one was wrong. */
+/** Whether this file can take the place of the one that covers the scope, or there is none. */
 function replaces(file: Authorization) {
   const used = files.value.find((f) => f.covers_scope);
-  return !!used && file.created > used.created;
+  return !used || file.created > used.created;
+}
+/** Whether nothing came after this file that could take its place. */
+const isLast = (file: Authorization) => !files.value.some((f) => f.created > file.created);
+async function removeFile(file: Authorization) {
+  const now = await submit(() => api<Engagement>('DELETE', `${url.value}/authorizations/${file.id}`));
+  if (now) toast.success('File removed');
+  await load();
 }
 async function useForScope(file: Authorization) {
   const now = await submit(() => api<Engagement>('PUT', `${url.value}/scope`, { authorization: file.id }));

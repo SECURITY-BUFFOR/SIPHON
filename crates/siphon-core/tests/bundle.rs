@@ -5,7 +5,7 @@ use std::io::{Cursor, Read, Write};
 use serde_json::{Value, json};
 use siphon_core::pages::bundle::{Bundle, Email, Page, read, write};
 use siphon_core::pages::{Files, StageField, check, file};
-use siphon_protocol::rules::{Handling, Rule, Test, Then};
+use siphon_protocol::rules::{About, Handling, Known, Rule, Test, Then};
 use uuid::Uuid;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -33,7 +33,9 @@ fn files(all: &[(&str, &[u8])]) -> Files {
 fn scenario() -> Bundle {
     let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
     let rule = |test, then| Rule {
-        field: "home".into(),
+        about: About::Field {
+            field: "home".into(),
+        },
         test,
         then,
     };
@@ -129,6 +131,38 @@ fn refused(data: &[u8]) -> String {
     }
 }
 
+/// The version in `scenario.json`.
+fn version(data: &[u8]) -> Value {
+    let all = entries(data);
+    let index = all.iter().find(|(name, _)| name == "scenario.json");
+    let index: Value = serde_json::from_slice(&index.unwrap().1).unwrap();
+    index["siphon_scenario"].clone()
+}
+
+#[test]
+fn rules_about_people_go_along() {
+    let mut old = scenario();
+    let data = write(&old).unwrap();
+    assert_eq!(version(&data), 1);
+    let about = About::Person {
+        person: Known::Department,
+    };
+    let test = Test::OneOf(vec!["HR".into(), "IT".into()]);
+    let then = Then::GoTo {
+        stage: old.pages[1].id,
+    };
+    old.pages[0].rules.push(Rule { about, test, then });
+    let data = write(&old).unwrap();
+    // An older SIPHON says that it is too old, and nothing about a damaged file.
+    assert_eq!(version(&data), 2);
+    let new = read(&data).unwrap();
+    let rule = new.pages[0].rules.last().unwrap();
+    assert_eq!(rule.person(), Some(Known::Department));
+    let (first, second) = (&old.pages[0].rules[3], new.pages[1].id);
+    assert_eq!(rule.test, first.test);
+    assert_eq!(rule.then, Then::GoTo { stage: second });
+}
+
 #[test]
 fn what_is_written_can_be_read() {
     let old = scenario();
@@ -161,7 +195,7 @@ fn what_is_written_can_be_read() {
     assert_eq!(new.pages.len(), 2);
     assert_eq!(new.pages[0].rules[1].then, Then::GoTo { stage });
     let mut others = new.pages[0].rules.iter().zip(&old.pages[0].rules);
-    assert!(others.all(|(new, old)| (&new.field, &new.test) == (&old.field, &old.test)));
+    assert!(others.all(|(new, old)| (&new.about, &new.test) == (&old.about, &old.test)));
 
     // Whoever opens it finds pages and files as a browser needs them, and nothing about its source.
     let all = entries(&data);
@@ -276,7 +310,7 @@ fn a_wrong_file_is_refused_with_its_reason() {
         (changed(same, &[("scenario.json", b"{")]), "scenario.json"),
         (changed(same, &[("scenario.json", b"[]")]), "scenario.json"),
         (
-            changed(|j| j["siphon_scenario"] = json!(2), &[]),
+            changed(|j| j["siphon_scenario"] = json!(3), &[]),
             "newer SIPHON",
         ),
         (

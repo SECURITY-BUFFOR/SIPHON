@@ -54,6 +54,28 @@ the tables in the documentation, too: `content/docs/axiom/numbers.md` and `texts
 | `clicked` | number | People who opened the link |
 | `gave` | number | People who gave a password |
 
+### siphon_scenarios
+
+| Field in it | Type | |
+|---|---|---|
+| `name` | string | Names of the campaigns that went like this |
+| `sender` | string | Name and address from which the email came |
+| `subject` | string | Subject of the email. What was different for each person stands in brackets |
+| `address` | string | Web address of the pages |
+| `email_screenshot` | markdown | Place for a picture of the email. An import leaves it as it is |
+| `pages` | list | The pages that people could get to, in their order |
+| `pages.name` | string | Name of the page |
+| `pages.asks` | string | What it asks for, in a few words |
+| `pages.fields` | list | Its fields |
+| `pages.fields.label` | string | Name of the field |
+| `pages.fields.kept` | string | What SIPHON stored of it |
+| `pages.ways` | list | Its rules, in their order |
+| `pages.ways.rule` | string | When the rule fits |
+| `pages.ways.to` | number | Number of the page that follows then. 0: the same page asks again. One more than there are pages: the end |
+| `pages.goes_on` | boolean | Whether the next page, or the end, follows when no rule fits |
+| `pages.screenshot` | markdown | Place for a picture of the page. An import leaves it as it is |
+| `end` | string | Where people were at the end |
+
 ## Placeholders
 
 | Placeholder | | Only in |

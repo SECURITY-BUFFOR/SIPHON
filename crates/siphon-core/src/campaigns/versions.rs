@@ -128,6 +128,6 @@ pub async fn page_preview(
     let page = page.ok_or_else(ApiError::not_found)?;
     let files = read_all(ctx, page.files).await?;
     let brand = scenarios::brand(ctx, &access.company).await?;
-    let html = preview::for_sample(page.html, files, brand, None).await?;
+    let html = preview::for_sample(page.html, files, brand, None, preview::sample()).await?;
     Ok(json!({"html": html}))
 }

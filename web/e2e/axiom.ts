@@ -58,6 +58,13 @@ function fits(value: unknown, type: string, items?: { type: string }): boolean {
   return typeof value === 'string';
 }
 
+/** AXIOM fills in every field that is missing. */
+function shaped(value: unknown, field: Omit<Field, 'id' | 'label'>): unknown {
+  if (Array.isArray(value)) return value.map((one) => shaped(one, field.items!));
+  if (field.type !== 'object' || value === null) return value;
+  return Object.fromEntries(field.properties!.map((f) => [f.id, shaped((value as Data)[f.id] ?? f.default ?? null, f)]));
+}
+
 export class Axiom {
   readonly projects = new Map<string, Project>();
   readonly designs = new Map<string, Field[]>();
@@ -201,8 +208,9 @@ export class Axiom {
     if (method !== 'PATCH' || !section) throw missing();
     if (project.readonly) throw new Refusal(403, { detail: 'The project is finished (read-only). Reopen it to change its content.', code: 'project_readonly' });
     for (const [name, value] of Object.entries(body.data as Data)) {
-      if (!section.fields.some((f) => f.id === name)) throw new Error(`${name} is not in ${id}`);
-      project.report[name] = value;
+      const field = section.fields.find((f) => f.id === name);
+      if (!field) throw new Error(`${name} is not in ${id}`);
+      project.report[name] = shaped(value, field);
     }
     return shown(section);
   }

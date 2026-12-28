@@ -19,7 +19,11 @@ use crate::state::{Digest, SignedState, Version};
 /// 4: campaigns, whose links can close, and what people do besides sending forms.
 /// 5: passwords of which only the ends and the length are collected.
 /// 6: any answer for people without a link.
-pub const PROTOCOL: u16 = 6;
+/// 7: rules about the department and the position of people.
+pub const PROTOCOL: u16 = 7;
+
+/// Agents from this number on know rules about people.
+pub const PROTOCOL_PEOPLE: u16 = 7;
 
 /// Agents from this number on can give people without a link any answer.
 pub const PROTOCOL_ANSWERS: u16 = 6;

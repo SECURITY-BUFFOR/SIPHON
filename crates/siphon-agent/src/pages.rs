@@ -401,7 +401,13 @@ impl Guest {
             // Kept also when it comes too early: it is what somebody really typed.
             let steps: Vec<Step<'_>> = self.content.stages.iter().map(step).collect();
             let redirect = self.campaign.redirect.as_deref();
-            let (there, message) = match rules::next(&steps, redirect, asked.stage.id, &answers) {
+            let (there, message) = match rules::next(
+                &steps,
+                redirect,
+                asked.stage.id,
+                &answers,
+                &self.person.values,
+            ) {
                 Some(Next::Stage(id)) => (self.place(id), None),
                 Some(Next::Redirect(_)) => (Place::Away, None),
                 Some(Next::AskAgain(message)) => (here, Some(message)),

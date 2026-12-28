@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Write};
 
 use serde::{Deserialize, Serialize};
-use siphon_protocol::rules::{Handling, Rule, Test, Then};
+use siphon_protocol::rules::{About, Handling, Rule, Test, Then};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -34,7 +34,10 @@ const INDEX: &str = "scenario.json";
 /// Longest one, in bytes. Everything in it is shown whenever somebody opens the scenario.
 const INDEX_MAX: usize = 4 * 1024 * 1024;
 /// How it is written now. Any change that an older SIPHON would read wrongly needs another number.
-const VERSION: u64 = 1;
+///
+/// 2: rules about departments and positions. Without any it is still the first version.
+const VERSION: u64 = 2;
+const VERSION_BEFORE: u64 = 1;
 /// Longest name of a page, in characters.
 const NAME_MAX: usize = 200;
 
@@ -122,7 +125,8 @@ struct PageEntry {
 
 #[derive(Serialize, Deserialize)]
 struct RuleEntry {
-    field: String,
+    #[serde(flatten)]
+    about: About,
     test: Test,
     then: ThenEntry,
 }
@@ -206,8 +210,14 @@ pub fn write(b: &Bundle) -> Result<Vec<u8>, ApiError> {
             rules: rules.collect::<Result<_, _>>()?,
         });
     }
+    let mut rules = b.pages.iter().flat_map(|page| &page.rules);
+    let about_people = rules.any(|rule| rule.person().is_some());
     let index = Index {
-        siphon_scenario: VERSION,
+        siphon_scenario: if about_people {
+            VERSION
+        } else {
+            VERSION_BEFORE
+        },
         name: b.name.clone(),
         description: b.description.clone(),
         language: b.language.clone(),
@@ -271,7 +281,7 @@ fn written(rule: &Rule, of: &Page, pages: &[Page]) -> Result<RuleEntry, ApiError
         Then::Finish => ThenEntry::Finish,
     };
     Ok(RuleEntry {
-        field: rule.field.clone(),
+        about: rule.about.clone(),
         test: rule.test.clone(),
         then,
     })
@@ -366,7 +376,7 @@ fn read_index(data: &[u8]) -> Result<Index, ApiError> {
             "This file was saved by a newer SIPHON. Update this one, then upload it again.",
         ));
     }
-    if version != Some(VERSION) {
+    if version.is_none_or(|version| version < VERSION_BEFORE) {
         return Err(wrong(format!("{INDEX} does not say how it is written.")));
     }
     if has_zero(data) {
@@ -516,7 +526,7 @@ fn read_page(
             ThenEntry::Finish => Then::Finish,
         };
         Ok(Rule {
-            field: rule.field,
+            about: rule.about,
             test: rule.test,
             then,
         })

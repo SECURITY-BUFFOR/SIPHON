@@ -184,6 +184,7 @@ export const AUDIT_AREAS: AuditArea[] = [
       'engagement.visitors.changed': 'Allowed visitors changed',
       'engagement.mark.changed': 'Engagement header changed',
       'engagement.authorization.added': 'Authorization added',
+      'engagement.authorization.removed': 'Authorization removed',
       'engagement.stopped': 'Engagement stopped',
       'engagement.resumed': 'Engagement resumed',
       'engagement.deleted': 'Engagement deleted',

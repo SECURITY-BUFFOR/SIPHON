@@ -262,6 +262,50 @@ async fn people_are_found_and_shown_in_parts() {
 }
 
 #[tokio::test]
+async fn the_departments_and_positions_of_a_company_are_named_once() {
+    let mut w = World::new().await;
+    let url = format!("/api/v1/companies/{}/groups", w.company);
+    let (status, v) = w.operator.get(&url).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({"people": 0, "departments": [], "positions": []}));
+    let (one, two) = (w.list("One").await, w.list("Two").await);
+    let file = "email,department,position\n\
+        a@acme.com,Sales,Sales Director\n\
+        b@acme.com,sales ,Clerk\n\
+        c@acme.com,Sales,\n\
+        d@acme.com,IT  Security,Director\n\
+        e@acme.com,,Clerk\n";
+    w.import(&one, "", file).await;
+    // Whoever is on two lists counts once.
+    w.import(
+        &two,
+        "",
+        "email,department\na@acme.com,Sales\nf@acme.com,HR\n",
+    )
+    .await;
+    let (_, v) = w.operator.get(&url).await;
+    let group = |name: &str, people: usize| json!({"name": name, "people": people});
+    assert_eq!(v["people"], 6);
+    assert_eq!(
+        v["departments"],
+        json!([group("HR", 1), group("IT Security", 1), group("Sales", 3)])
+    );
+    assert_eq!(
+        v["positions"],
+        json!([
+            group("Clerk", 2),
+            group("Director", 1),
+            group("Sales Director", 1)
+        ])
+    );
+    let mut viewer = w.app.member(w.company, &["viewer"]).await;
+    assert_eq!(viewer.get(&url).await.0, StatusCode::OK);
+    let other = w.app.company("Other").await;
+    let mut stranger = w.app.member(other, &["operator"]).await;
+    assert_eq!(stranger.get(&url).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn only_operators_change_lists_and_strangers_see_none() {
     let mut w = World::new().await;
     let list = w.list("Staff").await;

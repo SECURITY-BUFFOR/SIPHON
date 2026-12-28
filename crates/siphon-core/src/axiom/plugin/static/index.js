@@ -1,9 +1,9 @@
-// The page "SIPHON" of a project: connect the account, choose campaigns, and import their findings and
-// numbers into the project.
+// The page "SIPHON" of a project: connect the account, choose campaigns, and import their findings,
+// numbers and scenarios into the project.
 import { axiom, siphon } from './api.js';
 import { count, el, preview } from './dom.js';
 import { compose, isEmpty, templatesFor } from './findings.js';
-import { isBlank, isSame, numbersFor } from './numbers.js';
+import { isBlank, isSame, keepOwn, numbersFor } from './numbers.js';
 
 const project = encodeURIComponent(new URLSearchParams(location.search).get('projectId') ?? '');
 const page = document.getElementById('page');
@@ -180,13 +180,20 @@ class Review {
     this.known = known;
     this.isBusy = false;
     this.rows = offer.findings.map((finding) => new Row(finding, engagement, known, () => this.update()));
-    const parts = numbersFor(offer.report, known.design);
-    this.numbers = parts.length ? new Numbers(parts, offer.report.siphon_people, known, () => this.update()) : null;
+    const { siphon_scenarios, ...numbers } = offer.report;
+    const inReport = (values, Kind, about) => {
+      const parts = numbersFor(values, known.design);
+      return parts.length ? new Kind(parts, about, known, () => this.update()) : null;
+    };
+    this.numbers = inReport(numbers, Numbers, numbers.siphon_people);
+    this.scenarios = siphon_scenarios?.length ? inReport({ siphon_scenarios }, Scenarios, siphon_scenarios) : null;
+    /** What goes into the report itself. */
+    this.parts = [this.numbers, this.scenarios].filter(Boolean);
     this.result = el('div', { class: 'result' });
     this.button = el('button', { type: 'button', class: 'ax-btn ax-btn--primary', onclick: () => this.import() });
     const { to_decide } = offer;
     const wait = to_decide === 1 ? '1 password still waits for a decision' : `${to_decide} passwords still wait for a decision`;
-    const all = [this.numbers, ...this.rows].filter(Boolean);
+    const all = [...this.parts, ...this.rows];
     this.node = el(
       'section',
       { class: 'ax-card' },
@@ -195,7 +202,8 @@ class Review {
       all.length > 0 && el('ul', { class: 'findings' }, all.map((row) => row.node)),
       offer.notes.map((note) => el('p', { class: 'ax-muted note' }, note)),
       this.rows.length > 0 && el('p', { class: 'ax-muted note' }, 'SIPHON gives no rating. It comes from your template, or you set it in AXIOM.'),
-      !this.numbers && el('p', { class: 'ax-muted note' }, 'The design of this project has no fields for the numbers of campaigns, so only findings are imported.'),
+      !this.parts.length && el('p', { class: 'ax-muted note' }, 'The design of this project has no fields for the numbers of campaigns, so only findings are imported.'),
+      this.numbers && !this.scenarios && el('p', { class: 'ax-muted note' }, 'The design of this project has no field for scenarios, so its reports have no flow graph and no places for screenshots.'),
       all.length > 0 && el('div', { class: 'footer' }, this.result, this.button),
     );
     this.update();
@@ -205,12 +213,15 @@ class Review {
     return this.rows.filter((row) => row.box.checked);
   }
 
+  get chosenParts() {
+    return this.parts.filter((part) => part.box.checked);
+  }
+
   update() {
-    const what = named(this.chosen.length, this.numbers?.box.checked);
+    const what = named(this.chosen.length, this.chosenParts);
     this.button.textContent = what ? `Import ${what}` : 'Import';
     this.button.disabled = !what || this.isBusy || this.known.project.readonly;
-    this.numbers?.enable(!this.isBusy);
-    for (const row of this.rows) row.enable(!this.isBusy);
+    for (const row of [...this.parts, ...this.rows]) row.enable(!this.isBusy);
     // Another choice would take this one away before it is done.
     for (const choice of page.querySelectorAll('#engagement, fieldset input, .account button')) choice.disabled = this.isBusy;
   }
@@ -222,26 +233,27 @@ class Review {
   }
 
   async import() {
-    const what = [this.chosen.length, this.numbers?.box.checked];
+    const what = [this.chosen.length, this.chosenParts];
+    let part;
     this.isBusy = true;
     this.update();
     try {
-      if (this.numbers?.box.checked) {
-        this.result.replaceChildren(status('Importing the numbers…'));
-        await this.numbers.import();
+      for (part of what[1]) {
+        this.result.replaceChildren(status(`Importing ${part.what}…`));
+        await part.import();
       }
       if (what[0]) await this.create(what);
       else this.done(what);
     } catch (e) {
-      this.result.replaceChildren(alert(`The numbers were not imported: ${e.message}`));
+      this.result.replaceChildren(alert(`${capital(part.what)} were not imported: ${e.message}`));
     } finally {
       this.isBusy = false;
       this.update();
     }
   }
 
-  done([n, hasNumbers]) {
-    const text = `${named(n, hasNumbers).replace(/^t/, 'T')} ${n === 1 && !hasNumbers ? 'is' : 'are'} in the project now. `;
+  done([n, parts]) {
+    const text = `${capital(named(n, parts))} ${n === 1 && !parts.length ? 'is' : 'are'} in the project now. `;
     const link = el('a', { href: `/projects/${project}/reporting`, target: '_top' }, 'Open the report');
     this.result.replaceChildren(el('p', { class: 'ax-status is-ok', role: 'status' }, text, link));
   }
@@ -269,38 +281,49 @@ class Review {
   }
 }
 
-/** "2 findings and the numbers" */
-const named = (n, hasNumbers) => [n > 0 && count(n, 'finding'), hasNumbers && 'the numbers'].filter(Boolean).join(' and ');
+/** "2 findings, the numbers and the scenarios" */
+function named(n, parts) {
+  const all = [n > 0 && count(n, 'finding'), ...parts.map((part) => part.what)].filter(Boolean);
+  return [all.slice(0, -1).join(', '), all.at(-1)].filter(Boolean).join(' and ');
+}
 
-/** The numbers of the campaigns, for the fields that the design has. */
-class Numbers {
-  constructor(parts, people, known, changed) {
+const capital = (text) => text.replace(/^t/, 'T');
+
+/** Something for fields of the report that the design has: a row in the list of what can be imported. */
+class Part {
+  constructor(id, title, lines, parts, known, changed) {
     this.parts = parts;
     this.known = known;
-    const id = 'numbers-of-campaigns';
     this.box = el('input', { type: 'checkbox', 'aria-labelledby': id, onchange: changed });
-    this.chip = el('span', { class: 'chip', hidden: true });
+    this.chip = el('span', { class: 'chip', hidden: true }, 'In the project');
     this.warning = el('div', { class: 'warnings' });
-    const { sent, clicked, gave, real } = people;
-    const line = `${sent} ${sent === 1 ? 'person was' : 'people were'} sent an email, ${clicked} opened the link, ${gave} gave a password, ${real} of them a real one`;
     this.node = el(
       'li',
       {},
       el('label', { class: 'pick' }, this.box),
-      el('div', {}, el('span', { class: 'title', id }, 'Numbers of the campaigns'), this.chip, el('p', { class: 'line' }, line), this.warning),
+      el('div', {}, el('span', { class: 'title', id }, title), this.chip, lines.map((line) => el('p', { class: 'line' }, line)), this.warning),
     );
     this.show();
-    this.box.checked = this.chip.hidden;
   }
 
-  /** What the report has already, compared with these. */
+  /** What would be in the report, as `[id of the section, values]`. */
+  values() {
+    return this.parts.map(({ id, data }) => [id, data]);
+  }
+
+  /** What the report has already, compared with these. Only what is safe is chosen from the start. */
   show() {
-    const all = this.parts.flatMap(({ data }) => Object.entries(data));
-    const isThere = all.every(([id, value]) => isSame(value, this.known.report[id]));
-    const isOther = !isThere && all.some(([id]) => !isBlank(this.known.report[id]));
-    this.chip.textContent = 'In the project';
+    const { report } = this.known;
+    const all = this.values().flatMap(([, data]) => Object.entries(data));
+    const isThere = all.every(([id, value]) => isSame(value, report[id]));
+    const isOther = !isThere && all.some(([id]) => !isBlank(report[id]));
     this.chip.hidden = !isThere;
-    this.warning.replaceChildren(...(isOther ? [el('p', {}, 'The report has other numbers. These would replace them.')] : []));
+    this.warning.replaceChildren(...(isOther ? [el('p', {}, this.replaces())] : []));
+    this.box.checked = !isThere && this.isSafe();
+  }
+
+  isSafe() {
+    return true;
   }
 
   enable(isOn) {
@@ -309,12 +332,71 @@ class Numbers {
 
   /** Fields that are not among these stay as they are. */
   async import() {
-    for (const { id, data } of this.parts) {
+    for (const [id, data] of this.values()) {
       const section = await axiom(`pentestprojects/${project}/sections/${encodeURIComponent(id)}/`, 'PATCH', { data });
       Object.assign(this.known.report, section.data);
     }
     this.show();
     this.box.checked = false;
+  }
+}
+
+/** The numbers of the campaigns. */
+class Numbers extends Part {
+  what = 'the numbers';
+
+  constructor(parts, { sent, clicked, gave, real }, known, changed) {
+    const line = `${sent} ${sent === 1 ? 'person was' : 'people were'} sent an email, ${clicked} opened the link, ${gave} gave a password, ${real} of them a real one`;
+    super('numbers-of-campaigns', 'Numbers of the campaigns', [line], parts, known, changed);
+  }
+
+  replaces() {
+    return 'The report has other numbers. These would replace them.';
+  }
+}
+
+/** The email, the pages and the rules of each scenario. The pictures of them are put in by people. */
+class Scenarios extends Part {
+  what = 'the scenarios';
+
+  constructor(parts, scenarios, known, changed) {
+    const line = scenarios.map(({ name, pages }) => `${name}: ${count(pages.length, 'page')}`).join('; ');
+    const pictures = 'SIPHON brings no pictures. The report has a place for each of them, and the fields for them are in the project.';
+    super('scenarios-of-campaigns', 'Scenarios with their flow graph', [line, pictures], parts, known, changed);
+  }
+
+  /** With what somebody put in there. */
+  merged() {
+    return this.parts.map(({ id, data }) => ({ id, ...keepOwn(data.siphon_scenarios, this.known.report.siphon_scenarios) }));
+  }
+
+  get lost() {
+    return this.merged().flatMap(({ lost }) => lost);
+  }
+
+  values() {
+    return this.merged().map(({ id, list }) => [id, { siphon_scenarios: list }]);
+  }
+
+  isSafe() {
+    return !this.lost.length;
+  }
+
+  replaces() {
+    const { lost } = this;
+    if (lost.length) return `This would take out of the report, with everything that you put in there: ${lost.join(', ')}.`;
+    return 'The report has them, but something is different. What SIPHON knows would be replaced, and your pictures stay.';
+  }
+
+  /** Somebody may have put pictures in since the page was opened. */
+  async import() {
+    const agreed = this.lost;
+    await readReport(this.known);
+    if (this.lost.some((name) => !agreed.includes(name))) {
+      this.show();
+      throw new Error('Somebody changed them in the report in the meantime. Look at what would be taken out, and choose again.');
+    }
+    await super.import();
   }
 }
 

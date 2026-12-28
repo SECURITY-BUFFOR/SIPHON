@@ -6,9 +6,10 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use siphon_db::agents::{self as db, Serves};
 use siphon_protocol::message::{
-    PROTOCOL_ANSWERS, PROTOCOL_BEFORE, PROTOCOL_CAMPAIGNS, PROTOCOL_MASKED, PROTOCOL_VISITORS,
+    PROTOCOL_ANSWERS, PROTOCOL_BEFORE, PROTOCOL_CAMPAIGNS, PROTOCOL_MASKED, PROTOCOL_PEOPLE,
+    PROTOCOL_VISITORS,
 };
-use siphon_protocol::rules::{Field, Handling};
+use siphon_protocol::rules::{Field, Handling, Known, Rule};
 use siphon_protocol::seal::PublicKey;
 use siphon_protocol::state::{
     Blob, Campaign, Digest, Neutral, Person, SignedState, Site, Stage, Tls, Version, WantedState,
@@ -64,15 +65,25 @@ impl Wanted {
         fields
     }
 
-    /// The pages of a scenario.
+    /// Whether the agent can lead people through these pages.
+    fn can_lead(&self, pages: &[FinishedStage]) -> bool {
+        self.protocol >= PROTOCOL_PEOPLE || about_people(pages).next().is_none()
+    }
+
+    /// The pages of a scenario. An older agent could not read the state with a rule that it does not
+    /// know, and would miss a stop.
     fn stages(&mut self, pages: Vec<FinishedStage>) -> Vec<Stage> {
+        let knows = self.protocol >= PROTOCOL_PEOPLE;
         let stage = |s: FinishedStage| Stage {
             id: s.stage.id,
             slug: s.stage.slug,
             page: self.keep(s.page),
             again: s.again.map(|again| self.keep(again)),
             fields: self.fields(&s.stage.fields),
-            rules: s.stage.rules,
+            rules: {
+                let rules = s.stage.rules.into_iter();
+                rules.filter(|r| knows || r.person().is_none()).collect()
+            },
         };
         pages.into_iter().map(stage).collect()
     }
@@ -81,6 +92,12 @@ impl Wanted {
         let rule = self.going.get(&engagement)?.clone();
         Some(Serves { engagement, rule })
     }
+}
+
+/// What the rules of these pages ask about people.
+fn about_people(pages: &[FinishedStage]) -> impl Iterator<Item = Known> {
+    let rules = pages.iter().flat_map(|s| &s.stage.rules);
+    rules.filter_map(Rule::person)
 }
 
 /// One damaged address must never keep an agent from hearing the rest, such as a stop.
@@ -259,6 +276,7 @@ async fn test_pages(ctx: &AppContext, wanted: &mut Wanted, address: &WebAddress)
         None => (None, true),
     };
     if let Some(scenario) = scenario {
+        let ready = ready && wanted.can_lead(&scenario.stages);
         return Shown {
             stages: wanted.stages(scenario.stages),
             redirect: scenario.redirect,
@@ -371,12 +389,15 @@ async fn add_address(
     }))
 }
 
-/// What these pages show of people.
-fn shown_of_people(pages: &[FinishedStage]) -> BTreeSet<String> {
+/// What these pages show of people, and what their rules must know.
+fn needed_of_people(pages: &[FinishedStage]) -> BTreeSet<String> {
     let names = pages.iter().flat_map(|s| text::placeholders(&s.stage.html));
     let names = names.map(|(_, name)| name);
     let of_people = names.filter(|name| text::PERSON.contains(name));
-    of_people.map(String::from).collect()
+    let of_rules = about_people(pages).map(Known::name);
+    let mut all: BTreeSet<String> = of_people.map(String::from).collect();
+    all.extend(of_rules.map(String::from));
+    all
 }
 
 /// A campaign without its pages, or without its people, is not served. It never shows anything
@@ -393,7 +414,7 @@ async fn add_campaign(
     let people = if pages.is_empty() {
         None
     } else {
-        match participants::list(ctx, c, shown_of_people(&pages))? {
+        match participants::list(ctx, c, needed_of_people(&pages))? {
             participants::List::Ready(people) => Some(people),
             participants::List::Making(since) => {
                 wanted.waits |= since.elapsed() < ctx.agents.timing().pages;
@@ -406,7 +427,7 @@ async fn add_campaign(
     let openly = c.started_at.is_some()
         && !place.https
         && pages.iter().any(|p| scenarios::asks(&p.stage.fields));
-    let serve = place.open && people.is_some() && !openly;
+    let serve = place.open && people.is_some() && !openly && wanted.can_lead(&pages);
     let people = match people {
         Some(people) => people,
         None => participants::only_tester(ctx, c)?,

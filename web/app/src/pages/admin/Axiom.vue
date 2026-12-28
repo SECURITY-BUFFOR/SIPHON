@@ -37,7 +37,7 @@
       </v-card>
       <v-card class="pa-5 mt-6">
         <h2 class="ax-h3 mb-3">Report design</h2>
-        <p class="mb-3">The numbers of campaigns only appear in a design that has fields for them, like this one. In AXIOM open <strong>Designs</strong>, choose <strong>Import</strong> and take the file. Then choose the design for the project.</p>
+        <p class="mb-3">The numbers of campaigns, the flow graph of their scenarios and places for screenshots only appear in a design that has fields for them, like this one. In AXIOM open <strong>Designs</strong>, choose <strong>Import</strong> and take the file. Then choose the design for the project.</p>
         <v-btn variant="outlined" prepend-icon="mdi-download" :loading="loadingDesign" @click="saveDesign">Download the design</v-btn>
         <p class="mt-3 mb-0"><a href="https://axiom.securitybuffor.com/designs/" target="_blank" rel="noopener noreferrer">See an example of the report</a></p>
       </v-card>

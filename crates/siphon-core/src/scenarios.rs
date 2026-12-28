@@ -26,7 +26,7 @@ use crate::pages::{
     self, Brand, File, HTML_MAX, Imported, Kind, Problem, RULES_MAX, STAGES_MAX, StageField, View,
     all_or_none, megabytes,
 };
-use crate::{ApiError, AppContext, campaigns, library, services};
+use crate::{ApiError, AppContext, agents, campaigns, library, services};
 
 pub type Scenario = ScenarioRow;
 
@@ -873,6 +873,12 @@ pub async fn update_stage(
     let fields: Vec<StageField> =
         serde_json::from_value(new.fields.clone()).map_err(ApiError::internal)?;
     check_travels(ctx, s, &new.name, &fields).await?;
+    let rules: Vec<Rule> = serde_json::from_value(new.rules.clone()).map_err(ApiError::internal)?;
+    if rules.iter().any(|r| r.person().is_some())
+        && let Some(agent) = campaigns::is_led_by_older(ctx, s).await?
+    {
+        return Err(ApiError::conflict(agents::too_old_for_people(&agent.name)));
+    }
     if ["html", "fields", "rules"]
         .iter()
         .any(|part| changed.contains(part))

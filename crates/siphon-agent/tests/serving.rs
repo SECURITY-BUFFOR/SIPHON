@@ -21,7 +21,7 @@ use siphon_agent::{Agent, Options, enroll};
 use siphon_core::reach::{self, Problem};
 use siphon_protocol::link::Token;
 use siphon_protocol::message::{AgentMessage, Details, Event, EventKind, Report, ServerMessage};
-use siphon_protocol::rules::{ANSWERS_MAX, Handling, REPEATS_MAX, Rule, Test, Then};
+use siphon_protocol::rules::{ANSWERS_MAX, About, Handling, Known, REPEATS_MAX, Rule, Test, Then};
 use siphon_protocol::seal::{self, PrivateKey};
 use siphon_protocol::state::{Blob, Campaign, Neutral, Person, Stage, Tls, WantedState};
 use siphon_protocol::visitors::Ranges;
@@ -676,11 +676,10 @@ async fn later_stages_lead_back() {
 }
 
 fn rule(field: &str, test: Test, then: Then) -> Rule {
-    Rule {
+    let about = About::Field {
         field: field.into(),
-        test,
-        then,
-    }
+    };
+    Rule { about, test, then }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -798,6 +797,30 @@ async fn rules_decide_where_people_go() {
     assert_eq!(sent, at("start"));
     assert_eq!(w.get(&token, "").await, at("start"));
     assert_eq!(w.get(&token, "/login").await, at("start"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn departments_decide_where_people_go() {
+    let mut w = World::new().await;
+    let end = w.campaign().stages[2].id;
+    let about = About::Person {
+        person: Known::Department,
+    };
+    let test = Test::OneOf(vec!["Finance".into(), "HR".into()]);
+    let then = Then::GoTo { stage: end };
+    w.campaign().stages[0].rules = vec![Rule { about, test, then }];
+    let (one, two, three) = (Token::random(), Token::random(), Token::random());
+    let mut people = [&one, &two, &three].map(|token| person(token, false));
+    people[0].values = [("department".to_string(), " hr".to_string())].into();
+    people[1].values = [("department".to_string(), "IT".to_string())].into();
+    let list = w.content(serde_json::to_string(&people).unwrap());
+    w.campaign().people = list;
+    w.apply().await;
+    // Nobody can choose a way with what they type.
+    for (token, slug) in [(&one, "end"), (&two, "login"), (&three, "login")] {
+        let sent = w.send(token, "/start", &[("department", "Finance")]).await;
+        assert_eq!(sent, (StatusCode::SEE_OTHER, format!("/{token}/{slug}")));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

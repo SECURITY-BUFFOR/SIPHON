@@ -286,6 +286,7 @@ fn people_routes() -> Router<AppContext> {
             "/api/v1/companies/{id}/lists",
             get(people::lists).post(people::create),
         )
+        .route("/api/v1/companies/{id}/groups", get(people::groups))
         .route(
             "/api/v1/lists/{id}",
             get(people::detail)
@@ -340,6 +341,10 @@ fn engagement_routes() -> Router<AppContext> {
             get(engagements::authorizations)
                 .post(engagements::add_authorization)
                 .layer(upload),
+        )
+        .route(
+            "/api/v1/engagements/{id}/authorizations/{authorization_id}",
+            delete(engagements::remove_authorization),
         )
         .route(
             "/api/v1/engagements/{id}/authorizations/{authorization_id}/file",
