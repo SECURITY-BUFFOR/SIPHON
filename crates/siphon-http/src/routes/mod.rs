@@ -593,7 +593,7 @@ fn utility_routes() -> Router<AppContext> {
             get(backup::status).post(backup::create),
         )
         .route("/api/v1/utils/axiom", get(utils::axiom))
-        .route("/api/v1/utils/axiom/plugin.zip", get(utils::axiom_plugin))
+        .route("/api/v1/utils/axiom/plugin.zip", post(utils::axiom_plugin))
         .route(
             "/api/v1/utils/countries",
             get(countries::show)

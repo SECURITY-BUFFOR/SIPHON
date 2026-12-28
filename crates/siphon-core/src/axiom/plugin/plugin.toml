@@ -8,6 +8,9 @@ min_axiom_version = "1.0"
 kind = "sidecar"
 # The address of SIPHON, as this server reaches it, with /api/axiom at the end.
 url = {{url}}
+# Lets AXIOM ask SIPHON. Give it to nobody else.
+secret = {{secret}}
+{{pin}}
 timeout_ms = 60000
 
 [frontend]

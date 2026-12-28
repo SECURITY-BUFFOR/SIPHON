@@ -116,7 +116,7 @@ pub async fn axiom_plugin(State(ctx): State<AppContext>, auth: AuthUser) -> ApiR
         ),
         (header::CACHE_CONTROL, "private, no-store"),
     ];
-    Ok((headers, setup::plugin(&ctx)?).into_response())
+    Ok((headers, setup::plugin(&ctx, &auth.user).await?).into_response())
 }
 
 pub async fn auditlog(

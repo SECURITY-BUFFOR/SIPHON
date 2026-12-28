@@ -75,7 +75,7 @@ async fn the_key_must_look_like_one() {
         let (status, v) = admin.post(settings, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
         let why = v["AXIOM_PLUGIN_SECRET"][0].as_str().unwrap();
-        assert!(why.contains("axiom plugin secret siphon"), "{why}");
+        assert!(why.contains("64 digits and letters"), "{why}");
     }
     let key = "0f1e2d3c".repeat(8);
     for right in [key.clone(), format!(" {key}\n")] {
@@ -475,7 +475,9 @@ const SETUP: &str = "/api/v1/utils/axiom";
 /// The files in the ZIP of the plugin, by their place.
 async fn plugin(admin: &mut Client) -> Vec<(String, Vec<u8>)> {
     let url = format!("{SETUP}/plugin.zip");
-    let (status, data, headers) = admin.send(Method::GET, &url, vec![], &[]).await;
+    let json = [("content-type", "application/json")];
+    let sent = admin.send(Method::POST, &url, b"{}".to_vec(), &json).await;
+    let (status, data, headers) = sent;
     assert_eq!(status, StatusCode::OK);
     let name = headers["content-disposition"].to_str().unwrap();
     assert!(name.ends_with("siphon-for-axiom.zip"), "{name}");
@@ -499,14 +501,14 @@ fn entry<'a>(manifest: &'a str, name: &str) -> &'a str {
 #[tokio::test]
 async fn administrators_get_the_plugin_as_a_file() {
     let app = TestApp::with(|s| {
-        s.configured_url = Some("https://siphon.example.com:8100".into());
+        s.configured_url = Some("https://127.0.0.1:9".into());
     })
     .await;
     let mut admin = app.admin().await;
     let files = plugin(&mut admin).await;
     let manifest = String::from_utf8(files[0].1.clone()).unwrap();
     assert_eq!(files[0].0, "siphon/plugin.toml");
-    let url = "\"https://siphon.example.com:8100/api/axiom\"";
+    let url = "\"https://127.0.0.1:9/api/axiom\"";
     assert_eq!(entry(&manifest, "url"), url);
     let version = format!("{:?}", env!("CARGO_PKG_VERSION"));
     assert_eq!(entry(&manifest, "version"), version);
@@ -537,11 +539,102 @@ async fn administrators_get_the_plugin_as_a_file() {
     let company = app.company("Acme").await;
     let member = app.member_without_mfa(company, &["operator"]).await;
     let mut operator = app.sign_in(&member.name, &member.password).await;
-    for path in [SETUP.to_string(), format!("{SETUP}/plugin.zip")] {
-        let (status, _) = operator.get(&path).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
-        let (status, _) = app.client().get(&path).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    let zip = format!("{SETUP}/plugin.zip");
+    assert_eq!(operator.get(SETUP).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(app.client().get(SETUP).await.0, StatusCode::UNAUTHORIZED);
+    let (status, v) = operator.post(&zip, json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    let (status, v) = app.client().post(&zip, json!({})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    // Another website cannot have it made either.
+    let sent = admin.send(Method::POST, &zip, vec![], &[]).await;
+    assert_eq!(sent.0, StatusCode::FORBIDDEN);
+    // It changes something the first time, so no link can do it.
+    let (status, _) = admin.get(&zip).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+/// The manifest in the ZIP.
+async fn manifest(admin: &mut Client) -> String {
+    let files = plugin(admin).await;
+    String::from_utf8(files[0].1.clone()).unwrap()
+}
+
+/// The key in the ZIP, without quotes.
+async fn key_in_plugin(admin: &mut Client) -> String {
+    let manifest = manifest(admin).await;
+    entry(&manifest, "secret").trim_matches('"').to_string()
+}
+
+#[tokio::test]
+async fn the_plugin_brings_the_key_along() {
+    let app = TestApp::new().await;
+    let mut admin = app.admin().await;
+    let key = key_in_plugin(&mut admin).await;
+    assert!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (_, v) = admin.get(SETUP).await;
+    assert_eq!(v["has_key"], true);
+    assert!(!v.to_string().contains(&key), "{v}");
+    let (_, log) = admin.get("/api/v1/utils/auditlog").await;
+    assert_eq!(log["results"][0]["type"], "settings.changed", "{log}");
+
+    // AXIOM gets through with it, and also with the file of a later download.
+    let mut axiom = Axiom::new(&app).await;
+    let settings = "/api/v1/utils/configuration";
+    let set = async |admin: &mut Client, key: Value| {
+        let body = json!({"AXIOM_PLUGIN_SECRET": key});
+        assert_eq!(admin.patch(settings, body).await.0, StatusCode::OK);
+    };
+    set(&mut admin, json!(key)).await;
+    axiom.key = key.clone();
+    assert_eq!(axiom.get("/me").await.0, StatusCode::OK);
+    assert_eq!(key_in_plugin(&mut admin).await, key);
+    assert_eq!(axiom.get("/me").await.0, StatusCode::OK);
+
+    // One that was set by hand is in it as well.
+    let own = "0f1e2d3c".repeat(8);
+    set(&mut admin, json!(format!(" {own}\n"))).await;
+    assert_eq!(key_in_plugin(&mut admin).await, own);
+
+    // When the file got into the wrong hands: the old key is worth nothing any more.
+    set(&mut admin, Value::Null).await;
+    assert_eq!(axiom.get("/me").await.0, StatusCode::NOT_FOUND);
+    let new = key_in_plugin(&mut admin).await;
+    assert!(new != key && new != own);
+    assert_eq!(axiom.get("/me").await.0, StatusCode::UNAUTHORIZED);
+    axiom.key = new;
+    assert_eq!(axiom.get("/me").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_plugin_knows_a_certificate_that_nobody_vouches_for() {
+    // As behind a proxy with a certificate of its own: SIPHON looks at what answers there.
+    let server = TestApp::with(|s| s.local_tls = true).await;
+    let any_port = "127.0.0.1:0".parse().unwrap();
+    let running = siphon_http::start(server.ctx.clone(), any_port)
+        .await
+        .unwrap();
+    let url = format!("https://localhost:{}", running.addr().port());
+    let identity = siphon_core::local_ca::server_identity(&server.ctx).await;
+    let pin = format!("\"{}\"", identity.unwrap().pin);
+    let made = async |local: bool, url: &str| {
+        let app = TestApp::with(|s| {
+            s.local_tls = local;
+            s.configured_url = Some(url.into());
+        })
+        .await;
+        let mut admin = app.admin().await;
+        manifest(&mut admin).await
+    };
+    assert_eq!(entry(&made(false, &url).await, "pin"), pin);
+    // Its own certificate is known without asking.
+    let own = made(true, "https://siphon.example.com:8100").await;
+    assert!(entry(&own, "pin").starts_with("\"sha256//"), "{own}");
+    // Nothing answers there, or it needs no certificate.
+    running.stop().await;
+    for url in [&*url, "http://localhost:8100"] {
+        let without = made(false, url).await;
+        assert!(!without.contains("pin ="), "{without}");
     }
 }
 
@@ -551,9 +644,12 @@ async fn without_an_address_there_is_no_file() {
     let mut admin = app.admin().await;
     let (status, v) = admin.get(SETUP).await;
     assert_eq!((status, &v["url"]), (StatusCode::OK, &Value::Null), "{v}");
-    let (status, v) = admin.get(&format!("{SETUP}/plugin.zip")).await;
+    let zip = format!("{SETUP}/plugin.zip");
+    let (status, v) = admin.post(&zip, json!({})).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(v["detail"].as_str().unwrap().contains("PUBLIC_URL"), "{v}");
+    let (_, v) = admin.get(SETUP).await;
+    assert_eq!(v["has_key"], false, "{v}");
 }
 
 #[tokio::test]

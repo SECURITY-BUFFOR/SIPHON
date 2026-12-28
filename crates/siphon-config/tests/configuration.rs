@@ -57,6 +57,9 @@ fn stored_values_of_the_wrong_shape_are_ignored_and_reported() {
     assert_eq!(config.problems().len(), 2, "{:?}", config.problems());
 }
 
+/// A key of AXIOM.
+const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 #[test]
 fn environment_values_are_parsed_by_kind() {
     let cases = [
@@ -77,6 +80,8 @@ fn environment_values_are_parsed_by_kind() {
         ),
         ("OIDC_AUTHLIB_OAUTH_CLIENTS", "{not json", None),
         ("REMOTE_USER_AUTH_HEADER", " X-User ", Some(json!("X-User"))),
+        ("AXIOM_PLUGIN_SECRET", KEY, Some(json!(KEY))),
+        ("AXIOM_PLUGIN_SECRET", "siphon", None),
     ];
     for (id, raw, want) in cases {
         let config = Configuration::with_env([(id, raw)]);

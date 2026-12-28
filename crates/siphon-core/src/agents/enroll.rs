@@ -81,12 +81,7 @@ pub(super) async fn install(
              PUBLIC_URL=https://siphon.example.com, and restart SIPHON.",
         )
     })?;
-    let (certificate, pin) = if ctx.settings.local_tls {
-        let pin = local_ca::server_identity(ctx).await?.pin;
-        (Certificate::Pinned, Some(pin))
-    } else {
-        look(&url).await
-    };
+    let (certificate, pin) = shown_at(ctx, &url).await?;
     let code = code.map(|code| format!(" {code}")).unwrap_or_default();
     let command = match pin {
         Some(pin) => format!(
@@ -153,6 +148,19 @@ pub async fn enroll(
         agent: agent.id,
         server_key: server_key(ctx).await?.public(),
     })
+}
+
+/// How others see the certificate of SIPHON at its own address, and the fingerprint of the key that
+/// they have to be told when no public authority vouches for it.
+pub(crate) async fn shown_at(
+    ctx: &AppContext,
+    url: &str,
+) -> Result<(Certificate, Option<String>), ApiError> {
+    if ctx.settings.local_tls {
+        let pin = local_ca::server_identity(ctx).await?.pin;
+        return Ok((Certificate::Pinned, Some(pin)));
+    }
+    Ok(look(url).await)
 }
 
 /// Connects to SIPHON's own address and looks at the certificate there. Nothing is sent.

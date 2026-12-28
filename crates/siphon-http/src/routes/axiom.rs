@@ -112,9 +112,9 @@ fn problem(why: Refused) -> String {
         Refused::OldAxiom => "This AXIOM is too old: it signs only a part of each request. \
             Update AXIOM."
             .into(),
-        Refused::Unsigned | Refused::Wrong => "The key is not the one of this AXIOM. Let \
-            “axiom plugin secret siphon” print it again and save it here. If it is right, \
-            something between the two servers changes the requests."
+        Refused::Unsigned | Refused::Wrong => "The key is not the one of this AXIOM. Download \
+            the plugin again and unpack it there over the old one. If that does not help, update \
+            AXIOM, or something between the two servers changes the requests."
             .into(),
     }
 }

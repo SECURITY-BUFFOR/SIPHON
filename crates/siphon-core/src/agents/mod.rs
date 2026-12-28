@@ -1,6 +1,6 @@
 //! Agents: the programs that serve campaign pages on machines of their own.
 
-mod enroll;
+pub(crate) mod enroll;
 pub mod hub;
 pub mod session;
 pub mod wanted;

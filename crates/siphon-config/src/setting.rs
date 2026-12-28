@@ -37,7 +37,7 @@ impl SettingKind {
                 let is_one = key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit());
                 match key.is_empty() || is_one {
                     true => Ok(()),
-                    false => Err("This is not a key of AXIOM: 64 digits and letters from a to f. On the server of AXIOM, “axiom plugin secret siphon” prints it.".into()),
+                    false => Err("This is not a key for AXIOM: 64 digits and letters from a to f. Without one, SIPHON makes it when the plugin is downloaded.".into()),
                 }
             }
             (SettingKind::Boolean, _) => Err("This must be true or false.".into()),
@@ -131,7 +131,7 @@ pub fn all() -> Vec<Setting> {
                 AxiomKey,
                 "Key of AXIOM",
                 Value::Null,
-                "Lets the plugin in AXIOM ask for results. “axiom plugin secret siphon” prints it on the server of AXIOM.",
+                "Lets the plugin in AXIOM ask for results. The plugin brings it along, see the page AXIOM.",
             )
         },
     ]

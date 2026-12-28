@@ -11,37 +11,39 @@
         <h2 class="ax-h3 mb-3">Set up</h2>
         <ol class="steps">
           <li>
-            <p>Unpack the plugin on the server of AXIOM, in a folder that <code>PLUGIN_DIRS</code> names there.</p>
+            <p>Download the plugin. It has a key in it that lets AXIOM ask SIPHON, so give the file to nobody else.</p>
             <v-btn color="primary" prepend-icon="mdi-download" :loading="loading" @click="save">Download the plugin</v-btn>
             <p v-if="state.url" class="ax-meta mt-2">
               It asks SIPHON at <code>{{ state.url }}</code>. If the server of AXIOM reaches SIPHON at another address, change it in <code>plugin.toml</code>.
             </p>
           </li>
           <li>
-            <p>Switch it on, then restart AXIOM.</p>
-            <command-line command="axiom plugin enable siphon" />
+            <p>Unpack it on the server of AXIOM, in the folder of AXIOM.</p>
+            <command-line command="unzip siphon-for-axiom.zip -d plugins" />
           </li>
           <li>
-            <p>Let AXIOM print the key of the plugin, and save it here.</p>
-            <command-line command="axiom plugin secret siphon" />
-            <p v-if="state.read_only" class="mt-3">The key is set as <code>AXIOM_PLUGIN_SECRET</code> in <code>app.env</code> and can only be changed there.</p>
-            <v-form v-else class="key mt-3" @submit.prevent="saveKey">
-              <v-text-field
-                v-model="key"
-                label="Key of AXIOM"
-                type="password"
-                autocomplete="off"
-                :hint="state.has_key ? 'There is a key. A new one takes its place.' : undefined"
-                persistent-hint
-                :error-messages="errors.AXIOM_PLUGIN_SECRET"
-              />
-              <v-btn type="submit" color="primary" :disabled="!key.trim()" :loading="busy">Save key</v-btn>
-            </v-form>
+            <p>Name it in this line of <code>deploy/app.env</code> there. The line holds every plugin that is to run, so keep the others that you use.</p>
+            <command-line command="ENABLED_PLUGINS=scanimport,mdexport,siphon" />
+          </li>
+          <li>
+            <p>Start AXIOM again, in its folder <code>deploy</code>.</p>
+            <command-line command="docker compose up -d" />
           </li>
           <li>
             <p>Everybody who imports results connects their own account once. The code for it is under <router-link :to="{ name: 'security' }">Security</router-link> in their profile.</p>
           </li>
         </ol>
+        <p class="mt-5 mb-0"><a href="https://siphon.securitybuffor.com/docs/axiom/import/" target="_blank" rel="noopener noreferrer">Other installations, and what to do when it does not work</a></p>
+      </v-card>
+      <v-card v-if="state.has_key" class="pa-5 mt-6">
+        <h2 class="ax-h3 mb-3">Key</h2>
+        <p v-if="state.read_only" class="mb-0">The key is set as <code>AXIOM_PLUGIN_SECRET</code> in <code>app.env</code> and can only be changed there. Then download the plugin again.</p>
+        <template v-else>
+          <p class="mb-3">If somebody else got the file, remove the key. The next download has a new one.</p>
+          <confirm-dialog title="Remove the key?" text="AXIOM cannot ask SIPHON any more until you download the plugin again and unpack it there. What was imported stays." button-text="Remove" :action="removeKey">
+            <template #activator="{ props: p }"><v-btn v-bind="p" variant="outlined">Remove key</v-btn></template>
+          </confirm-dialog>
+        </template>
       </v-card>
     </template>
     <v-progress-linear v-else indeterminate />
@@ -53,17 +55,15 @@ import { ref } from 'vue';
 import { api, apiBlob, download } from '@/api/client';
 import type { AxiomSetup } from '@/api/types';
 import { useRepeat } from '@/composables/repeat';
-import { useSubmit } from '@/composables/submit';
 import { useToastStore } from '@/stores/toast';
 import { relative } from '@/util/format';
 import CommandLine from '@/components/CommandLine.vue';
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
 
 const URL = '/api/v1/utils/axiom';
 const toast = useToastStore();
 const state = ref<AxiomSetup | null>(null);
-const key = ref('');
 const loading = ref(false);
-const { busy, errors, submit } = useSubmit('AXIOM_PLUGIN_SECRET');
 
 async function load() {
   state.value = await api<AxiomSetup>('GET', URL);
@@ -74,19 +74,23 @@ useRepeat(load, () => 5000);
 async function save() {
   loading.value = true;
   try {
-    const { blob, filename } = await apiBlob('GET', `${URL}/plugin.zip`);
+    const { blob, filename } = await apiBlob('POST', `${URL}/plugin.zip`, {});
     download(blob, filename ?? 'siphon-for-axiom.zip');
   } catch (e) {
     toast.error(e);
   } finally {
     loading.value = false;
   }
+  // The first download makes the key.
+  await load().catch((e) => toast.error(e));
 }
-async function saveKey() {
-  const saved = await submit(() => api('PATCH', '/api/v1/utils/configuration', { AXIOM_PLUGIN_SECRET: key.value.trim() }));
-  if (!saved) return;
-  key.value = '';
-  toast.success('Key saved');
+async function removeKey() {
+  try {
+    await api('PATCH', '/api/v1/utils/configuration', { AXIOM_PLUGIN_SECRET: null });
+    toast.success('Key removed');
+  } catch (e) {
+    toast.error(e);
+  }
   await load().catch((e) => toast.error(e));
 }
 </script>
@@ -95,7 +99,5 @@ async function saveKey() {
 .steps { margin: 0; padding-left: 20px; display: grid; gap: 20px; }
 .steps > li { min-width: 0; }
 .steps p { margin: 0 0 8px; }
-.key { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
-.key > :first-child { flex: 1 1 260px; }
 code { overflow-wrap: anywhere; }
 </style>

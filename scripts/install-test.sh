@@ -363,14 +363,36 @@ proxy_part() {
   step "SIPHON starts anew behind the proxy, as after an update"
   siphon_address() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(compose three ps -q siphon)"; }
   before="$(siphon_address)"
+  # Without the key of an AXIOM there is nothing at the addresses for it. With one, AXIOM has to sign.
+  asked_by_axiom() { through -o /dev/null -w '%{http_code}' --cacert "$work/proxy-authority.pem" "https://$host:$https/api/axiom/me"; }
+  [[ "$(asked_by_axiom)" == 404 ]] || fail "it answers an AXIOM that it does not know"
+  # in_plugin <field>: from plugin.toml in the plugin that SIPHON hands out.
+  in_plugin() {
+    post $https /api/v1/utils/axiom/plugin.zip '{}' > "$work/plugin.zip"
+    python3 -I -c '
+import sys, tomllib, zipfile
+manifest = zipfile.ZipFile(sys.argv[1]).read("siphon/plugin.toml").decode()
+print(tomllib.loads(manifest)["backend"].get(sys.argv[2], ""))' "$work/plugin.zip" "$1"
+  }
+  [[ "$(in_plugin secret)" =~ ^[0-9a-f]{64}$ ]] || fail "the plugin for AXIOM has no key"
+  [[ "$(in_plugin url)" == "https://$host:$https/api/axiom" ]] || fail "the plugin for AXIOM asks $(in_plugin url)"
+  pin="$(openssl x509 -in "$dir/certs/siphon.pem" -noout -pubkey | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64)"
+  [[ "$(in_plugin pin)" == "sha256//$pin" ]] || fail "the plugin for AXIOM does not know the certificate of the proxy: $(in_plugin pin)"
+  [[ "$(asked_by_axiom)" == 401 ]] || fail "the key of the plugin does not count"
   compose three rm -sf siphon
   # Something else gets the address that it had.
   docker run -d --name "$other" --network "siphon-install-test-$$-three_default" postgres:16-alpine sleep infinity > /dev/null
   # From here on it would sign in whoever a proxy names. This proxy names nobody.
   echo REMOTE_USER_AUTH_ENABLED=true >> "$work/three/deploy/app.env"
+  # And it gets the key of an AXIOM.
+  grep -qx '# AXIOM_PLUGIN_SECRET=' "$work/three/deploy/app.env" || fail "app.env does not say how to connect AXIOM"
+  echo "AXIOM_PLUGIN_SECRET=$(printf 'a%.0s' $(seq 64))" >> "$work/three/deploy/app.env"
   compose three up -d --wait siphon
   [[ "$(siphon_address)" != "$before" ]] || fail "it has its old address, so this proves nothing"
   until_true "the proxy finds it" answers_through
+  said="$(asked_by_axiom)"
+  [[ "$said" == 401 ]] || fail "the key in app.env does not count: $said"
+  [[ "$(in_plugin secret)" == "$(printf 'a%.0s' $(seq 64))" ]] || fail "the plugin does not have the key from app.env"
   said="$(through --cacert "$work/proxy-authority.pem" -H 'Content-Type: application/json' --data '{}' \
     -H "Remote-User: $SIPHON_ADMIN" "https://$host:$https/api/v1/auth/login/remoteuser")"
   grep -q 'did not identify a user' <<< "$said" || fail "people can say themselves who they are: $said"

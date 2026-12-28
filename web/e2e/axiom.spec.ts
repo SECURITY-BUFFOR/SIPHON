@@ -475,21 +475,18 @@ test('an administrator sets AXIOM up', async ({ page, newPage }) => {
   await enableAdmin(page);
   await page.getByRole('link', { name: 'AXIOM' }).click();
   await expect(page.getByRole('heading', { name: 'AXIOM', level: 1 })).toBeVisible();
+  // The key of the other tests is the one in the file, too.
+  const axiom = await Axiom.start(page);
   const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download the plugin' }).click()]);
   expect(file.suggestedFilename()).toBe('siphon-for-axiom.zip');
   await expect(page.getByText(`${process.env.SIPHON_E2E_URL}/api/axiom`)).toBeVisible();
-  await expect(page.getByText('axiom plugin secret siphon', { exact: true })).toBeVisible();
-  const key = page.getByLabel('Key of AXIOM');
-  await key.fill('too short');
-  await page.getByRole('button', { name: 'Save key' }).click();
-  await expect(page.getByText('This is not a key of AXIOM: 64 digits')).toBeVisible();
-  await key.fill(KEY);
-  await page.getByRole('button', { name: 'Save key' }).click();
-  await expect(page.getByText('Key saved')).toBeVisible();
-  await expect(key).toHaveValue('');
+  // What to write there and to run, for an AXIOM in Docker.
+  for (const line of ['unzip siphon-for-axiom.zip -d plugins', 'ENABLED_PLUGINS=scanimport,mdexport,siphon', 'docker compose up -d']) {
+    await expect(page.getByText(line, { exact: true })).toBeVisible();
+  }
+  await expect(page.getByRole('link', { name: 'Other installations' })).toHaveAttribute('href', 'https://siphon.securitybuffor.com/docs/axiom/import/');
 
   // It calls.
-  const axiom = await Axiom.start(page);
   await axiom.open(await newPage(), axiom.project());
   await expect(page.getByRole('status').filter({ hasText: /^AXIOM called .+ ago\.$/ })).toBeVisible();
   await checkPhone(page);
@@ -503,6 +500,17 @@ test('an administrator sets AXIOM up', async ({ page, newPage }) => {
   // Perhaps that was somebody else, and AXIOM itself still gets through.
   await expect(page.getByRole('status').filter({ hasText: /^AXIOM called .+ ago\.$/ })).toBeVisible();
   await axiom.stop();
+
+  // The file got into the wrong hands. The other tests need the key, so nothing arrives at the server.
+  let sent: unknown;
+  await page.route('**/api/v1/utils/configuration', async (route) => {
+    sent = route.request().postDataJSON();
+    await route.fulfill({ json: {} });
+  });
+  await page.getByRole('button', { name: 'Remove key' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
+  await expect(page.getByText('Key removed')).toBeVisible();
+  expect(sent).toEqual({ AXIOM_PLUGIN_SECRET: null });
 });
 
 test('somebody connects their account and ends it again', async ({ page, newPage }) => {
