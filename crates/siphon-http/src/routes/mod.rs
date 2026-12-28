@@ -595,6 +595,10 @@ fn utility_routes() -> Router<AppContext> {
         .route("/api/v1/utils/axiom", get(utils::axiom))
         .route("/api/v1/utils/axiom/plugin.zip", post(utils::axiom_plugin))
         .route(
+            "/api/v1/utils/axiom/design.tar.gz",
+            get(utils::axiom_design),
+        )
+        .route(
             "/api/v1/utils/countries",
             get(countries::show)
                 .put(countries::upload)

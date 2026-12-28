@@ -1,0 +1,1204 @@
+{
+  "id": "5d0a4c39-0000-4000-8000-000000000100",
+  "name": "Security Buffor Social Engineering Report",
+  "language": "en-US",
+  "status": "finished",
+  "tags": [
+    "securitybuffor",
+    "siphon"
+  ],
+  "report_sections": [
+    {
+      "id": "meta",
+      "label": "Meta",
+      "fields": [
+        {
+          "id": "title",
+          "type": "string",
+          "label": "Title",
+          "origin": "core",
+          "default": "TODO: Report Title",
+          "pattern": null,
+          "required": true,
+          "help_text": null,
+          "spellcheck": true
+        },
+        {
+          "id": "company_name",
+          "type": "string",
+          "label": "Your Company",
+          "origin": "custom",
+          "default": "Security Buffor",
+          "pattern": null,
+          "required": true,
+          "help_text": "The contractor, on the cover, in the header and in the texts. To change it for all new projects, change the default in the design.",
+          "spellcheck": false
+        },
+        {
+          "id": "company_website",
+          "type": "string",
+          "label": "Your Website",
+          "origin": "custom",
+          "default": "securitybuffor.com",
+          "pattern": null,
+          "required": false,
+          "help_text": null,
+          "spellcheck": false
+        },
+        {
+          "id": "customer_full",
+          "type": "string",
+          "label": "Customer",
+          "origin": "custom",
+          "default": "TODO: Customer full name",
+          "pattern": null,
+          "required": true,
+          "help_text": null,
+          "spellcheck": false
+        },
+        {
+          "id": "customer_short",
+          "type": "string",
+          "label": "Customer (abbreviated)",
+          "origin": "custom",
+          "default": "TODO: Customer short name",
+          "pattern": null,
+          "required": true,
+          "help_text": null,
+          "spellcheck": false
+        },
+        {
+          "id": "campaign_kind",
+          "type": "string",
+          "label": "Kind of Test",
+          "origin": "custom",
+          "default": "Phishing email",
+          "pattern": null,
+          "required": true,
+          "help_text": null,
+          "spellcheck": false
+        },
+        {
+          "id": "pentest_start",
+          "type": "date",
+          "label": "Campaign Start",
+          "origin": "custom",
+          "default": null,
+          "required": true,
+          "help_text": null
+        },
+        {
+          "id": "pentest_end",
+          "type": "date",
+          "label": "Campaign End",
+          "origin": "custom",
+          "default": null,
+          "required": true,
+          "help_text": null
+        },
+        {
+          "id": "report_date",
+          "type": "date",
+          "label": "Report Date",
+          "origin": "custom",
+          "default": null,
+          "required": true,
+          "help_text": null
+        },
+        {
+          "id": "report_version",
+          "type": "string",
+          "label": "Report Version",
+          "origin": "custom",
+          "default": "TODO 1.0",
+          "pattern": null,
+          "required": true,
+          "help_text": null,
+          "spellcheck": false
+        },
+        {
+          "id": "order_number",
+          "type": "string",
+          "label": "Order Number",
+          "origin": "custom",
+          "default": "TODO: ORD NUMBER",
+          "pattern": null,
+          "required": false,
+          "help_text": null,
+          "spellcheck": false
+        },
+        {
+          "id": "order_date",
+          "type": "date",
+          "label": "Order Date",
+          "origin": "custom",
+          "default": null,
+          "required": false,
+          "help_text": null
+        },
+        {
+          "id": "pentest_name",
+          "type": "string",
+          "label": "Test Name",
+          "origin": "custom",
+          "default": "Social Engineering Test",
+          "pattern": null,
+          "required": true,
+          "help_text": null,
+          "spellcheck": false
+        }
+      ]
+    },
+    {
+      "id": "document_control",
+      "label": "Document Control",
+      "fields": [
+        {
+          "id": "customer_contacts",
+          "type": "list",
+          "items": {
+            "id": "",
+            "type": "object",
+            "label": "",
+            "origin": "custom",
+            "help_text": null,
+            "properties": [
+              {
+                "id": "name",
+                "type": "string",
+                "label": "Name",
+                "origin": "custom",
+                "default": "TODO NAME",
+                "pattern": null,
+                "required": true,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "title",
+                "type": "string",
+                "label": "Title",
+                "origin": "custom",
+                "default": "TODO Title",
+                "pattern": null,
+                "required": true,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "email",
+                "type": "string",
+                "label": "Email",
+                "origin": "custom",
+                "default": "TODO Email",
+                "pattern": null,
+                "required": true,
+                "help_text": null,
+                "spellcheck": false
+              }
+            ]
+          },
+          "label": "Customer Contacts",
+          "origin": "custom",
+          "default": null,
+          "required": true,
+          "help_text": null
+        },
+        {
+          "id": "assessor_contacts",
+          "type": "list",
+          "items": {
+            "id": "",
+            "type": "object",
+            "label": "",
+            "origin": "custom",
+            "help_text": null,
+            "properties": [
+              {
+                "id": "name",
+                "type": "string",
+                "label": "Name",
+                "origin": "custom",
+                "default": "TODO NAME",
+                "pattern": null,
+                "required": true,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "title",
+                "type": "string",
+                "label": "Title",
+                "origin": "custom",
+                "default": "TODO Title",
+                "pattern": null,
+                "required": true,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "email",
+                "type": "string",
+                "label": "Email",
+                "origin": "custom",
+                "default": "TODO Email",
+                "pattern": null,
+                "required": true,
+                "help_text": null,
+                "spellcheck": false
+              }
+            ]
+          },
+          "label": "Assessor Contacts",
+          "origin": "custom",
+          "default": null,
+          "required": true,
+          "help_text": "The first one signs the cover letter."
+        },
+        {
+          "id": "customer_address",
+          "type": "markdown",
+          "label": "Customer Address",
+          "origin": "custom",
+          "default": "{{ report.customer_full }}<br>\nTODO: Street and number<br>\nTODO: Postal code, city and country",
+          "required": true,
+          "help_text": null
+        }
+      ]
+    },
+    {
+      "id": "executive_summary",
+      "label": "Executive Summary",
+      "fields": [
+        {
+          "id": "executive_summary",
+          "type": "markdown",
+          "label": "Executive Summary",
+          "origin": "custom",
+          "default": "{{ report.customer_full }} (“{{ report.customer_short }}”) engaged {{ report.company_name }} to perform a social engineering test. Its purpose was to find out how employees react to forged emails, what information can be obtained in this way, and how quickly the organization learns of such an attack.",
+          "required": true,
+          "help_text": null
+        },
+        {
+          "id": "assessment_overview",
+          "type": "markdown",
+          "label": "Assessment Overview and Recommendations",
+          "origin": "custom",
+          "default": "TODO: the two or three most important conclusions from the campaign.\n\n{{ report.customer_short }} should create a remediation plan based on the section [Remediation Summary](#remediation-summary) of this report, starting with the passwords that were given during the campaign. We also recommend repeating the test to measure progress.\n\nThe results describe the resilience of the organization as a whole and are not meant for judging individual people. For this reason, the report contains neither names nor any of the passwords given.",
+          "required": false,
+          "help_text": null
+        },
+        {
+          "id": "approach",
+          "type": "markdown",
+          "label": "Approach",
+          "origin": "custom",
+          "default": "{{ report.company_name }} conducted the campaign from {{ formatDate(report.pentest_start, 'long') }} to {{ formatDate(report.pentest_end, 'long') }}. The content of the emails, the recipients and the dates were agreed in advance with the people listed in the section [Document Control](#contacts).\n\nThe SIPHON platform was used to send the emails and to serve the pages. Every recipient received a personal link, so each person was counted only once. Programs that check email automatically also open links. These visits are not part of the results. Passwords given on the pages were stored encrypted, and only authorized reviewers assessed whether they were real.",
+          "required": true,
+          "help_text": null
+        },
+        {
+          "id": "scope",
+          "type": "markdown",
+          "label": "Scope",
+          "origin": "custom",
+          "default": "The main objective of the project was to assess how well the employees of {{ report.customer_short }} withstand attempts to obtain information by deception, and whether and how quickly such attempts are reported.\n\n### Scope\n\n| Item | Description |\n|:---|:---|\n| Channel | {{ report.campaign_kind }} |\n| Recipients | TODO: group of employees |\n| Domains of the recipients | TODO: domains |\n| Exclusions | TODO: people, departments or systems out of scope |\n",
+          "required": true,
+          "help_text": null
+        }
+      ]
+    },
+    {
+      "id": "campaign_results",
+      "label": "Campaign Results (SIPHON)",
+      "fields": [
+        {
+          "id": "results_summary",
+          "type": "markdown",
+          "label": "Introduction to the Results",
+          "origin": "custom",
+          "default": "The numbers in this section come from the SIPHON platform and cover all campaigns of the project. The appendix “How Results Are Counted” explains what each number means.",
+          "required": true,
+          "help_text": null
+        },
+        {
+          "id": "siphon_people",
+          "type": "object",
+          "label": "People",
+          "origin": "custom",
+          "help_text": "Imported from SIPHON: open SIPHON in this project.",
+          "properties": [
+            {
+              "id": "sent",
+              "type": "number",
+              "label": "Sent",
+              "origin": "custom",
+              "default": null,
+              "required": true,
+              "help_text": null,
+              "minimum": 0
+            },
+            {
+              "id": "clicked",
+              "type": "number",
+              "label": "Opened the link",
+              "origin": "custom",
+              "default": null,
+              "required": true,
+              "help_text": null,
+              "minimum": 0
+            },
+            {
+              "id": "answered",
+              "type": "number",
+              "label": "Sent answers",
+              "origin": "custom",
+              "default": null,
+              "required": true,
+              "help_text": null,
+              "minimum": 0
+            },
+            {
+              "id": "codes",
+              "type": "number",
+              "label": "Gave a code",
+              "origin": "custom",
+              "default": null,
+              "required": true,
+              "help_text": null,
+              "minimum": 0
+            },
+            {
+              "id": "gave",
+              "type": "number",
+              "label": "Gave a password",
+              "origin": "custom",
+              "default": null,
+              "required": true,
+              "help_text": null,
+              "minimum": 0
+            },
+            {
+              "id": "real",
+              "type": "number",
+              "label": "Password was real",
+              "origin": "custom",
+              "default": null,
+              "required": true,
+              "help_text": null,
+              "minimum": 0
+            },
+            {
+              "id": "unsure",
+              "type": "number",
+              "label": "Not known whether real",
+              "origin": "custom",
+              "default": null,
+              "required": false,
+              "help_text": null,
+              "minimum": 0
+            },
+            {
+              "id": "to_decide",
+              "type": "number",
+              "label": "Not decided yet",
+              "origin": "custom",
+              "default": null,
+              "required": false,
+              "help_text": null,
+              "minimum": 0
+            },
+            {
+              "id": "reported",
+              "type": "number",
+              "label": "Reported the email",
+              "origin": "custom",
+              "default": null,
+              "required": false,
+              "help_text": null,
+              "minimum": 0
+            }
+          ]
+        },
+        {
+          "id": "siphon_campaigns",
+          "type": "list",
+          "label": "Campaigns",
+          "origin": "custom",
+          "default": null,
+          "required": true,
+          "help_text": "Imported from SIPHON: open SIPHON in this project.",
+          "items": {
+            "id": "",
+            "type": "object",
+            "label": "",
+            "origin": "custom",
+            "help_text": null,
+            "properties": [
+              {
+                "id": "name",
+                "type": "string",
+                "label": "Name",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": true,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "started",
+                "type": "date",
+                "label": "Started",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null
+              },
+              {
+                "id": "ended",
+                "type": "date",
+                "label": "Ended",
+                "origin": "custom",
+                "default": null,
+                "required": false,
+                "help_text": null
+              },
+              {
+                "id": "sent",
+                "type": "number",
+                "label": "Sent",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "clicked",
+                "type": "number",
+                "label": "Opened the link",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "answered",
+                "type": "number",
+                "label": "Sent answers",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "codes",
+                "type": "number",
+                "label": "Gave a code",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "gave",
+                "type": "number",
+                "label": "Gave a password",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "real",
+                "type": "number",
+                "label": "Password was real",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "reported",
+                "type": "number",
+                "label": "Reported the email",
+                "origin": "custom",
+                "default": null,
+                "required": false,
+                "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "first_password",
+                "type": "string",
+                "label": "First password after",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": false,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "first_report",
+                "type": "string",
+                "label": "First report after",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": false,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "before_report",
+                "type": "number",
+                "label": "Passwords before the first report",
+                "origin": "custom",
+                "default": null,
+                "required": false,
+                "help_text": null,
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        {
+          "id": "siphon_services",
+          "type": "list",
+          "label": "Services",
+          "origin": "custom",
+          "default": null,
+          "required": false,
+          "help_text": "Imported from SIPHON: open SIPHON in this project.",
+          "items": {
+            "id": "",
+            "type": "object",
+            "label": "",
+            "origin": "custom",
+            "help_text": null,
+            "properties": [
+              {
+                "id": "name",
+                "type": "string",
+                "label": "Name",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": true,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "gave",
+                "type": "number",
+                "label": "Gave a password",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "real",
+                "type": "number",
+                "label": "Password was real",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        {
+          "id": "siphon_departments",
+          "type": "list",
+          "label": "Departments",
+          "origin": "custom",
+          "default": null,
+          "required": false,
+          "help_text": "Imported from SIPHON: open SIPHON in this project.",
+          "items": {
+            "id": "",
+            "type": "object",
+            "label": "",
+            "origin": "custom",
+            "help_text": null,
+            "properties": [
+              {
+                "id": "name",
+                "type": "string",
+                "label": "Name",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": true,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "sent",
+                "type": "number",
+                "label": "Sent",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "clicked",
+                "type": "number",
+                "label": "Opened the link",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "gave",
+                "type": "number",
+                "label": "Gave a password",
+                "origin": "custom",
+                "default": null,
+                "required": true,
+                "help_text": null,
+                "minimum": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "campaign_course",
+      "label": "Course of the Campaign",
+      "fields": [
+        {
+          "id": "scenario_details",
+          "type": "markdown",
+          "label": "Scenario, Email and Pages",
+          "origin": "custom",
+          "default": "## Scenario\n\nTODO: who the sender pretended to be, the reason for the email, and what the recipient was asked to do.\n\n## Email\n\nTODO: a screenshot of the email, and the signs by which it could be recognized.\n\n## Page\n\nTODO: screenshots of the pages in order.\n",
+          "required": false,
+          "help_text": "Put in screenshots of the email and of the pages."
+        }
+      ]
+    },
+    {
+      "id": "findings_summary",
+      "label": "Summary of Findings",
+      "fields": [
+        {
+          "id": "finding_summary",
+          "type": "markdown",
+          "label": "Summary of Findings",
+          "origin": "custom",
+          "default": "The results of the campaign led to {{ finding_stats.count_total === 1 ? 'one finding' : finding_stats.count_total + ' findings' }}. The appendix “Severity Ratings” explains what the severities mean.",
+          "required": true,
+          "help_text": null
+        }
+      ]
+    },
+    {
+      "id": "remediation_summary",
+      "label": "Remediation Summary",
+      "fields": [
+        {
+          "id": "remediation_summary",
+          "type": "markdown",
+          "label": "Remediation Summary",
+          "origin": "custom",
+          "default": "The results of the campaign show several opportunities to make {{ report.customer_short }} more resilient to social engineering. The actions are prioritized below, starting with those that will likely take the least time and effort.",
+          "required": true,
+          "help_text": null
+        },
+        {
+          "id": "short_term",
+          "type": "markdown",
+          "label": "Short Term",
+          "origin": "custom",
+          "default": "- Change the passwords that were given during the campaign wherever they are used, and end the open sessions of these accounts.\n- Inform employees about the test and its results, without singling anybody out.\n- Thank the people who reported the email.\n",
+          "required": false,
+          "help_text": null
+        },
+        {
+          "id": "medium_term",
+          "type": "markdown",
+          "label": "Medium Term",
+          "origin": "custom",
+          "default": "- Give employees one easy way to report suspicious emails, such as a button in the mail program.\n- Decide who looks at reports and what they do then: warn the others, block the page, change passwords.\n- Mark emails that come from outside, and refuse those that pretend to come from the domains of the organization (SPF, DKIM and DMARC).\n",
+          "required": false,
+          "help_text": null
+        },
+        {
+          "id": "long_term",
+          "type": "markdown",
+          "label": "Long Term",
+          "origin": "custom",
+          "default": "- Protect sign-ins with a second factor that a forged page cannot pass on: passkeys or security keys (FIDO2).\n- Introduce a password manager in the whole organization.\n- Train employees regularly, and repeat the test at least once a year to compare the results.\n",
+          "required": false,
+          "help_text": null
+        }
+      ]
+    },
+    {
+      "id": "appendix",
+      "label": "Appendix",
+      "fields": [
+        {
+          "id": "appendix_severities",
+          "type": "markdown",
+          "label": "Appendix Severities",
+          "origin": "custom",
+          "default": "Every finding has a severity: critical, high, medium, low or informational. It reflects the priority with which the finding should be handled, and its potential impact on the confidentiality, integrity and availability of the organization's data.\n\n<table class=\"finding-header\">\n    <tr>\n        <th class=\"risk-bg-critical\" style=\"text-align: center\">Critical</th>\n        <td>\n            Exploiting the vulnerability leads to a complete takeover of the system or to damage that is critical for the business. The risk of financial loss and harm to the reputation is extreme. There are no effective safeguards, so the attack is easy to carry out and takes effect at once.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-high\" style=\"text-align: center\">High</th>\n        <td>\n            Exploiting the technical or procedural vulnerability causes substantial damage. Significant political, financial or legal losses are likely. The exposure is high, which makes an incident more likely. Safeguards are not in place or do not limit the damage effectively.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-medium\" style=\"text-align: center\">Medium</th>\n        <td>\n            Exploiting the technical or procedural vulnerability has a significant impact on the confidentiality, integrity or availability of the system, application or data. It may cause moderate financial loss or harm to the reputation. The exposure is moderate to high, which makes an incident more likely. However, safeguards are in place that limit the damage and prevent further political, financial or legal harm.\n            <br><div style=\"text-align: center;\">-- OR --</div>\n            The vulnerability would otherwise be rated as high, but the exposure is so limited that it is very unlikely to be exploited.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-low\" style=\"text-align: center\">Low</th>\n        <td>\n            Exploiting the technical or procedural vulnerability has a minimal impact on operations. The confidentiality, integrity and availability of sensitive information are not at risk. It may cause slight financial loss or harm to the reputation. The exposure is moderate to low. Safeguards are in place that limit the damage and prevent further political, financial or legal harm.\n            <br><div style=\"text-align: center;\">-- OR --</div>\n            The vulnerability would otherwise be rated as medium, but the exposure is so limited that it is very unlikely to be exploited.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-info\" style=\"text-align: center\">Informational</th>\n        <td>\n            There is no direct threat. The finding is for information: it describes the configuration or points out small deviations from good practice.\n        </td>\n    </tr>\n</table>\n",
+          "required": false,
+          "help_text": null
+        },
+        {
+          "id": "appendix_counting",
+          "type": "markdown",
+          "label": "How Results Are Counted",
+          "origin": "custom",
+          "default": "| Number | Meaning |\n|:---|:---|\n| Received the email | People who were sent at least one email. Whoever took part in several campaigns counts once. All percentages refer to this number. |\n| Opened the link | People who opened the page from the email. Programs that check links automatically are not included. |\n| Sent answers | People who sent a form without a password, such as a survey. |\n| Gave a password | People who typed a password on the page and sent it. |\n| Gave a one-time code | People who sent a code from an app or a text message. The codes themselves were not recorded. |\n| Gave a real password | People whose password was found to be real in the review. |\n| Reported the email | People who told the organization about the suspicious email. |\n| Departments | Small departments are put together in one row so that the results do not point to individual people. |\n",
+          "required": false,
+          "help_text": null
+        },
+        {
+          "id": "appendix_indicators",
+          "type": "markdown",
+          "label": "Campaign Indicators",
+          "origin": "custom",
+          "default": "The addresses below belonged to the campaign. With them, the organization can check in its logs what its security systems detected.\n\n| Type | Value | Notes |\n|:---|:---|:---|\n| Sender address | TODO | |\n| Subject of the email | TODO | |\n| Address of the page | TODO | |\n| IP address | TODO | |\n",
+          "required": false,
+          "help_text": null
+        },
+        {
+          "id": "appendix_cleanup",
+          "type": "markdown",
+          "label": "Actions after the Campaign",
+          "origin": "custom",
+          "default": "| Item | Action | Status |\n|:---|:---|:---|\n| Campaign pages | Taken offline after the end of the campaign | TODO |\n| Passwords given | Changed by the organization | TODO |\n| Exceptions in email filters | Removal of the exceptions added for the test | TODO |\n| Campaign data | Kept as agreed in the contract | TODO |\n",
+          "required": false,
+          "help_text": null
+        }
+      ]
+    }
+  ],
+  "finding_fields": [
+    {
+      "id": "title",
+      "type": "string",
+      "label": "Title",
+      "origin": "core",
+      "default": "TODO: Finding Title",
+      "pattern": null,
+      "required": true,
+      "help_text": null,
+      "spellcheck": true
+    },
+    {
+      "id": "severity",
+      "type": "enum",
+      "label": "Severity",
+      "origin": "predefined",
+      "default": null,
+      "required": true,
+      "help_text": "SIPHON gives no rating: it is yours to choose.",
+      "choices": [
+        {
+          "value": "info",
+          "label": "Informational"
+        },
+        {
+          "value": "low",
+          "label": "Low"
+        },
+        {
+          "value": "medium",
+          "label": "Medium"
+        },
+        {
+          "value": "high",
+          "label": "High"
+        },
+        {
+          "value": "critical",
+          "label": "Critical"
+        }
+      ]
+    },
+    {
+      "id": "affected_components",
+      "type": "list",
+      "items": {
+        "id": "",
+        "type": "string",
+        "label": "Component",
+        "origin": "predefined",
+        "default": "TODO: affected component",
+        "pattern": null,
+        "required": true,
+        "help_text": null,
+        "spellcheck": false
+      },
+      "label": "Affected Components",
+      "origin": "predefined",
+      "default": null,
+      "required": true,
+      "help_text": null
+    },
+    {
+      "id": "summary",
+      "type": "markdown",
+      "label": "Summary",
+      "origin": "predefined",
+      "default": "TODO: High-level summary",
+      "required": true,
+      "help_text": null
+    },
+    {
+      "id": "short_recommendation",
+      "type": "string",
+      "label": "Short Recommendation",
+      "origin": "predefined",
+      "default": "TODO: short recommendation",
+      "pattern": null,
+      "required": true,
+      "help_text": null,
+      "spellcheck": false
+    },
+    {
+      "id": "description",
+      "type": "markdown",
+      "label": "Technical Description",
+      "origin": "predefined",
+      "default": "TODO: detailed technical description what this findings is about and how it can be exploited",
+      "required": true,
+      "help_text": null
+    },
+    {
+      "id": "impact",
+      "type": "markdown",
+      "label": "Impact",
+      "origin": "predefined",
+      "default": "TODO: impact of finding",
+      "required": true,
+      "help_text": null
+    },
+    {
+      "id": "recommendation",
+      "type": "markdown",
+      "label": "Recommendation",
+      "origin": "predefined",
+      "default": "TODO: how to fix the vulnerability",
+      "required": true,
+      "help_text": null
+    },
+    {
+      "id": "references",
+      "type": "list",
+      "items": {
+        "id": "",
+        "type": "string",
+        "label": "Reference",
+        "origin": "predefined",
+        "default": null,
+        "pattern": null,
+        "required": true,
+        "help_text": null,
+        "spellcheck": false
+      },
+      "label": "References",
+      "origin": "predefined",
+      "default": null,
+      "required": false,
+      "help_text": null
+    }
+  ],
+  "finding_ordering": [
+    {
+      "field": "severity",
+      "order": "desc"
+    },
+    {
+      "field": "title",
+      "order": "asc"
+    }
+  ],
+  "finding_grouping": null,
+  "default_notes": [],
+  "report_preview_data": {
+    "report": {
+      "title": "Social Engineering Test",
+      "company_name": "Security Buffor",
+      "company_website": "securitybuffor.com",
+      "customer_full": "Ocelot Ltd.",
+      "customer_short": "Ocelot",
+      "campaign_kind": "Phishing email",
+      "pentest_start": "2026-12-01",
+      "pentest_end": "2026-12-14",
+      "report_date": "2026-12-18",
+      "report_version": "1.0",
+      "order_number": "2026-1187",
+      "order_date": "2026-11-10",
+      "pentest_name": "Social Engineering Test",
+      "customer_contacts": [
+        {
+          "name": "Emma Carter",
+          "title": "IT Director",
+          "email": "emma.carter@ocelot.example"
+        },
+        {
+          "name": "James Reed",
+          "title": "Head of Human Resources",
+          "email": "james.reed@ocelot.example"
+        }
+      ],
+      "assessor_contacts": [
+        {
+          "name": "Maria Nowak",
+          "title": "Lead Penetration Tester",
+          "email": "maria.nowak@example.com"
+        }
+      ],
+      "customer_address": "{{ report.customer_full }}<br>\n12 Harbour Street<br>\nExampletown",
+      "executive_summary": "{{ report.customer_full }} (“{{ report.customer_short }}”) engaged {{ report.company_name }} to perform a social engineering test. Its purpose was to find out how employees react to forged emails, what information can be obtained in this way, and how quickly the organization learns of such an attack.",
+      "assessment_overview": "- One in three people gave a password on a forged page, and most of these passwords were real.\n- In the first campaign, the email was not reported until two hours had passed. By then, 11 people had given a password.\n- In the second campaign, there were twice as many reports, and the first one came after half an hour.\n\n{{ report.customer_short }} should create a remediation plan based on the section [Remediation Summary](#remediation-summary) of this report, starting with the passwords that were given during the campaign. We also recommend repeating the test to measure progress.\n\nThe results describe the resilience of the organization as a whole and are not meant for judging individual people. For this reason, the report contains neither names nor any of the passwords given.",
+      "approach": "{{ report.company_name }} conducted the campaign from {{ formatDate(report.pentest_start, 'long') }} to {{ formatDate(report.pentest_end, 'long') }}. The content of the emails, the recipients and the dates were agreed in advance with the people listed in the section [Document Control](#contacts).\n\nThe SIPHON platform was used to send the emails and to serve the pages. Every recipient received a personal link, so each person was counted only once. Programs that check email automatically also open links. These visits are not part of the results. Passwords given on the pages were stored encrypted, and only authorized reviewers assessed whether they were real.",
+      "scope": "The main objective of the project was to assess how well the employees of {{ report.customer_short }} withstand attempts to obtain information by deception, and whether and how quickly such attempts are reported.\n\n### Scope\n\n| Item | Description |\n|:---|:---|\n| Channel | {{ report.campaign_kind }} |\n| Recipients | 48 people from six departments |\n| Domains of the recipients | ocelot.example |\n| Exclusions | Executive board |\n",
+      "results_summary": "The numbers in this section come from the SIPHON platform and cover all campaigns of the project. The appendix “How Results Are Counted” explains what each number means.",
+      "siphon_people": {
+        "sent": 48,
+        "clicked": 31,
+        "answered": 22,
+        "codes": 0,
+        "gave": 17,
+        "real": 12,
+        "unsure": 1,
+        "to_decide": 0,
+        "reported": 7
+      },
+      "siphon_campaigns": [
+        {
+          "name": "Survey on remote work",
+          "started": "2026-12-01",
+          "ended": "2026-12-07",
+          "sent": 48,
+          "clicked": 25,
+          "answered": 18,
+          "codes": 0,
+          "gave": 14,
+          "real": 9,
+          "reported": 3,
+          "first_password": "4 min 12 s",
+          "first_report": "2 h 5 min",
+          "before_report": 11
+        },
+        {
+          "name": "Parking allowance",
+          "started": "2026-12-08",
+          "ended": "2026-12-14",
+          "sent": 46,
+          "clicked": 16,
+          "answered": 9,
+          "codes": 0,
+          "gave": 8,
+          "real": 5,
+          "reported": 6,
+          "first_password": "9 min 40 s",
+          "first_report": "31 minutes",
+          "before_report": 4
+        }
+      ],
+      "siphon_services": [
+        {
+          "name": "VPN",
+          "gave": 17,
+          "real": 12
+        }
+      ],
+      "siphon_departments": [
+        {
+          "name": "Sales",
+          "sent": 16,
+          "clicked": 12,
+          "gave": 7
+        },
+        {
+          "name": "Production",
+          "sent": 14,
+          "clicked": 9,
+          "gave": 6
+        },
+        {
+          "name": "Finance",
+          "sent": 10,
+          "clicked": 5,
+          "gave": 2
+        },
+        {
+          "name": "3 others, put together",
+          "sent": 8,
+          "clicked": 5,
+          "gave": 2
+        }
+      ],
+      "scenario_details": "## Scenario\n\nBoth campaigns used topics that every employee knows from daily work. In the first one, the sender pretended to be the human resources department and asked people to take part in a short survey on remote work. In the second one, it announced a new allowance for parking spaces.\n\n## Email\n\nThe emails were short, came with the logo of the company and set a deadline of three days. These signs gave them away:\n\n- The domain of the sender looked similar to that of the company, but was a different one.\n- The link led to an address outside the company.\n- The email asked for a sign-in with the VPN password, which the human resources department never does.\n\n## Page\n\nThe link of the first campaign opened a form with four questions. After that, a page in the style of the VPN sign-in asked for the username and password. In the second campaign, this page came first.\n\nWhoever sent a password then saw a page that explained the test and how to recognize such emails.\n",
+      "finding_summary": "The results of the campaign led to {{ finding_stats.count_total === 1 ? 'one finding' : finding_stats.count_total + ' findings' }}. The appendix “Severity Ratings” explains what the severities mean.",
+      "remediation_summary": "The results of the campaign show several opportunities to make {{ report.customer_short }} more resilient to social engineering. The actions are prioritized below, starting with those that will likely take the least time and effort.",
+      "short_term": "- Change the passwords that were given during the campaign wherever they are used, and end the open sessions of these accounts.\n- Inform employees about the test and its results, without singling anybody out.\n- Thank the people who reported the email.\n",
+      "medium_term": "- Give employees one easy way to report suspicious emails, such as a button in the mail program.\n- Decide who looks at reports and what they do then: warn the others, block the page, change passwords.\n- Mark emails that come from outside, and refuse those that pretend to come from the domains of the organization (SPF, DKIM and DMARC).\n",
+      "long_term": "- Protect sign-ins with a second factor that a forged page cannot pass on: passkeys or security keys (FIDO2).\n- Introduce a password manager in the whole organization.\n- Train employees regularly, and repeat the test at least once a year to compare the results.\n",
+      "appendix_severities": "Every finding has a severity: critical, high, medium, low or informational. It reflects the priority with which the finding should be handled, and its potential impact on the confidentiality, integrity and availability of the organization's data.\n\n<table class=\"finding-header\">\n    <tr>\n        <th class=\"risk-bg-critical\" style=\"text-align: center\">Critical</th>\n        <td>\n            Exploiting the vulnerability leads to a complete takeover of the system or to damage that is critical for the business. The risk of financial loss and harm to the reputation is extreme. There are no effective safeguards, so the attack is easy to carry out and takes effect at once.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-high\" style=\"text-align: center\">High</th>\n        <td>\n            Exploiting the technical or procedural vulnerability causes substantial damage. Significant political, financial or legal losses are likely. The exposure is high, which makes an incident more likely. Safeguards are not in place or do not limit the damage effectively.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-medium\" style=\"text-align: center\">Medium</th>\n        <td>\n            Exploiting the technical or procedural vulnerability has a significant impact on the confidentiality, integrity or availability of the system, application or data. It may cause moderate financial loss or harm to the reputation. The exposure is moderate to high, which makes an incident more likely. However, safeguards are in place that limit the damage and prevent further political, financial or legal harm.\n            <br><div style=\"text-align: center;\">-- OR --</div>\n            The vulnerability would otherwise be rated as high, but the exposure is so limited that it is very unlikely to be exploited.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-low\" style=\"text-align: center\">Low</th>\n        <td>\n            Exploiting the technical or procedural vulnerability has a minimal impact on operations. The confidentiality, integrity and availability of sensitive information are not at risk. It may cause slight financial loss or harm to the reputation. The exposure is moderate to low. Safeguards are in place that limit the damage and prevent further political, financial or legal harm.\n            <br><div style=\"text-align: center;\">-- OR --</div>\n            The vulnerability would otherwise be rated as medium, but the exposure is so limited that it is very unlikely to be exploited.\n        </td>\n    </tr>\n    <tr>\n        <th class=\"risk-bg-info\" style=\"text-align: center\">Informational</th>\n        <td>\n            There is no direct threat. The finding is for information: it describes the configuration or points out small deviations from good practice.\n        </td>\n    </tr>\n</table>\n",
+      "appendix_counting": "| Number | Meaning |\n|:---|:---|\n| Received the email | People who were sent at least one email. Whoever took part in several campaigns counts once. All percentages refer to this number. |\n| Opened the link | People who opened the page from the email. Programs that check links automatically are not included. |\n| Sent answers | People who sent a form without a password, such as a survey. |\n| Gave a password | People who typed a password on the page and sent it. |\n| Gave a one-time code | People who sent a code from an app or a text message. The codes themselves were not recorded. |\n| Gave a real password | People whose password was found to be real in the review. |\n| Reported the email | People who told the organization about the suspicious email. |\n| Departments | Small departments are put together in one row so that the results do not point to individual people. |\n",
+      "appendix_indicators": "The addresses below belonged to the campaign. With them, the organization can check in its logs what its security systems detected.\n\n| Type | Value | Notes |\n|:---|:---|:---|\n| Sender address | hr@ocelot-people.example | Both campaigns |\n| Subject of the email | How do you work from home? | Survey on remote work |\n| Subject of the email | Your parking allowance for 2027 | Parking allowance |\n| Address of the page | https://portal.ocelot-people.example | Both campaigns |\n| IP address | 203.0.113.45 | Emails and pages |\n",
+      "appendix_cleanup": "| Item | Action | Status |\n|:---|:---|:---|\n| Campaign pages | Taken offline after the end of the campaign | Done on December 15 |\n| Passwords given | Changed by the organization | Done on December 16 |\n| Exceptions in email filters | Removal of the exceptions added for the test | Done on December 15 |\n| Campaign data | Kept as agreed in the contract | Ongoing |\n"
+    },
+    "findings": [
+      {
+        "id": "5d0a4c39-0000-4000-8000-000000000101",
+        "created": "2026-12-18T12:00:00Z",
+        "order": 1,
+        "status": "finished",
+        "title": "Employees gave their password for \"VPN\"",
+        "severity": "high",
+        "affected_components": [
+          "VPN"
+        ],
+        "summary": "17 of 48 people (35%) typed a password for VPN into a forged page.",
+        "short_recommendation": "Change the passwords that were given, and protect the sign-in with passkeys or security keys.",
+        "description": "The link in the email led to a page that asked for the password for VPN. Passwords were typed there by 17 of 48 people. They were stored encrypted, and a reviewer checks whether each one is real.\n\n| Campaign | Started | Emails sent | Gave a password | Password was real |\n| --- | --- | ---: | ---: | ---: |\n| Survey on remote work | 1 December 2026 | 48 | 14 (29%) | 9 (19%) |\n| Parking allowance | 8 December 2026 | 46 | 8 (17%) | 5 (11%) |",
+        "impact": "With a real password an attacker signs in to VPN as that employee, and can see and do everything that they can. The next attacks are easier from there: an email from the real account of a colleague is trusted, and the same password may open other systems. A second factor makes this harder, but many kinds of it can be asked for in the same way.",
+        "recommendation": "- Change the passwords that were given, for VPN and wherever else they are used, and end the open sessions of these accounts.\n- Protect VPN with a second factor that a forged page cannot pass on: passkeys or security keys (FIDO2).\n- Introduce a password manager. It does not fill in a password on the wrong website.\n- Tell employees whom to call when they typed their password in the wrong place, and thank them for calling.",
+        "references": [
+          "https://attack.mitre.org/techniques/T1566/002/",
+          "https://attack.mitre.org/techniques/T1078/"
+        ]
+      },
+      {
+        "id": "5d0a4c39-0000-4000-8000-000000000102",
+        "created": "2026-12-18T12:00:00Z",
+        "order": 2,
+        "status": "finished",
+        "title": "Forged emails are reported late or not at all",
+        "severity": "medium",
+        "affected_components": [
+          "Employees of Ocelot"
+        ],
+        "summary": "In the end it was reported by 7 of 48 people.",
+        "short_recommendation": "Make it easy to report an email, and thank everybody who does.",
+        "description": "The sooner somebody reports a forged email, the sooner the others can be warned. All times count from the first email of a campaign.\n\n| Campaign | Started | First password after | First report after | Passwords before it | People who reported |\n| --- | --- | ---: | ---: | ---: | ---: |\n| Survey on remote work | 1 December 2026 | 4 min 12 s | 2 h 5 min | 11 | 3 (6%) |\n| Parking allowance | 8 December 2026 | 9 min 40 s | 31 minutes | 4 | 6 (13%) |",
+        "impact": "Until the first report nobody can warn the others, block the page or lock an account. During this time an attacker can use the passwords undisturbed.",
+        "recommendation": "- Give employees one easy way to report an email, such as a button in the mail program.\n- Thank everybody who reports, also those who opened the link or typed something first. Whoever is afraid of blame says nothing.\n- Decide who looks at reports and what they do then: warn the others, block the page, change passwords.\n- Practise it, and measure how long the first report takes.",
+        "references": [
+          "https://www.ncsc.gov.uk/guidance/phishing"
+        ]
+      },
+      {
+        "id": "5d0a4c39-0000-4000-8000-000000000103",
+        "created": "2026-12-18T12:00:00Z",
+        "order": 3,
+        "status": "finished",
+        "title": "Employees opened the link in a forged email",
+        "severity": "low",
+        "affected_components": [
+          "Employees of Ocelot"
+        ],
+        "summary": "31 of 48 people (65%) opened the link in an email that only seemed to come from a trusted sender.",
+        "short_recommendation": "Show employees what forged emails look like, and give them an easy way to report one.",
+        "description": "As agreed with Ocelot, forged emails with a link were sent to 48 people. The link was opened by 31 of them. Programs that check links automatically are not counted.\n\n| Campaign | Started | Emails sent | Opened the link |\n| --- | --- | ---: | ---: |\n| Survey on remote work | 1 December 2026 | 48 | 25 (52%) |\n| Parking allowance | 8 December 2026 | 46 | 16 (35%) |",
+        "impact": "Opening a link is often the first step of an attack. The page behind it can ask for passwords, offer a harmful file or use a weakness of the browser. It also tells the attacker who reads such emails and reacts to them.",
+        "recommendation": "- Show employees regularly what forged emails look like, with examples from this test. Do not single anybody out.\n- Refuse emails that use your own domains without permission (SPF, DKIM and DMARC), and mark emails that come from outside.\n- Check links at the moment when they are opened, and block domains that were registered only recently.\n- Give employees one easy way to report an email, such as a button in the mail program.",
+        "references": [
+          "https://attack.mitre.org/techniques/T1566/002/",
+          "https://www.ncsc.gov.uk/guidance/phishing"
+        ]
+      }
+    ]
+  },
+  "assets": [
+    {
+      "id": "9442db2f-45e4-5420-b3eb-0fe6bafb2aab",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "IBM-VGA-9x16.woff2"
+    },
+    {
+      "id": "7d501315-eab0-5502-bfaa-671fba33b90e",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "IBM-VGA-CREDITS.txt"
+    },
+    {
+      "id": "9260bda4-d15f-5cf7-af15-3bbe8a54dd21",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "IBMPlex-OFL.txt"
+    },
+    {
+      "id": "9c51d054-a02d-5619-9335-2b099895bb80",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "IBMPlexMono-Regular.woff2"
+    },
+    {
+      "id": "d5211362-9cea-565c-a78d-394703742243",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "IBMPlexSans-Italic.woff2"
+    },
+    {
+      "id": "2cb04c49-d6aa-5e12-a65e-7ace95da1160",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "IBMPlexSans-Regular.woff2"
+    },
+    {
+      "id": "1db02fe2-c09d-510b-a24d-f67399b0ec05",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "IBMPlexSans-SemiBold.woff2"
+    },
+    {
+      "id": "e1fd9202-3ef8-5226-bf71-5a17f3cca23a",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "IBMPlexSans-SemiBoldItalic.woff2"
+    },
+    {
+      "id": "294abffc-fd60-5cd6-b3b0-89e7a83b1e5e",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "cover-computer.png"
+    },
+    {
+      "id": "1214db87-a948-56f4-8916-8f73d2272f92",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "end-computer.png"
+    },
+    {
+      "id": "e1abb599-f7ce-5ad5-ad0d-06d33a1eda7a",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "sb-computer.png"
+    },
+    {
+      "id": "492e718e-426b-5fca-a2aa-dd56cc80917d",
+      "created": "2026-12-26T12:00:00Z",
+      "updated": "2026-12-26T12:00:00Z",
+      "name": "top-bar.svg"
+    }
+  ],
+  "format": "projecttypes/v2"
+}

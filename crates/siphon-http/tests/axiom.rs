@@ -554,6 +554,57 @@ async fn administrators_get_the_plugin_as_a_file() {
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
+#[tokio::test]
+async fn administrators_get_the_design_as_a_file() {
+    // It says nothing about this SIPHON, so it needs no address.
+    let app = TestApp::with(|s| s.configured_url = None).await;
+    let mut admin = app.admin().await;
+    let url = format!("{SETUP}/design.tar.gz");
+    let (status, data, headers) = admin.send(Method::GET, &url, vec![], &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let name = headers["content-disposition"].to_str().unwrap();
+    let expected = "security-buffor-social-engineering-report.tar.gz";
+    assert!(name.ends_with(expected), "{name}");
+
+    // As AXIOM reads it: a description, and next to it the files that it names.
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&*data));
+    let mut files = std::collections::BTreeMap::new();
+    for file in archive.entries().unwrap() {
+        let mut file = file.unwrap();
+        let path = file.path().unwrap().to_str().unwrap().to_string();
+        let mut content = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut content).unwrap();
+        files.insert(path, content);
+    }
+    let first = files.keys().find(|p| p.ends_with(".json")).unwrap().clone();
+    let design: Value = serde_json::from_slice(&files.remove(&first).unwrap()).unwrap();
+    let id = design["id"].as_str().unwrap();
+    assert_eq!(first, format!("{id}.json"));
+    assert_eq!(design["format"], "projecttypes/v2");
+    assert_eq!(design["language"], "en-US");
+    for part in ["report_template", "report_styles"] {
+        assert!(design[part].as_str().unwrap().len() > 1000, "{part}");
+    }
+    let named: Vec<String> = design["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| format!("{id}-assets/{}", a["name"].as_str().unwrap()))
+        .collect();
+    assert!(!named.is_empty());
+    let mut there: Vec<String> = files.into_keys().collect();
+    let mut expected = named;
+    there.sort();
+    expected.sort();
+    assert_eq!(there, expected);
+
+    let company = app.company("Acme").await;
+    let member = app.member_without_mfa(company, &["operator"]).await;
+    let mut operator = app.sign_in(&member.name, &member.password).await;
+    assert_eq!(operator.get(&url).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(app.client().get(&url).await.0, StatusCode::UNAUTHORIZED);
+}
+
 /// The manifest in the ZIP.
 async fn manifest(admin: &mut Client) -> String {
     let files = plugin(admin).await;

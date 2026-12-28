@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use siphon_core::axiom::setup;
+use siphon_core::axiom::{design, setup};
 use siphon_core::configuration::ConfigurationService;
 use siphon_core::{AppContext, audit, local_ca, public_settings, tasks};
 
@@ -117,6 +117,19 @@ pub async fn axiom_plugin(State(ctx): State<AppContext>, auth: AuthUser) -> ApiR
         (header::CACHE_CONTROL, "private, no-store"),
     ];
     Ok((headers, setup::plugin(&ctx, &auth.user).await?).into_response())
+}
+
+pub async fn axiom_design(auth: AuthUser) -> ApiResult<Response> {
+    auth.require_admin()?;
+    let headers = [
+        (header::CONTENT_TYPE, "application/gzip"),
+        (
+            header::CONTENT_DISPOSITION,
+            "attachment; filename*=UTF-8''security-buffor-social-engineering-report.tar.gz",
+        ),
+        (header::CACHE_CONTROL, "private, no-store"),
+    ];
+    Ok((headers, design::archive()?).into_response())
 }
 
 pub async fn auditlog(

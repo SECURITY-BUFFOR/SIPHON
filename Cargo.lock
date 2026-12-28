@@ -3810,6 +3810,7 @@ dependencies = [
  "siphon-crypto",
  "siphon-db",
  "siphon-protocol",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-rustls",

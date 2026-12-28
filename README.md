@@ -29,7 +29,8 @@ for security consultants and internal security teams. You host it yourself, and 
   passwords collected, only the first and last character and the length leave the browser.
 - **Results.** Who opened, clicked, answered and reported, how fast, and by department. Excel and CSV files, with or without names.
 - **Reports.** A plugin brings findings and numbers into [AXIOM](https://github.com/SECURITY-BUFFOR/AXIOM). SIPHON hands it out
-  [ready to unpack](https://siphon.securitybuffor.com/docs/axiom/import/).
+  [ready to unpack](https://siphon.securitybuffor.com/docs/axiom/import/), together with a
+  [design for the report](https://axiom.securitybuffor.com/designs/#social-engineering).
 
 ## Install
 

@@ -3,6 +3,7 @@
 
 pub mod connections;
 mod counting;
+pub mod design;
 pub mod findings;
 pub mod language;
 mod markdown;

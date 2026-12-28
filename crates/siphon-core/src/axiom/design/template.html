@@ -1,0 +1,468 @@
+<!-- ===================== RUNNING HEADER / FOOTER ===================== -->
+<div id="header" data-sysreptor-generated="page-header">
+    <div id="header-left"><span class="brand"><img class="brand-mark" src="/assets/name/sb-computer.png" alt="" /><span class="brand-name">{{ report.company_name }}</span></span></div>
+    <div id="header-right">{{ report.pentest_name }} <span class="header-sep">/</span> {{ report.customer_short }}</div>
+</div>
+
+<div id="footer" data-sysreptor-generated="page-footer">
+    <div id="footer-left"><span class="confidential-pill">Confidential</span></div>
+    <div id="footer-center">Social engineering report, version {{ report.report_version }}</div>
+</div>
+
+<!-- ===================== COVER PAGE ===================== -->
+<section id="page-cover" data-sysreptor-generated="page-cover">
+    <img class="cover-computer" src="/assets/name/cover-computer.png" alt="" />
+
+    <div class="cover-content">
+        <div class="cover-kicker">{{ report.company_name }} / Social engineering report</div>
+        <h1 class="cover-title">{{ report.pentest_name }}</h1>
+        <div class="cover-customer">{{ report.customer_full }}</div>
+
+        <table class="cover-meta">
+            <tr>
+                <td>
+                    <div class="cover-meta-label">Campaign period</div>
+                    <div class="cover-meta-value">
+                        <template v-if="report.pentest_start === report.pentest_end">{{ formatDate(report.pentest_start, 'long') }}</template>
+                        <template v-else>{{ formatDate(report.pentest_start, 'long') }} – {{ formatDate(report.pentest_end, 'long') }}</template>
+                    </div>
+                </td>
+                <td>
+                    <div class="cover-meta-label">Report date</div>
+                    <div class="cover-meta-value">{{ formatDate(report.report_date, 'long') }}</div>
+                </td>
+            </tr>
+            <tr>
+                <td>
+                    <div class="cover-meta-label">Kind of test</div>
+                    <div class="cover-meta-value">{{ report.campaign_kind }}</div>
+                </td>
+                <td>
+                    <div class="cover-meta-label">Document version</div>
+                    <div class="cover-meta-value">{{ report.report_version }}</div>
+                </td>
+            </tr>
+        </table>
+    </div>
+
+    <div class="cover-bottom">
+        <span class="cover-confidential">Confidential</span>
+        <span class="cover-footnote">This document contains confidential information. It must not be passed on without the consent of {{ report.company_name }}.</span>
+    </div>
+    <pagebreak />
+</section>
+
+<!-- ===================== COVER LETTER ===================== -->
+<section class="cover-letter">
+    <div class="letter-address"><markdown :text="report.customer_address" /></div>
+    <div class="letter-date">{{ formatDate(report.report_date, 'long') }}</div>
+
+    <markdown>
+        Dear Sir or Madam,
+
+        I am pleased to present the report on the social engineering test (the “Report”) that we have completed for {{ report.customer_full }} (the “Company”).
+
+        Our role was to test how the organization reacts to attempts to obtain information by deception, to recommend improvements, and to present them in this Report. The results describe behavior and processes in the organization as a whole during the campaign. The Report does not identify individual people and does not contain any of the passwords given.
+
+        It is for the Company to decide which recommendations to follow in order to reduce the risk that arises from these issues.
+
+        If you have any questions about the Report, please contact me or the other people listed in the section [Document Control](#contacts).
+    </markdown>
+
+    <p class="letter-regards">Sincerely,</p>
+
+    <!-- The first of the assessor contacts signs. -->
+    <table class="signature-card">
+        <tr v-for="author in report.assessor_contacts.slice(0, 1)">
+            <td class="signature-person">
+                <div class="signature-name">{{ author.name }}</div>
+                <div class="signature-role">{{ author.title }}</div>
+                <div class="signature-company">{{ report.company_name }}</div>
+            </td>
+            <td class="signature-contact">
+                <div><span class="signature-label">Email</span> {{ author.email }}</div>
+                <div v-if="report.company_website"><span class="signature-label">Web</span> {{ report.company_website }}</div>
+            </td>
+        </tr>
+    </table>
+    <pagebreak />
+</section>
+
+<!-- ===================== TABLE OF CONTENTS ===================== -->
+<table-of-contents id="toc" v-slot="tocItems">
+    <h1>Contents</h1>
+    <ul>
+        <li v-for="item in tocItems" :class="'toc-level' + item.level">
+            <ref :to="item.id" />
+        </li>
+    </ul>
+    <pagebreak />
+</table-of-contents>
+
+<!-- ===================== CONFIDENTIALITY ===================== -->
+<section>
+    <h1 id="SoC" class="in-toc numbered">Statement of Confidentiality</h1>
+    <div class="callout">
+        The contents of this document are confidential and a trade secret. The information in it may be used only for its intended purpose. This document must not be disclosed to third parties, reproduced, copied or distributed without the prior written consent of its author.
+    </div>
+    <pagebreak />
+</section>
+
+<!-- ===================== CONTACTS & DOCUMENT INFO ===================== -->
+<section>
+    <h1 id="contacts" class="in-toc numbered">Document Control</h1>
+
+    <h2 id="document-info" class="in-toc numbered">Document Details</h2>
+    <table class="kv-table">
+        <tr><th>Customer</th><td>{{ report.customer_full }}</td></tr>
+        <tr><th>Contractor</th><td>{{ report.company_name }}</td></tr>
+        <tr><th>Subject</th><td>{{ report.pentest_name }}</td></tr>
+        <tr><th>Kind of test</th><td>{{ report.campaign_kind }}</td></tr>
+        <tr><th>Campaign period</th><td>{{ formatDate(report.pentest_start, 'long') }} – {{ formatDate(report.pentest_end, 'long') }}</td></tr>
+        <tr v-if="report.order_number"><th>Order number</th><td>{{ report.order_number }}<template v-if="report.order_date"> of {{ formatDate(report.order_date, 'long') }}</template></td></tr>
+        <tr><th>Report date</th><td>{{ formatDate(report.report_date, 'long') }}</td></tr>
+        <tr><th>Version</th><td>{{ report.report_version }}</td></tr>
+        <tr><th>Classification</th><td><span class="confidential-pill">Confidential</span></td></tr>
+    </table>
+
+    <h2 id="contacts-details" class="in-toc numbered">Customer Contacts</h2>
+    <table class="contacts-table">
+        <thead>
+            <tr><th colspan="3" class="contacts-org">{{ report.customer_short }}</th></tr>
+            <tr class="contacts-cols"><th>Name</th><th>Position</th><th>Email</th></tr>
+        </thead>
+        <tbody>
+            <tr v-for="contact in report.customer_contacts">
+                <td class="contact-name">{{ contact.name }}</td>
+                <td>{{ contact.title }}</td>
+                <td>{{ contact.email }}</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2 id="contacts-assessors" class="in-toc numbered">Assessor Contacts</h2>
+    <table class="contacts-table">
+        <thead>
+            <tr><th colspan="3" class="contacts-org">{{ report.company_name }}</th></tr>
+            <tr class="contacts-cols"><th>Name</th><th>Position</th><th>Email</th></tr>
+        </thead>
+        <tbody>
+            <tr v-for="contact in report.assessor_contacts">
+                <td class="contact-name">{{ contact.name }}</td>
+                <td>{{ contact.title }}</td>
+                <td>{{ contact.email }}</td>
+            </tr>
+        </tbody>
+    </table>
+    <pagebreak />
+</section>
+
+<!-- ===================== EXECUTIVE SUMMARY ===================== -->
+<section>
+    <h1 id="summary" class="in-toc numbered">Executive Summary</h1>
+    <markdown :text="report.executive_summary" />
+
+    <template v-if="report.siphon_people?.sent" v-for="people in [report.siphon_people]">
+    <table class="key-numbers">
+        <tr>
+            <td v-for="[count, label, kind] in [
+                [people.sent, 'People who received the email', 'all'],
+                [people.clicked, 'People who opened the link', ''],
+                [people.gave, 'People who gave a password', ''],
+                [people.real, 'People whose password was real', people.real > 0 ? 'real' : ''],
+                [people.reported, 'People who reported the email', ''],
+            ]" :class="{ 'is-real': kind === 'real' }">
+                <div class="key-count">{{ count ?? '–' }}</div>
+                <div class="key-share"><template v-if="kind === 'all'">100%</template><template v-else-if="count !== null">{{ count > 0 && 200 * count < people.sent ? '<1' : count < people.sent && 200 * count >= 199 * people.sent ? '>99' : Math.round(100 * count / people.sent) }}%</template><template v-else>not recorded</template></div>
+                <div class="key-label">{{ label }}</div>
+            </td>
+        </tr>
+    </table>
+    </template>
+
+    <div v-if="report.assessment_overview">
+        <h2 id="assessment-overview" class="in-toc numbered">Overview of Results and Recommendations</h2>
+        <markdown :text="report.assessment_overview" />
+    </div>
+
+    <div>
+        <h2 id="approach" class="in-toc numbered">Methodology</h2>
+        <markdown :text="report.approach" />
+    </div>
+
+    <div>
+        <h2 id="scope" class="in-toc numbered">Objectives and Scope</h2>
+        <markdown :text="report.scope" />
+    </div>
+    <pagebreak />
+</section>
+
+<!-- ===================== RESULTS (numbers imported from SIPHON) ===================== -->
+<section class="results">
+    <h1 id="results" class="in-toc numbered">Campaign Results</h1>
+    <markdown :text="report.results_summary" />
+
+    <div v-if="!report.siphon_people?.sent" class="callout">
+        There are no campaign results yet. To add them, open the SIPHON page in the project and import the numbers.
+    </div>
+
+    <template v-else v-for="people in [report.siphon_people]">
+    <template v-for="share in [(n, all) => { const p = Math.round(100 * n / (all || 1)); return p === 0 && n > 0 ? '<1%' : p === 100 && n < all ? '>99%' : p + '%'; }]">
+
+    <h2 id="results-steps" class="in-toc numbered">Steps of the Attack</h2>
+    <p>Each row shows how many people reached this step, and what share of all recipients they are. Every person is counted once.</p>
+    <table class="bars">
+        <template v-for="[label, count, kind] in [
+            ['Received the email', people.sent, 'sent'],
+            ['Opened the link', people.clicked, 'step'],
+            ['Sent answers', people.answered, 'extra'],
+            ['Gave a password', people.gave, 'step'],
+            ['Gave a one-time code', people.codes, 'extra'],
+            ['Gave a real password', people.real, 'real'],
+        ]">
+            <tr v-if="kind !== 'extra' || count > 0" :class="'bar-' + kind">
+                <th>{{ label }}</th>
+                <td class="bar-cell"><div v-if="count > 0" class="bar" :style="{ width: (100 * count / people.sent) + '%' }"></div></td>
+                <td class="bar-count">{{ count }}</td>
+                <td class="bar-share">{{ share(count, people.sent) }}</td>
+            </tr>
+        </template>
+        <tr class="bar-reported">
+            <th>Reported the email</th>
+            <td class="bar-cell"><div v-if="people.reported > 0" class="bar" :style="{ width: (100 * people.reported / people.sent) + '%' }"></div><span v-else-if="people.reported === null" class="bar-none">not recorded</span></td>
+            <td class="bar-count">{{ people.reported ?? '–' }}</td>
+            <td class="bar-share">{{ people.reported === null ? '' : share(people.reported, people.sent) }}</td>
+        </tr>
+    </table>
+    <p v-if="people.unsure > 0">Number of people for whom it could not be determined whether the password was real: {{ people.unsure }}.</p>
+    <p v-if="people.to_decide > 0">Number of passwords that have not been reviewed yet: {{ people.to_decide }}. The results can still change.</p>
+
+    <div v-if="report.siphon_campaigns?.length" class="together">
+        <h2 id="results-campaigns" class="in-toc numbered">Campaigns</h2>
+        <table class="numbers">
+            <thead>
+                <tr><th>Campaign</th><th>Sent</th><th>Link</th><th>Password</th><th>Real</th><th>Reports</th></tr>
+            </thead>
+            <tbody>
+                <tr v-for="c in report.siphon_campaigns">
+                    <td><strong>{{ c.name }}</strong><br /><span class="dim">{{ formatDate(c.started, 'medium') }}<template v-if="c.ended !== c.started"> – {{ c.ended ? formatDate(c.ended, 'medium') : 'ongoing' }}</template></span></td>
+                    <td>{{ c.sent }}</td>
+                    <td>{{ c.clicked }}<br /><span class="dim">{{ share(c.clicked, c.sent) }}</span></td>
+                    <td>{{ c.gave }}<br /><span class="dim">{{ share(c.gave, c.sent) }}</span></td>
+                    <td>{{ c.real }}<br /><span class="dim">{{ share(c.real, c.sent) }}</span></td>
+                    <td><template v-if="c.reported === null">–</template><template v-else>{{ c.reported }}<br /><span class="dim">{{ share(c.reported, c.sent) }}</span></template></td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div v-if="report.siphon_campaigns?.length" class="together">
+        <h2 id="results-pace" class="in-toc numbered">Response Time</h2>
+        <p>Times count from the first email of a campaign. Until the first report, nobody can warn the other employees or block the page.</p>
+        <table class="numbers pace">
+            <thead>
+                <tr><th>Campaign</th><th>First password after</th><th>First report after</th><th>Passwords before it</th></tr>
+            </thead>
+            <tbody>
+                <tr v-for="c in report.siphon_campaigns">
+                    <td><strong>{{ c.name }}</strong></td>
+                    <td>{{ c.first_password || 'none given' }}</td>
+                    <td>{{ c.reported === null ? 'not recorded' : c.first_report || 'no reports' }}</td>
+                    <td>{{ c.before_report ?? '–' }}</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div v-if="report.siphon_services?.length" class="together">
+        <h2 id="results-services" class="in-toc numbered">Services for Which Passwords Were Given</h2>
+        <table class="numbers">
+            <thead><tr><th>Service</th><th>Gave a password</th><th>Password was real</th></tr></thead>
+            <tbody>
+                <tr v-for="s in report.siphon_services">
+                    <td><strong>{{ s.name }}</strong></td>
+                    <td>{{ s.gave }}</td>
+                    <td>{{ s.real }}</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div v-if="report.siphon_departments?.length" class="together">
+        <h2 id="results-departments" class="in-toc numbered">Departments</h2>
+        <p>Share of the people in a department who opened the link and gave a password. Small departments are put together so that the results do not point to individual people.</p>
+        <table class="bars departments">
+            <colgroup><col class="col-name" /><col class="col-people" /><col /><col class="col-share" /><col /><col class="col-share" /></colgroup>
+            <thead><tr><th>Department</th><th class="people">People</th><th colspan="2">Opened the link</th><th colspan="2">Gave a password</th></tr></thead>
+            <tbody>
+                <tr v-for="d in report.siphon_departments">
+                    <td>{{ d.name }}</td>
+                    <td class="people">{{ d.sent }}</td>
+                    <td class="bar-cell"><div v-if="d.clicked > 0" class="bar bar-light" :style="{ width: (100 * d.clicked / d.sent) + '%' }"></div></td>
+                    <td class="bar-share">{{ share(d.clicked, d.sent) }}</td>
+                    <td class="bar-cell"><div v-if="d.gave > 0" class="bar" :style="{ width: (100 * d.gave / d.sent) + '%' }"></div></td>
+                    <td class="bar-share">{{ share(d.gave, d.sent) }}</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    </template>
+    </template>
+    <pagebreak />
+</section>
+
+<!-- ===================== COURSE OF THE CAMPAIGN ===================== -->
+<section v-if="report.scenario_details">
+    <h1 id="course" class="in-toc numbered">Course of the Campaign</h1>
+    <markdown :text="report.scenario_details" />
+    <pagebreak />
+</section>
+
+<!-- ===================== FINDINGS AT A GLANCE ===================== -->
+<section>
+    <h1 id="findings-summary" class="in-toc numbered">Summary of Findings</h1>
+    <markdown :text="report.finding_summary" />
+
+    <table class="stat-tiles">
+        <tr>
+            <template v-for="[level, label] in [['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low'], ['info', 'Informational']]">
+                <template v-for="count in [findings.filter((f) => f.severity?.value === level).length]">
+                    <td class="stat-tile" :class="['risk-bg-' + level, { 'is-zero': !count }]"><div class="stat-count">{{ count }}</div><div class="stat-label">{{ label }}</div></td>
+                </template>
+            </template>
+        </tr>
+    </table>
+
+    <table v-if="findings.length" class="findings-overview">
+        <thead>
+            <tr>
+                <th class="col-num">No.</th>
+                <th class="col-sev">Severity</th>
+                <th>Finding</th>
+                <th class="col-page">Page</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr v-for="finding in findings">
+                <td class="col-num"><ref :to="finding.id" class="ref-number" /></td>
+                <td class="col-sev"><span class="sev-pill" :class="finding.severity?.value ? 'risk-bg-' + finding.severity.value : 'is-unrated'">{{ ({critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Informational'})[finding.severity?.value] ?? 'Not rated' }}</span></td>
+                <td class="col-title"><ref :to="finding.id" class="ref-title-only">{{ finding.title }}</ref></td>
+                <td class="col-page"><ref :to="finding.id" class="ref-page" /></td>
+            </tr>
+        </tbody>
+    </table>
+    <pagebreak />
+</section>
+
+<!-- ===================== REMEDIATION SUMMARY ===================== -->
+<section>
+    <h1 id="remediation-summary" class="in-toc numbered">Remediation Summary</h1>
+    <markdown :text="report.remediation_summary" />
+
+    <div v-if="report.short_term" class="term-block term-short">
+        <h2 id="short-term" class="in-toc numbered">Short-Term Actions</h2>
+        <markdown :text="report.short_term" />
+    </div>
+
+    <div v-if="report.medium_term" class="term-block term-medium">
+        <h2 id="medium-term" class="in-toc numbered">Medium-Term Actions</h2>
+        <markdown :text="report.medium_term" />
+    </div>
+
+    <div v-if="report.long_term" class="term-block term-long">
+        <h2 id="long-term" class="in-toc numbered">Long-Term Actions</h2>
+        <markdown :text="report.long_term" />
+    </div>
+    <pagebreak />
+</section>
+
+<!-- ===================== FINDINGS ===================== -->
+<section v-if="findings.length" class="findings">
+    <h1 id="findings" class="in-toc numbered">Findings in Detail</h1>
+
+    <div v-for="finding in findings" class="finding">
+        <h2 :id="finding.id" class="in-toc numbered finding-title" :data-toc-title="finding.title">{{ finding.title }}</h2>
+
+        <table class="finding-card">
+            <tr>
+                <td class="finding-score" :class="finding.severity?.value ? 'risk-bg-' + finding.severity.value : 'is-unrated'">
+                    <div class="finding-score-word">{{ ({critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info'})[finding.severity?.value] ?? 'Not rated' }}</div>
+                    <div v-if="finding.severity?.value" class="finding-score-label">severity</div>
+                </td>
+                <td class="finding-meta">
+                    <table class="finding-meta-rows">
+                        <tr>
+                            <th>Affected</th>
+                            <td>
+                                <span v-if="finding.affected_components.length === 0">–</span>
+                                <span v-else>{{ finding.affected_components.join(', ') }}</span>
+                            </td>
+                        </tr>
+                        <tr v-if="finding.short_recommendation">
+                            <th>Recommendation</th>
+                            <td>{{ finding.short_recommendation }}</td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+
+        <h3>Observation</h3>
+        <markdown :text="finding.summary" />
+
+        <h3>Impact</h3>
+        <markdown :text="finding.impact" />
+
+        <h3>Recommendation</h3>
+        <markdown :text="finding.recommendation" />
+
+        <div v-if="finding.references.length > 0">
+            <h3>References</h3>
+            <ul class="references">
+                <li v-for="r in finding.references">
+                    <a v-if="r?.startsWith('http')" :href="r" target="_blank">{{ r }}</a>
+                    <span v-else>{{ r }}</span>
+                </li>
+            </ul>
+        </div>
+
+        <div v-if="finding.description">
+            <h3>Details and Results</h3>
+            <markdown :text="finding.description" />
+        </div>
+
+        <pagebreak />
+    </div>
+</section>
+
+<!-- ===================== APPENDIX ===================== -->
+<section class="appendix">
+    <h1 id="appendix" class="in-toc numbered">Appendix</h1>
+
+    <div v-if="report.appendix_severities" class="severities-container">
+        <h2 class="in-toc numbered">Severity Ratings</h2>
+        <markdown :text="report.appendix_severities" />
+        <pagebreak />
+    </div>
+
+    <div v-if="report.appendix_counting" class="appendix-page appendix-counting">
+        <h2 class="in-toc numbered">How Results Are Counted</h2>
+        <markdown :text="report.appendix_counting" />
+    </div>
+
+    <div v-if="report.appendix_indicators" class="appendix-page appendix-indicators">
+        <h2 class="in-toc numbered">Campaign Indicators</h2>
+        <markdown :text="report.appendix_indicators" />
+    </div>
+
+    <div v-if="report.appendix_cleanup" class="appendix-page appendix-cleanup">
+        <h2 class="in-toc numbered">Actions after the Campaign</h2>
+        <markdown :text="report.appendix_cleanup" />
+    </div>
+</section>
+
+<!-- ===================== LAST PAGE ===================== -->
+<section id="page-end">
+    <img class="end-computer" src="/assets/name/end-computer.png" alt="" />
+</section>

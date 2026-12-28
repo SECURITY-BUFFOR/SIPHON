@@ -484,6 +484,10 @@ test('an administrator sets AXIOM up', async ({ page, newPage }) => {
   for (const line of ['unzip siphon-for-axiom.zip -d plugins', 'ENABLED_PLUGINS=scanimport,mdexport,siphon', 'docker compose up -d']) {
     await expect(page.getByText(line, { exact: true })).toBeVisible();
   }
+  // The design for the report has nothing secret in it and can be had again and again.
+  const [design] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download the design' }).click()]);
+  expect(design.suggestedFilename()).toBe('security-buffor-social-engineering-report.tar.gz');
+  await expect(page.getByRole('link', { name: 'See an example' })).toHaveAttribute('href', 'https://axiom.securitybuffor.com/designs/');
   await expect(page.getByRole('link', { name: 'Other installations' })).toHaveAttribute('href', 'https://siphon.securitybuffor.com/docs/axiom/import/');
 
   // It calls.

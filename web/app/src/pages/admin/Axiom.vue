@@ -35,6 +35,12 @@
         </ol>
         <p class="mt-5 mb-0"><a href="https://siphon.securitybuffor.com/docs/axiom/import/" target="_blank" rel="noopener noreferrer">Other installations, and what to do when it does not work</a></p>
       </v-card>
+      <v-card class="pa-5 mt-6">
+        <h2 class="ax-h3 mb-3">Report design</h2>
+        <p class="mb-3">The numbers of campaigns only appear in a design that has fields for them, like this one. In AXIOM open <strong>Designs</strong>, choose <strong>Import</strong> and take the file. Then choose the design for the project.</p>
+        <v-btn variant="outlined" prepend-icon="mdi-download" :loading="loadingDesign" @click="saveDesign">Download the design</v-btn>
+        <p class="mt-3 mb-0"><a href="https://axiom.securitybuffor.com/designs/" target="_blank" rel="noopener noreferrer">See an example of the report</a></p>
+      </v-card>
       <v-card v-if="state.has_key" class="pa-5 mt-6">
         <h2 class="ax-h3 mb-3">Key</h2>
         <p v-if="state.read_only" class="mb-0">The key is set as <code>AXIOM_PLUGIN_SECRET</code> in <code>app.env</code> and can only be changed there. Then download the plugin again.</p>
@@ -64,6 +70,7 @@ const URL = '/api/v1/utils/axiom';
 const toast = useToastStore();
 const state = ref<AxiomSetup | null>(null);
 const loading = ref(false);
+const loadingDesign = ref(false);
 
 async function load() {
   state.value = await api<AxiomSetup>('GET', URL);
@@ -83,6 +90,17 @@ async function save() {
   }
   // The first download makes the key.
   await load().catch((e) => toast.error(e));
+}
+async function saveDesign() {
+  loadingDesign.value = true;
+  try {
+    const { blob, filename } = await apiBlob('GET', `${URL}/design.tar.gz`);
+    download(blob, filename ?? 'security-buffor-social-engineering-report.tar.gz');
+  } catch (e) {
+    toast.error(e);
+  } finally {
+    loadingDesign.value = false;
+  }
 }
 async function removeKey() {
   try {
