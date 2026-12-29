@@ -5,10 +5,18 @@ use siphon_protocol::rules::{About, Handling, Known, Rule, Test};
 use crate::axiom::language::Language;
 use crate::pages::StageField;
 
-/// "“HR”, “IT” or “Sales”"
+/// "“HR”, “IT” or “Sales”". The end of a long list is only counted.
 fn any_of(values: &[String], language: Language) -> String {
-    let quoted = values.iter().map(|value| quote(value, language));
-    let quoted: Vec<String> = quoted.collect();
+    let shown = if values.len() > 5 { 4 } else { 5 };
+    let quoted = values.iter().take(shown).map(|v| quote(v, language));
+    let mut quoted: Vec<String> = quoted.collect();
+    let left = values.len() - quoted.len();
+    if left > 0 {
+        quoted.push(match language {
+            Language::English => format!("{left} more"),
+            Language::Polish => language.some(left, ["inny", "inne", "innych"]),
+        });
+    }
     let or = match language {
         Language::English => "or",
         Language::Polish => "lub",
@@ -169,6 +177,22 @@ mod tests {
                 of(&["HR", "IT", "Sales"]),
                 "is “HR”, “IT” or “Sales”",
                 "to „HR”, „IT” lub „Sales”",
+            ),
+            (
+                of(&["A", "B", "C", "D", "E"]),
+                "is “A”, “B”, “C”, “D” or “E”",
+                "to „A”, „B”, „C”, „D” lub „E”",
+            ),
+            // The end of a long list is only counted.
+            (
+                of(&["A", "B", "C", "D", "E", "F"]),
+                "is “A”, “B”, “C”, “D” or 2 more",
+                "to „A”, „B”, „C”, „D” lub 2 inne",
+            ),
+            (
+                of(&["A", "B", "C", "D", "E", "F", "G", "H", "I"]),
+                "is “A”, “B”, “C”, “D” or 5 more",
+                "to „A”, „B”, „C”, „D” lub 5 innych",
             ),
         ] {
             assert_eq!(test_of(&test, Language::English), english);

@@ -1,6 +1,6 @@
 import type { Request } from '@playwright/test';
 import { block, button, code, DESIGN, enter, fields, frame, htmlOf, line, LOGIN, panel, openFile, part, rules, save, select, still, tab, type, view, world } from './editing';
-import { api, checkPhone, expect, largeWindow, login, newAccounts, newScenario, pick, png, test, zip } from './helpers';
+import { api, apiUpload, checkPhone, expect, largeWindow, login, newAccounts, newScenario, pick, png, test, zip } from './helpers';
 
 test('code is changed, saved and unchanged where nobody touched it', async ({ page, newPage }) => {
   const own = '<!DOCTYPE html>\r\n<HTML><Body class=x>\r\n\t<H1>Zażółć &amp; more</H1>\n<form><INPUT name=user><button>x</button></form>\r\n</Body></HTML>\r\n\r\n';
@@ -121,11 +121,12 @@ test('a rule is for departments and positions of the company', async ({ page, ne
   await expect(page.getByRole('option')).toHaveText(['is', 'contains', 'is empty', 'is filled in']);
   await page.keyboard.press('Escape');
   await expect(rule(1)).toContainText('Say for which department the rule is.');
-  await list(1, 'Departments').click();
-  await expect(page.getByRole('option')).toHaveText([/HR\s*2 people/, /IT\s*1 person/, /Sales\s*1 person/]);
-  await page.getByRole('option', { name: 'HR' }).click();
-  await page.getByRole('option', { name: 'IT' }).click();
-  await page.keyboard.press('Escape');
+  await rule(1).getByRole('button', { name: 'Choose departments' }).click();
+  const chooser = page.getByRole('dialog');
+  await expect(chooser.getByRole('listitem')).toHaveText([/HR\s*2 people/, /IT\s*1 person/, /Sales\s*1 person/]);
+  await chooser.getByLabel('HR').check();
+  await chooser.getByLabel('IT').check();
+  await chooser.getByRole('button', { name: 'Use 2 departments' }).click();
   await expect(rule(1)).toContainText('Fits 3 of 4 people in this company.');
   // People cannot answer what their department is, so nothing is asked again.
   await list(1, 'Then').press('ArrowDown');
@@ -141,8 +142,10 @@ test('a rule is for departments and positions of the company', async ({ page, ne
   // Somebody who is not on a list yet.
   await button(page, 'Add rule').click();
   await pick(list(3, 'Field'), /^Department/);
-  await list(3, 'Departments').fill('Legal');
-  await list(3, 'Departments').press('Enter');
+  await rule(3).getByRole('button', { name: 'Choose departments' }).click();
+  await chooser.getByRole('textbox', { name: 'Filter' }).fill('Legal');
+  await chooser.getByRole('button', { name: 'Add “Legal”' }).click();
+  await chooser.getByRole('button', { name: 'Use 1 department' }).click();
   await expect(rule(3)).toContainText('Nobody in this company has “Legal”.');
   await expect(rules(page)).not.toContainText('Say for which department the rule is.');
   await checkPhone(page);
@@ -168,6 +171,69 @@ test('a rule is for departments and positions of the company', async ({ page, ne
   await page.goto(`${made.scenario}?view=ways`);
   await expect(page.getByRole('link', { name: 'Department is “HR” or “IT”: go to “Thanks”' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Position contains “director”: go to “Thanks”' })).toBeVisible();
+});
+
+test('one of thousands of positions is found', async ({ page, newPage }) => {
+  const made = await world(page, newPage, LOGIN);
+  const { id } = await api(page, 'POST', `/api/v1/companies/${made.company.id}/lists`, { name: 'Staff' });
+  const what = ['Director', 'Clerk', 'Engineer', 'Księgowy', 'Assistant'];
+  const staff = Array.from({ length: 5000 }, (_, i) => `p${i}@acme.com,${what[i % 5]} ${i},Team ${i % 12}`);
+  await apiUpload(page, `/api/v1/lists/${id}/import?columns=email,position,department`, 'staff.csv', ['email,position,department', ...staff].join('\n'));
+  const rule = rules(page).getByRole('listitem');
+  await page.goto(made.url);
+  await button(page, 'Add rule').click();
+  await pick(rule.getByRole('combobox', { name: 'Field', exact: true }), /^Position/);
+  await rule.getByRole('button', { name: 'Choose positions' }).click();
+  const chooser = page.getByRole('dialog');
+  const filter = chooser.getByRole('textbox', { name: 'Filter' });
+  await expect(chooser).toContainText('5,000 positions');
+  // Only what can be seen is on the page.
+  expect(await chooser.getByRole('listitem').count()).toBeLessThan(40);
+
+  // Every word counts, wherever it stands, also without the letters of another language.
+  await filter.fill('12 dir');
+  await expect(chooser).toContainText('of 5,000 positions');
+  for (const text of await chooser.getByRole('listitem').allTextContents()) expect(text).toMatch(/Director .*12/);
+  await filter.fill('ksiegowy 4998');
+  await expect(chooser.getByRole('listitem')).toHaveText([/Księgowy 4998\s*1 person/]);
+  await filter.press('Enter');
+  await expect(chooser.getByLabel('Księgowy 4998')).toBeChecked();
+  // What is typed to find something is no position itself.
+  await filter.fill('director 499');
+  await expect(chooser).toContainText('2 of 5,000 positions');
+  await chooser.getByRole('button', { name: 'Select all 2' }).click();
+  await chooser.getByRole('button', { name: 'Use 3 positions' }).click();
+  await expect(rule).toContainText('Fits 3 of 5,000 people in this company.');
+
+  // The chosen ones come first. More than a rule can have are not taken.
+  await rule.getByRole('button', { name: 'Choose positions' }).click();
+  await expect(chooser.getByRole('checkbox', { checked: true })).toHaveCount(3);
+  await filter.fill('clerk');
+  await chooser.getByRole('button', { name: 'Select all 1,000' }).click();
+  await expect(chooser).toContainText('A rule is for up to 100 positions.');
+  await expect(chooser.getByRole('button', { name: /^Use/ })).toBeDisabled();
+  await chooser.getByRole('button', { name: 'Select none' }).click();
+  const check = async (n: number) => {
+    await filter.fill(`clerk ${n}`);
+    await chooser.getByLabel(`Clerk ${n}`, { exact: true }).check();
+  };
+  for (const n of [1, 11, 16, 101, 106, 111]) await check(n);
+  await checkPhone(page);
+  await chooser.getByRole('button', { name: 'Use 6 positions' }).click();
+  await checkPhone(page);
+  await rule.getByRole('button', { name: 'Remove Clerk 111' }).click();
+  await expect(rule).toContainText('Fits 5 of 5,000 people');
+  await rule.getByRole('button', { name: 'Choose positions' }).click();
+  await check(111);
+  await chooser.getByRole('button', { name: 'Use 6 positions' }).click();
+  await save(page);
+  await page.goto(`${made.scenario}?view=ways`);
+  await expect(page.getByRole('link', { name: 'Position is “Clerk 1”, “Clerk 11”, “Clerk 16”, “Clerk 101” or 2 more: finish' })).toBeVisible();
+  // Whoever only looks at the page can see all of them.
+  const viewer = await newPage();
+  await login(viewer, made.viewer.username, made.viewer.password);
+  await viewer.goto(made.url);
+  await expect(rules(viewer).getByRole('listitem')).toContainText('“Clerk 101”, “Clerk 106” or “Clerk 111”, finish');
 });
 
 test('a problem is marked in its line and stops the save', async ({ page, newPage }) => {

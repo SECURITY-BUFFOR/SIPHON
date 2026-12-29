@@ -41,23 +41,24 @@ export function asks(stage: StageShort): string {
 /** What the lists of people say. */
 export const KNOWN: Record<Known, string> = { department: 'Department', position: 'Position' };
 
-/** "“HR”, “IT” or “Sales”" */
-function anyOf(values: string[]): string {
-  const quoted = values.map((v) => `“${v}”`);
-  return quoted.length > 1 ? `${quoted.slice(0, -1).join(', ')} or ${quoted.at(-1)}` : (quoted[0] ?? '…');
+/** "“HR”, “IT” or “Sales”". The end of a long list is only counted, as in the report, unless it is `whole`. */
+export function namesOf(values: string[], word: 'and' | 'or', whole = false): string {
+  const said = values.slice(0, whole ? undefined : values.length > 5 ? 4 : 5).map((v) => `“${v}”`);
+  if (values.length > said.length) said.push(`${values.length - said.length} more`);
+  return said.length > 1 ? `${said.slice(0, -1).join(', ')} ${word} ${said.at(-1)}` : (said[0] ?? '…');
 }
 /** When a rule fits: "“VPN” is “no”", or "Department is “HR” or “IT”". */
-export function ruleTest(rule: Rule, stage: Pick<StageShort, 'fields'>): string {
+export function ruleTest(rule: Rule, stage: Pick<StageShort, 'fields'>, whole = false): string {
   const { test } = rule;
   const name = 'person' in rule ? KNOWN[rule.person] : `“${stage.fields.find((f) => f.name === rule.field)?.label ?? rule.field}”`;
   const fits = { empty: 'is empty', not_empty: 'is filled in', equals: 'is', contains: 'contains', matches: 'matches', one_of: 'is' }[test.is];
-  return `${name} ${fits}${'value' in test ? ` ${anyOf([test.value].flat())}` : ''}`;
+  return `${name} ${fits}${'value' in test ? ` ${namesOf([test.value].flat(), 'or', whole)}` : ''}`;
 }
 /** What it does then: "finish". */
 export const ruleThen = ({ then }: Rule, stages: StageShort[]) =>
   then.do === 'go_to' ? `go to “${stages.find((s) => s.id === then.stage)?.name ?? 'a deleted page'}”` : then.do === 'ask_again' ? 'ask again' : 'finish';
 /** A rule as a sentence: "If “VPN” is “no”, finish". */
-export const ruleText = (rule: Rule, stage: Pick<StageShort, 'fields'>, stages: StageShort[]) => `If ${ruleTest(rule, stage)}, ${ruleThen(rule, stages)}`;
+export const ruleText = (rule: Rule, stage: Pick<StageShort, 'fields'>, stages: StageShort[], whole = false) => `If ${ruleTest(rule, stage, whole)}, ${ruleThen(rule, stages)}`;
 
 /** One line about each page of a scenario. */
 export function summary(scenario: Scenario, number: number): string[] {

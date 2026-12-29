@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
-import { api, checkPhone, expect, login, newAccounts, newScenario, newUser, pick, png, running, test, unique, zip, type Client } from './helpers';
+import { api, checkPhone, expect, largeWindow, login, newAccounts, newScenario, newUser, pick, png, running, test, unique, zip, type Client } from './helpers';
 
 const LOGIN = '<form><label>User <input name="user"></label><label>Password <input type="password" name="pass"></label><button>Go</button></form>';
 const menu = (page: Page, name: string) => page.locator('.v-navigation-drawer').getByRole('link', { name });
@@ -134,6 +134,46 @@ test('a scenario of the library is chosen for a company, also when a campaign be
   await heading(page, 'Spring');
   await page.getByRole('group', { name: 'Pages and email', exact: true }).getByRole('link').click();
   await expect(page.getByRole('list', { name: 'Pages' })).toContainText('Asks for New VPN');
+});
+
+test('rules about departments and positions stay with the company', async ({ page, newPage }) => {
+  const { admin, company } = await newAccounts(newPage);
+  const editor = await editorOf(admin, company);
+  await login(page, editor.username, editor.password);
+  const scenario = await newScenario(page, company, 'Welcome');
+  const stage = await api(page, 'POST', `/api/v1${scenario}/import`, { name: 'Sign in', html: LOGIN });
+  const finish = { do: 'finish' };
+  await api(page, 'PATCH', `/api/v1${scenario}/stages/${stage.id}`, {
+    version: stage.version,
+    rules: [
+      { person: 'department', test: { is: 'one_of', value: ['HR', 'IT'] }, then: finish },
+      { field: 'user', test: { is: 'empty' }, then: finish },
+    ],
+  });
+  await page.goto(scenario);
+  for (const what of ['Save as a file', 'Save to the library']) {
+    await more(page);
+    await command(page, what).click();
+    const stays = dialog(page).getByRole('list', { name: 'Rules that stay here' }).getByRole('listitem');
+    await expect(stays).toHaveText(['Sign in: If Department is “HR” or “IT”, finish']);
+    await checkPhone(page);
+    if (what === 'Save as a file') await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+  }
+  const name = unique('Welcome');
+  await dialog(page).getByLabel('Name', { exact: true }).fill(name);
+  await dialog(page).getByLabel(/^I have looked/).check();
+  await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await heading(page, name);
+  const entry = new URL(page.url()).pathname;
+  const [saved] = (await api(page, 'GET', `/api/v1${entry}`)).stages;
+  expect(saved.rules).toEqual([{ field: 'user', test: { is: 'empty' }, then: finish }]);
+
+  // Nobody can begin one there.
+  await largeWindow(page);
+  await page.goto(`${entry}/pages/${saved.id}?view=code`);
+  await page.getByRole('combobox', { name: 'Field', exact: true }).press('ArrowDown');
+  await expect(page.getByRole('option').first()).toBeVisible();
+  await expect(page.getByRole('option', { name: /Department|Position/ })).toHaveCount(0);
 });
 
 test('a campaign goes back to the library without the name of the client', async ({ page, newPage }) => {

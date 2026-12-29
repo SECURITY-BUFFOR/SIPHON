@@ -77,7 +77,7 @@ const shown = computed(() => props.scenario.stages[number.value]);
 /** What the rules ask about people, and what is to be true of Anna. */
 const asked = computed(() => step.value?.asks_about ?? []);
 const person = reactive<Record<Known, string | null>>({ department: 'Finance', position: 'Accountant' });
-const groups = useGroups(() => props.scenario.company?.id, () => asked.value.length > 0);
+const { groups } = useGroups(() => props.scenario.company?.id, () => asked.value.length > 0);
 
 async function go(body: { at: string; answers?: [string, string][] }): Promise<Step | undefined> {
   if (busy.value) return undefined;

@@ -288,6 +288,32 @@ async fn an_entry_names_only_the_kind_of_a_service() {
 }
 
 #[tokio::test]
+async fn an_entry_has_no_rules_about_people() {
+    let app = TestApp::new().await;
+    let mut ed = editor(&app).await;
+    let url = entry(&mut ed, "Survey").await;
+    let made = page(&mut ed, &url, "Login", LOGIN).await;
+    let one = format!("{url}/stages/{}", text(&made["id"]));
+    let finish = json!({"do": "finish"});
+    let rules = json!([
+        {"field": "user", "test": {"is": "empty"}, "then": finish},
+        {"person": "position", "test": {"is": "contains", "value": "Director"}, "then": finish},
+    ]);
+    // It is said while somebody writes it, and when it is to be saved.
+    let body = json!({"html": LOGIN, "rules": rules, "view": "none"});
+    let (_, seen) = ed.post(&format!("{one}/view"), body).await;
+    let (status, refused) = ed.patch(&one, json!({"version": 1, "rules": rules})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    for v in [&seen, &refused] {
+        let problems = v["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 1, "{v}");
+        assert_eq!(problems[0]["rule"], 1, "{v}");
+        let said = text(&problems[0]["text"]);
+        assert!(said.contains("Only a scenario of a company"), "{said}");
+    }
+}
+
+#[tokio::test]
 async fn an_entry_works_like_any_scenario() {
     let app = TestApp::new().await;
     let mut ed = editor(&app).await;

@@ -3,30 +3,15 @@
     <h2 id="rules" class="ax-h3">When the form is sent</h2>
     <ol v-if="rules.length" class="plain">
       <li v-for="(r, i) in rules" :key="i" :ref="(e) => i === open && keep(e as HTMLElement | null)" :tabindex="i === open ? -1 : undefined">
-        <template v-if="readonly">{{ ruleText(r, { fields }, stages) }}</template>
+        <template v-if="readonly">{{ ruleText(r, { fields }, stages, true) }}</template>
         <template v-else>
           <div class="rule">
             <span>If</span>
             <v-select :model-value="subject(r)" aria-label="Field" :items="subjects(r)" density="compact" hide-details @update:model-value="(of: string) => about(i, of)" />
             <v-select :model-value="r.test.is" aria-label="Test" :items="tests(r)" density="compact" hide-details @update:model-value="(is: Is) => set(i, { test: test(is, valueOf(r)) })" />
-            <v-combobox
-              v-if="r.test.is === 'one_of' && 'person' in r"
-              :model-value="r.test.value"
-              :aria-label="`${KNOWN[r.person]}s`"
-              :placeholder="r.test.value.length ? undefined : 'Choose, or type a name'"
-              :items="groups?.[r.person] ?? []"
-              item-title="name"
-              item-value="name"
-              :item-props="(g: Group) => ({ subtitle: people(g.people) })"
-              :return-object="false"
-              multiple
-              chips
-              closable-chips
-              density="compact"
-              hide-details
-              class="wide"
-              @update:model-value="(names: string[]) => set(i, { test: { is: 'one_of', value: apart(names) } })"
-            />
+            <div v-if="r.test.is === 'one_of' && 'person' in r" class="wide">
+              <group-choice v-if="company" :person="r.person" :groups="groups" :failed="failed" :model-value="r.test.value" @update:model-value="(names) => set(i, { test: { is: 'one_of', value: names } })" />
+            </div>
             <v-text-field v-else-if="'value' in r.test" :model-value="r.test.value" aria-label="Value" density="compact" hide-details class="wide" @change="(e: Event) => set(i, { test: test(r.test.is, typed(e)) })" />
             <span class="wide">then</span>
             <v-select :model-value="leads(r)" aria-label="Then" :items="places(r)" density="compact" hide-details class="wide" @update:model-value="(to: string) => set(i, { then: then(to, messageOf(r)) })" />
@@ -38,20 +23,21 @@
             <v-btn icon="mdi-delete-outline" size="x-small" variant="text" :aria-label="`Remove rule ${i + 1}`" @click="emit('change', rules.filter((_, n) => n !== i))" />
           </div>
         </template>
-        <p v-if="whom(r)" class="muted">{{ whom(r) }}</p>
+        <p v-if="whom[i]" class="muted">{{ whom[i] }}</p>
         <div v-for="p in problems.filter((x) => x.rule === i)" :key="p.text" class="ax-problem">{{ p.text }}</div>
       </li>
     </ol>
     <p class="muted">{{ follows }}</p>
-    <v-btn v-if="!readonly && (fields.length || hasForm)" variant="outlined" size="small" prepend-icon="mdi-plus" @click="add">Add rule</v-btn>
+    <v-btn v-if="!readonly && (fields.length || (hasForm && company))" variant="outlined" size="small" prepend-icon="mdi-plus" @click="add">Add rule</v-btn>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted } from 'vue';
-import type { Group, Known, PageProblem, Rule, RuleTest, RuleThen, StageField, StageShort } from '@/api/types';
-import { fitting, isSameName, useGroups } from '@/composables/groups';
-import { isSecret, KNOWN, ruleText } from '@/util/scenario';
+import type { Known, PageProblem, Rule, RuleTest, RuleThen, StageField, StageShort } from '@/api/types';
+import { fitting, people, useGroups } from '@/composables/groups';
+import { isSecret, KNOWN, namesOf, ruleText } from '@/util/scenario';
+import GroupChoice from '@/components/GroupChoice.vue';
 
 const props = defineProps<{
   rules: Rule[];
@@ -101,28 +87,27 @@ const [FIELD, PERSON] = ['field ', 'person '];
 const subject = (r: Rule) => ('person' in r ? PERSON + r.person : FIELD + r.field);
 function subjects(r: Rule) {
   const fields = props.fields.map((f) => ({ value: FIELD + f.name, title: f.label }));
-  const people = (Object.keys(KNOWN) as Known[]).map((k) => ({ value: PERSON + k, title: KNOWN[k], props: { subtitle: 'from the list of people' } }));
-  const list = [...fields, ...people];
+  const known = (Object.keys(KNOWN) as Known[]).filter((k) => props.company || ('person' in r && r.person === k));
+  const list = [...fields, ...known.map((k) => ({ value: PERSON + k, title: KNOWN[k], props: { subtitle: 'from the list of people' } }))];
   return 'person' in r || list.some((f) => f.value === subject(r)) ? list : [...list, { value: subject(r), title: r.field }];
 }
 // What a secret says is not known, so it cannot be compared. A test that is there already stays visible.
 const tests = (r: Rule) => ('person' in r ? PEOPLE_TESTS : TESTS.filter((t) => !compares(t.value) || !secret(r) || t.value === r.test.is));
 
-const groups = useGroups(() => props.company, () => props.rules.some((r) => 'person' in r));
-const people = (n: number) => (n === 1 ? '1 person' : `${n} people`);
-/** Each name once, without spaces around it. */
-const apart = (names: string[]) => names.map((n) => n.trim()).filter((n, i, all) => n && all.findIndex((other) => isSameName(other, n)) === i);
-/** Whom a rule about people is for. */
-function whom(r: Rule): string {
-  const all = groups.value;
-  if (!all || !('person' in r)) return '';
+const { groups, failed } = useGroups(() => props.company, () => props.rules.some((r) => 'person' in r));
+/** For each rule about people, whom it is for. */
+const whom = computed(() => props.rules.map((r) => {
+  if (!('person' in r)) return '';
+  // From before rules about people needed a company.
+  if (!props.company) return props.readonly ? '' : ruleText(r, props, props.stages, true);
+  const [all, { test }] = [groups.value, r];
+  if (!all) return '';
   if (!all[r.person].length) return `The lists of this company say no ${r.person} of anybody.`;
-  if ('value' in r.test && !r.test.value.length) return '';
-  const { test } = r;
-  const unknown = test.is === 'one_of' ? test.value.filter((v) => !all[r.person].some((g) => isSameName(g.name, v))) : [];
-  if (unknown.length) return `Nobody in this company has ${unknown.map((v) => `“${v}”`).join(', ')}.`;
-  return `Fits ${fitting(test, r.person, all)} of ${people(all.people)} in this company.`;
-}
+  if ('value' in test && !test.value.length) return '';
+  const fits = fitting(test, r.person, all);
+  if (fits.unknown.length) return `Nobody in this company has ${namesOf(fits.unknown, 'and')}.`;
+  return `Fits ${fits.people.toLocaleString('en')} of ${people(all.people)} in this company.`;
+}));
 function places(r: Rule) {
   const pages = props.stages.filter((s) => s.id !== props.here || leads(r) === s.id).map((s) => ({ value: s.id, title: `go to “${s.name}”` }));
   // Asked again, people would still be in the same department.

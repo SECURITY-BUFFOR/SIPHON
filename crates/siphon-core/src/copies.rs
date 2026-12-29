@@ -93,7 +93,8 @@ pub(crate) struct Content {
     pub stages: Vec<(Uuid, StageContent)>,
 }
 
-/// What a copy gets. When it leaves its company, services become only their kind.
+/// What a copy gets. When it leaves its company, services become only their kind, and the rules
+/// about its people stay there.
 pub(crate) async fn content(
     ctx: &AppContext,
     s: &Scenario,
@@ -131,6 +132,7 @@ pub(crate) async fn content(
                 content.service_kind = Some(service.fields.kind);
             }
             content.report = None;
+            content.rules = rules_without_people(&content.rules)?;
         }
         stages.push((row.id, content));
     }
@@ -201,6 +203,13 @@ async fn check_services(
         }
     }
     Ok(())
+}
+
+/// The rules of a page without those about departments and positions.
+fn rules_without_people(rules: &Value) -> Result<Value, ApiError> {
+    let mut rules: Vec<Rule> = serde_json::from_value(rules.clone()).map_err(ApiError::internal)?;
+    rules.retain(|rule| rule.person().is_none());
+    Ok(json!(rules))
 }
 
 /// The rules of a page whose pages have new ids.

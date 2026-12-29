@@ -165,17 +165,24 @@ pub fn fields(stage: &[StageField]) -> Vec<Field> {
 }
 
 /// Everything that stops a page from being saved: the page itself first, then its rules with
-/// their number.
+/// their number. Only a company has people whom a rule can be about.
 fn problems(
     html: &str,
     stage_fields: &[StageField],
     rules: &[Rule],
     stages: &[Uuid],
+    in_library: bool,
 ) -> Vec<(Problem, Option<usize>)> {
     let page = pages::check(html, stage_fields).into_iter();
     let known = fields(stage_fields);
     let rules = rules.iter().enumerate().filter_map(|(number, rule)| {
-        let text = rules::problem(rule, &known, stages)?;
+        let text = match rule.person() {
+            Some(person) if in_library => format!(
+                "Only a scenario of a company can ask for the {}. Choose a field, or remove the rule.",
+                person.name()
+            ),
+            _ => rules::problem(rule, &known, stages)?,
+        };
         Some((Problem { line: 0, text }, Some(number)))
     });
     page.map(|p| (p, None)).chain(rules).collect()
@@ -218,7 +225,7 @@ pub fn missing(
                 text,
             });
         };
-        let problems = problems(&stage.html, &stage.fields, &stage.rules, &ids).len();
+        let problems = problems(&stage.html, &stage.fields, &stage.rules, &ids, in_library).len();
         if problems > 0 {
             let s = if problems == 1 { "" } else { "s" };
             let text = format!("This page has {problems} problem{s}. Open it to see more.");
@@ -933,12 +940,13 @@ async fn check_content(
     let ids: Vec<Uuid> = stages(ctx, s.id).await?.iter().map(|s| s.id).collect();
     let files = page_files::read_all(ctx, Owner::Stage(id)).await?;
     let brand = place.brand(ctx).await?;
+    let in_library = place.company().is_none();
     let new = new.clone();
     let found = aside(move || -> Result<_, ApiError> {
         let fields: Vec<StageField> =
             serde_json::from_value(new.fields).map_err(ApiError::internal)?;
         let rules: Vec<Rule> = serde_json::from_value(new.rules).map_err(ApiError::internal)?;
-        let found = problems(&new.html, &fields, &rules, &ids);
+        let found = problems(&new.html, &fields, &rules, &ids, in_library);
         if found.is_empty() {
             // It must be possible to finish it, too.
             pages::render(&new.html, &files, &brand, View::Page)?;
@@ -1013,6 +1021,7 @@ pub async fn view(
     let mut files = page_files::read_all(ctx, Owner::Stage(stage.id)).await?;
     page_files::replace_styles(&mut files, styles);
     let brand = place.brand(ctx).await?;
+    let in_library = place.company().is_none();
     aside(move || {
         let shown = match view.as_str() {
             "design" => Some(pages::render(&html, &files, &brand, View::Design)?),
@@ -1020,7 +1029,7 @@ pub async fn view(
         };
         let mut fields = pages::suggested(&html);
         keep_decided(&mut fields, &decided);
-        let problems = problems(&html, &fields, &rules, &ids);
+        let problems = problems(&html, &fields, &rules, &ids, in_library);
         let needs = pages::needs(&html, &files);
         Ok(json!({
             "html": shown,

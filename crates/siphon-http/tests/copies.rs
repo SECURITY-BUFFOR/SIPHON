@@ -918,6 +918,52 @@ async fn a_file_leaves_a_company_like_a_copy_for_the_library() {
     assert!(saved.starts_with(b"PK"));
 }
 
+#[tokio::test]
+async fn rules_about_people_stay_with_the_company() {
+    let mut w = World::new().await;
+    let own = w.scenario().await;
+    let s = w.get(&own).await;
+    let first = format!("{own}/stages/{}", text(&s["stages"][0]["id"]));
+    let about_field = s["stages"][0]["rules"][0].clone();
+    let last = s["stages"][2]["id"].clone();
+    let about_people = json!({"person": "department", "then": {"do": "go_to", "stage": last},
+                              "test": {"is": "one_of", "value": ["Harbour office"]}});
+    let rules = json!([about_people, about_field]);
+    w.patch(&first, json!({"version": 2, "rules": rules})).await;
+
+    let kinds = |s: &Value| -> Vec<bool> {
+        let rules = s["stages"][0]["rules"].as_array().unwrap().iter();
+        rules.map(|r| r["person"].is_string()).collect()
+    };
+    let company = json!({"company": w.company});
+    let beside = w.copy(&own, company.clone()).await;
+    assert_eq!(kinds(&w.get(&beside).await), [true, false]);
+    let to_library = w.looked_at(&own).await;
+    let entry = w.copy(&own, to_library).await;
+    assert_eq!(kinds(&w.get(&entry).await), [false]);
+    let data = w.save(&own, "").await;
+    let (_, read) = w
+        .read(&format!("companies/{}/scenarios", w.company), &data)
+        .await;
+    assert_eq!(kinds(&read), [false]);
+    // The one that is left leads to the same page as before.
+    let to = &read["stages"][0]["rules"][0]["then"]["stage"];
+    assert_eq!(*to, read["stages"][2]["id"]);
+
+    // An entry from before that has one can still be used for a company, and keeps it there.
+    let entry_id = entry.rsplit('/').next().unwrap();
+    w.sql(&format!(
+        "UPDATE stages SET rules = '[{{\"person\": \"position\", \"test\": \
+         {{\"is\": \"not_empty\"}}, \"then\": {{\"do\": \"finish\"}}}}]' \
+         WHERE scenario_id = '{entry_id}'"
+    ))
+    .await;
+    let used = w.copy(&entry, company).await;
+    let used = w.get(&used).await;
+    assert_eq!(kinds(&used), [true]);
+    assert!(!used["missing"].to_string().contains("problem"), "{used}");
+}
+
 fn zipped(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, data) in entries {

@@ -12,6 +12,12 @@
                 <b><router-link v-if="l.to" :to="l.to" target="_blank" class="link">{{ l.where }}</router-link><template v-else>{{ l.where }}</template></b>: {{ l.text }}
               </li>
             </ul>
+            <template v-if="staying.length">
+              <p>Only a company has departments and positions, so {{ staying.length === 1 ? 'this rule stays' : 'these rules stay' }} here and {{ staying.length === 1 ? 'is' : 'are' }} not in the {{ asFile ? 'file' : 'copy' }}:</p>
+              <ul class="found" aria-label="Rules that stay here">
+                <li v-for="(r, i) in staying" :key="i"><b><router-link :to="r.to!" target="_blank" class="link">{{ r.where }}</router-link></b>: {{ r.text }}</li>
+              </ul>
+            </template>
             <v-checkbox v-if="names" v-model="replace" :label="`Put {{ company.name }} in place of “${client}” in the copy (${times(names)})`" density="compact" />
             <template v-if="!asFile">
               <v-text-field v-model="form.name" label="Name" :error-messages="errors.name" />
@@ -41,6 +47,7 @@ import type { Mention, Mentions, Scenario } from '@/api/types';
 import { useSubmit } from '@/composables/submit';
 import { count } from '@/util/format';
 import { languages } from '@/util/languages';
+import { ruleText } from '@/util/scenario';
 import { useToastStore } from '@/stores/toast';
 
 const props = defineProps<{ scenarioId: string; client: string; asFile?: boolean }>();
@@ -101,6 +108,12 @@ const lines = computed(() => [
   ...(list.value?.mentions ?? []).map((m) => ({ ...place(m.stage, m.part), text: said(m) })),
   ...(list.value?.unread ?? []).map((u) => ({ ...place(u.stage), text: `SIPHON cannot read ${u.path ? `the file ${u.path}` : `${count(u.count, 'file')} in the page itself`}` })),
 ]);
+
+/** The rules about people, which the copy does not get. */
+const staying = computed(() => {
+  const stages = s.value?.stages ?? [];
+  return stages.flatMap((p) => p.rules.filter((r) => 'person' in r).map((r) => ({ ...place(p.id), text: ruleText(r, p, stages, true) })));
+});
 
 async function send() {
   const seen = { seen: list.value?.seen, replace_name: replace.value };
