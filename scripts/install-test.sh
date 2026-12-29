@@ -424,6 +424,15 @@ print(tomllib.loads(manifest)["backend"].get(sys.argv[2], ""))' "$work/plugin.zi
   grep -q 'did not identify a user' <<< "$said" || fail "people can say themselves who they are: $said"
   until_true "the agent is connected again" connected
 
+  step "An update starts the proxy anew, too"
+  # As git does it: a new file in the place of the old one, which the container still has.
+  sed -i 's/<h1>Address not allowed/<h1>Changed by the update/' "$dir/other-address.html"
+  if elsewhere "https://127.0.0.1:$https/" | grep -q 'Changed by the update'; then fail "it is there already, so this proves nothing"; fi
+  "$work/three/deploy/update.sh"
+  elsewhere "https://127.0.0.1:$https/" | grep -q 'Changed by the update' || fail "the proxy runs with its old files"
+  sed -i 's/<h1>Changed by the update/<h1>Address not allowed/' "$dir/other-address.html"
+  until_true "the agent is connected again" connected
+
   step "A renewed certificate for the same key: the agent goes on"
   mv "$dir/certs/siphon.pem" "$work/away/renewed.pem"
   "$dir/example-certs.sh"

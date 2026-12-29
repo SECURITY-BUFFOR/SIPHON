@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Updates SIPHON: makes a backup, gets the new version, restarts and checks.
+# Updates SIPHON: makes a backup, gets the new version, restarts it and its proxy, and checks.
 #
 #   deploy/update.sh                                           the source (git pull) or the same image
 #   deploy/update.sh --image registry.example.com/siphon:1.1.0
@@ -42,6 +42,7 @@ fi
 
 # The new version brings the database up to date when it starts.
 start 300
+update_proxy
 if ! docker compose exec -T siphon siphon check < /dev/null; then
   echo "SIPHON was updated, but the check found problems (see above)." >&2
   exit 1
