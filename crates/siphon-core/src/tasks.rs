@@ -18,6 +18,8 @@ pub const PERIODIC_TASKS: &[(&str, i64)] = &[
     ("nightly_backup", 86_400),
     ("backup_reminder", 86_400),
     ("renew_certificates", 3600),
+    // Last: without a connection it takes a while.
+    ("check_updates", 86_400),
 ];
 
 /// A run that did not finish within this time is considered crashed and may be retried.
@@ -46,6 +48,7 @@ pub async fn run_task(ctx: &AppContext, id: &str) -> Result<String, ApiError> {
             format!("{} written", file.display())
         }
         "backup_reminder" => crate::backup::remind(ctx).await?,
+        "check_updates" => crate::updates::check(ctx).await?,
         "renew_certificates" => {
             format!("{} renewed", crate::certificates::renew_due(ctx).await?)
         }

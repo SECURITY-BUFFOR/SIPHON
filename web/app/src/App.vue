@@ -27,6 +27,7 @@
         <notification-bell />
         <user-menu class="mr-2" />
       </v-app-bar>
+      <update-bar />
 
       <v-navigation-drawer
         v-model="drawer"
@@ -74,6 +75,7 @@ import { appBar, type Crumb } from '@/stores/appbar';
 import { initialTheme, uiSettings } from '@/stores/settings';
 import ToastQueue from '@/components/ToastQueue.vue';
 import NotificationBell from '@/components/NotificationBell.vue';
+import UpdateBar from '@/components/shell/UpdateBar.vue';
 import UserMenu from '@/components/shell/UserMenu.vue';
 import SiphonMark from '@/components/shell/SiphonMark.vue';
 

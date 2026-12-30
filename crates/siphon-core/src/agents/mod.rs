@@ -21,6 +21,7 @@ use crate::access::{Caller, CompanyAccess, CompanyRole};
 use crate::audit::{self, Event, Subject};
 use crate::engagements::Engagement;
 use crate::input::{Input, NAME_MAX, normalize_host};
+use crate::updates::numbers;
 use crate::{ApiError, AppContext};
 
 pub use enroll::{Certificate, Setup, enroll, server_key};
@@ -74,10 +75,6 @@ fn admin_json(ctx: &AppContext, agent: &Agent, companies: &[Value]) -> Value {
 
 /// Whether a program is older than this server. What is not a version is not called old.
 fn is_older(version: &str) -> bool {
-    let numbers = |text: &str| -> Option<Vec<u64>> {
-        let plain = text.split(['-', '+']).next()?;
-        plain.split('.').map(|n| n.parse().ok()).collect()
-    };
     let own = numbers(env!("CARGO_PKG_VERSION"));
     numbers(version).is_some_and(|theirs| Some(theirs) < own)
 }

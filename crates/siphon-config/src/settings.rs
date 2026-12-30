@@ -4,6 +4,10 @@ use std::time::Duration;
 
 pub const SECRET_KEY_PLACEHOLDER: &str = "TODO-change-me-generate-a-random-secret-key";
 
+/// The branch that `deploy/update.sh` gets.
+const NEWEST_VERSION: &str =
+    "https://raw.githubusercontent.com/SECURITY-BUFFOR/SIPHON/main/Cargo.toml";
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub secret_key: String,
@@ -35,6 +39,8 @@ pub struct Settings {
     pub sensitive_operation_timeout: Duration,
     /// Do not run periodic maintenance in `siphon serve`.
     pub disable_periodic_tasks: bool,
+    /// Where the version of the newest release is written; `None`: nobody looks for one.
+    pub update_check_url: Option<String>,
     pub encryption_keys_json: Option<String>,
     pub default_encryption_key_id: Option<String>,
     pub encryption_plaintext_fallback: bool,
@@ -268,6 +274,8 @@ impl Settings {
             mfa_login_timeout: Duration::from_secs(5 * 60),
             sensitive_operation_timeout: Duration::from_secs(15 * 60),
             disable_periodic_tasks: env_bool("DISABLE_PERIODIC_TASKS", false)?,
+            update_check_url: env_bool("UPDATE_CHECK", true)?
+                .then(|| env("UPDATE_CHECK_URL").unwrap_or_else(|| NEWEST_VERSION.into())),
             encryption_keys_json: env("ENCRYPTION_KEYS"),
             default_encryption_key_id: env("DEFAULT_ENCRYPTION_KEY_ID"),
             encryption_plaintext_fallback: env_bool("ENCRYPTION_PLAINTEXT_FALLBACK", false)?,

@@ -66,7 +66,7 @@ set -a
 source "$work/env"
 DATABASE_URL="postgres://postgres:test@127.0.0.1:$(docker port "$name" 5432/tcp | head -1 | sed 's/.*://')/postgres"
 BIND_ADDRESS="127.0.0.1:$port" ALLOWED_HOSTS=127.0.0.1
-MEDIA_ROOT="$work/files" BACKUP_DIR="$work/backups" FRONTEND_DIR="$PWD/web/dist" RUST_LOG=info
+UPDATE_CHECK=false MEDIA_ROOT="$work/files" BACKUP_DIR="$work/backups" FRONTEND_DIR="$PWD/web/dist" RUST_LOG=info
 SIPHON_E2E_URL="http://127.0.0.1:$port" PUBLIC_URL="http://127.0.0.1:$port"
 E2E_AGENT="$(realpath "${CARGO_TARGET_DIR:-target}/debug/siphon-agent")"
 E2E_USERNAME=admin E2E_PASSWORD="Browser-Test-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"

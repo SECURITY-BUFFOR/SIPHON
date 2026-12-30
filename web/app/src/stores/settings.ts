@@ -9,10 +9,12 @@ export type ThemePref = 'system' | 'light' | 'dark';
 type Settings = {
   theme: ThemePref;
   navExpanded: boolean;
+  /** The version whose alert this person has closed. */
+  hiddenUpdate: string;
 };
 
 const KEY = 'siphon.ui';
-const DEFAULTS: Settings = { theme: 'system', navExpanded: false };
+const DEFAULTS: Settings = { theme: 'system', navExpanded: false, hiddenUpdate: '' };
 
 function load(): Settings {
   try {

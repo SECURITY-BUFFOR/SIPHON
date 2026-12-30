@@ -612,6 +612,10 @@ request 18100 GET "/api/v1/companies/$company" | grep -q '"Acme"' || fail "compa
 backup="$(compose one exec -T siphon sh -c 'ls /backups/*.siphonbak' | tail -1)"
 [[ -n "$backup" ]] || fail "the update made no backup"
 
+step "It asks GitHub for the newest version"
+asked() { compose one logs siphon 2>&1 | grep -qE 'periodic task check_updates: .*(is the newest version|is out)'; }
+until_true "an answer about the newest version" asked
+
 step "An agent on another machine: nothing is left behind when it cannot be set up"
 network="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$(compose one ps -q siphon)")"
 # On a real machine ports below 1024 need a right; Docker gives it to everybody otherwise.

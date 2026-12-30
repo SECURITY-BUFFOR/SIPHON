@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use siphon_core::axiom::{design, setup};
 use siphon_core::configuration::ConfigurationService;
-use siphon_core::{AppContext, audit, local_ca, public_settings, tasks};
+use siphon_core::{AppContext, audit, local_ca, public_settings, tasks, updates};
 
 use super::support::object;
 use crate::error::ApiResult;
@@ -58,8 +58,13 @@ pub async fn healthcheck(State(ctx): State<AppContext>) -> Response {
 pub async fn settings(
     State(ctx): State<AppContext>,
     OptionalAuthUser(auth): OptionalAuthUser,
-) -> Json<Value> {
-    Json(public_settings::build(&ctx, auth.as_ref().map(|a| &a.user)))
+) -> ApiResult<Json<Value>> {
+    let mut settings = public_settings::build(&ctx, auth.as_ref().map(|a| &a.user));
+    // Also while administrator mode is off. Nobody else learns that this server is old.
+    if auth.is_some_and(|a| a.user.is_superuser) {
+        settings["update"] = json!(updates::available(&ctx).await?);
+    }
+    Ok(Json(settings))
 }
 
 /// The certificate of SIPHON's own authority, for people who want their browser to trust it.

@@ -97,6 +97,7 @@ impl TestApp {
         settings.media_root = dir.path().join("files");
         settings.backup_dir = dir.path().join("backups");
         settings.backup_key = Some(TEST_BACKUP_KEY.into());
+        settings.update_check_url = None;
         change(&mut settings);
         let db = Db::connect(&url, 1).await.unwrap();
         db.migrate_to(version).await.unwrap();

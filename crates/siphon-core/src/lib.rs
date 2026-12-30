@@ -57,6 +57,7 @@ pub mod test_email;
 pub mod testpage;
 pub mod throttle;
 pub mod transfer;
+pub mod updates;
 pub mod users;
 pub mod visitors;
 pub mod web_addresses;
