@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use siphon_protocol::rules::Handling;
 
-mod address;
+pub(crate) mod address;
 pub mod bundle;
 mod clean;
 pub mod email;
@@ -21,7 +21,7 @@ pub(crate) use clean::without_scripts;
 pub use import::{Imported, Report, Script, ZIP_MAX, file, import};
 pub use inspect::{check, inspect, suggested};
 pub use render::{Attached, Needs, needs, needs_of_email, render, render_email, without_refresh};
-pub(crate) use render::{into_folder, not_too_long};
+pub(crate) use render::{into_folder, is_script, not_too_long};
 
 /// Pages in a scenario.
 pub const STAGES_MAX: usize = 20;

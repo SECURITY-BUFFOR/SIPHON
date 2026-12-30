@@ -301,7 +301,9 @@ impl Office {
         for name in self.parts.keys().filter(|n| *n != "[Content_Types].xml") {
             let end = name.rsplit('.').next().unwrap();
             let known = types.contains(&format!("PartName=\"/{name}\""))
-                || types.contains(&format!("Extension=\"{end}\""));
+                || types
+                    .to_lowercase()
+                    .contains(&format!("extension=\"{}\"", end.to_lowercase()));
             assert!(known, "nothing says what {name} is");
             if name.ends_with(".rels") {
                 continue;
@@ -728,4 +730,512 @@ fn names_of_files_are_harmless() {
     let mut a = attachment(Docx);
     a.name = "ż".repeat(300);
     assert_eq!(made(&a).name.chars().count(), 125);
+}
+
+// ---- files that somebody made ----
+
+const TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+const RELATIONS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const RELATED: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const EXCEL: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const SLIDES: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+/// `(id, kind, target)`; an address on the web is elsewhere.
+fn relations(all: &[(&str, &str, &str)]) -> String {
+    let all = all.iter().map(|(id, kind, target)| {
+        let elsewhere = ["hyperlink", "attachedTemplate", "externalLinkPath"].contains(kind)
+            || target.starts_with("http");
+        let mode = if elsewhere {
+            " TargetMode=\"External\""
+        } else {
+            ""
+        };
+        format!("<Relationship Id=\"{id}\" Type=\"{RELATED}/{kind}\" Target=\"{target}\"{mode}/>")
+    });
+    format!(
+        "<Relationships xmlns=\"{RELATIONS}\">{}</Relationships>",
+        all.collect::<String>()
+    )
+}
+
+/// An office file with these parts, of which the first one is the main one.
+fn office(parts: &[(&str, &str)]) -> Vec<u8> {
+    let types = format!(
+        "<Types xmlns=\"{TYPES}\"><Default Extension=\"rels\" ContentType=\"r\"/>\
+         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+         <Default Extension=\"PNG\" ContentType=\"image/png\"/>\
+         <Default Extension=\"bin\" ContentType=\"x\"/></Types>"
+    );
+    let main = relations(&[("rId1", "officeDocument", parts[0].0)]);
+    let mut all = vec![
+        ("[Content_Types].xml", types.as_str()),
+        ("_rels/.rels", &main),
+    ];
+    // Those that a test brings itself are taken.
+    all.retain(|(name, _)| parts.iter().all(|(own, _)| own != name));
+    all.extend(parts);
+    packed(&all)
+}
+
+fn word_with(body: &str, more: &[(&str, &str)]) -> Vec<u8> {
+    let document = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<w:document xmlns:w=\"{WORD}\" \
+         xmlns:r=\"{RELATED}\"><w:body>{body}<w:sectPr/></w:body></w:document>"
+    );
+    let mut parts = vec![("word/document.xml", document.as_str())];
+    parts.extend(more);
+    office(&parts)
+}
+
+/// An attachment that is such a file.
+fn own(name: &str, data: Vec<u8>) -> (Attachment, Files) {
+    let path = format!("attachments/{name}");
+    let a = Attachment {
+        file: path.clone(),
+        name: "Rules".into(),
+        ..attachment(Own)
+    };
+    (a, [(path.clone(), file(&path, data))].into())
+}
+
+fn made_of(name: &str, data: Vec<u8>) -> Made {
+    let (a, files) = own(name, data);
+    assert_eq!(attachments::check(&[a.clone()], &files), []);
+    made_for(&a, &files, &acme())
+}
+
+fn tells(name: &str, data: &[u8]) -> (bool, bool, bool) {
+    let tells = attachments::look_into(name, data).unwrap();
+    (tells.opened, tells.link, tells.code)
+}
+
+#[test]
+fn placeholders_in_a_word_file_are_filled_in() {
+    let body = "<w:p><w:r><w:t>Dear {{ first</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>_na</w:t>\
+                </w:r><w:r><w:t xml:space=\"preserve\">me}}, a &amp; b </w:t></w:r></w:p>\
+                <w:p><w:hyperlink r:id=\"rId7\"><w:r><w:t>Open</w:t></w:r></w:hyperlink></w:p>\
+                <w:p><w:r><w:rPr><w:i/></w:rPr><w:t>Scan {{qrcode}} now</w:t></w:r></w:p>\
+                <w:p><w:r><w:t>{</w:t></w:r><w:r><w:t>{ link }</w:t></w:r><w:r><w:t>}</w:t></w:r>\
+                <w:r><w:t/></w:r></w:p>";
+    let header = format!(
+        "<w:hdr xmlns:w=\"{WORD}\"><w:p><w:r><w:t>For {{{{ last_name }}}}</w:t></w:r></w:p></w:hdr>"
+    );
+    let needs = relations(&[
+        (
+            "rId7",
+            "hyperlink",
+            "file:///C:\\Users\\x\\%7B%7b%20link%20%7d%7D",
+        ),
+        ("rId8", "header", "header1.xml"),
+        ("rId9", "image", "media/image1.PNG"),
+        ("rId10", "hyperlink", "https://example.com/a"),
+    ]);
+    let settings = format!(
+        "<w:settings xmlns:w=\"{WORD}\" xmlns:r=\"{RELATED}\"><w:zoom w:percent=\"90\"/>\
+         <w:attachedTemplate r:id=\"rId1\"/></w:settings>"
+    );
+    let template = relations(&[("rId1", "attachedTemplate", "file:///C:\\x\\Letter.dotm")]);
+    let data = word_with(
+        body,
+        &[
+            ("word/_rels/document.xml.rels", &needs),
+            ("word/header1.xml", &header),
+            ("word/media/image1.PNG", "a picture"),
+            ("word/settings.xml", &settings),
+            ("word/_rels/settings.xml.rels", &template),
+        ],
+    );
+    assert_eq!(tells("a.docx", &data), (true, true, true));
+    let file = made_of("7.docx", data);
+    assert_eq!(file.name, "Rules.docx");
+    let word = Office::of(&file.data);
+    let text = word.text("word/document.xml");
+    let expected = format!("Dear Żaneta, a & b \nOpen\nScan  now\n{LINK}\n");
+    assert_eq!(text.trim_start_matches('\n'), expected);
+    assert_eq!(word.text("word/header1.xml"), "For O'Neil <x>/y\n");
+    // A template on somebody's computer is of no use for anybody else.
+    assert_eq!(word.elsewhere(), ["https://example.com/a", LINK, PICTURE]);
+    assert!(!word.part("word/settings.xml").contains("attachedTemplate"));
+    assert_eq!(word.parts["word/media/image1.PNG"], b"a picture");
+    let codes = word.parts.values().filter(|d| d.starts_with(b"\x89PNG"));
+    assert_eq!(
+        codes.map(|d| squares(d)).collect::<Vec<_>>(),
+        [squares(&code::png(CODE))]
+    );
+    // What stands around the code still looks as before.
+    let document = word.part("word/document.xml");
+    assert_eq!(
+        document.matches("<w:rPr><w:i/></w:rPr>").count(),
+        2,
+        "{document}"
+    );
+    assert!(!document.contains("{{"), "{document}");
+    let kept = "<w:t xml:space=\"preserve\">Scan </w:t>";
+    assert!(document.contains(kept), "{document}");
+}
+
+/// A workbook with two sheets, of which people see the second one first.
+fn workbook(sheet: &str, more: &[(&str, &str)]) -> Vec<u8> {
+    let book = format!(
+        "<workbook xmlns=\"{EXCEL}\" xmlns:r=\"{RELATED}\"><bookViews><workbookView \
+         activeTab=\"1\"/></bookViews><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/>\
+         <sheet name=\"B\" sheetId=\"2\" r:id=\"rId2\"/></sheets></workbook>"
+    );
+    let needs = relations(&[
+        ("rId1", "worksheet", "worksheets/sheet1.xml"),
+        ("rId2", "worksheet", "/xl/worksheets/sheet2.xml"),
+        ("rId3", "sharedStrings", "sharedStrings.xml"),
+    ]);
+    let texts = format!(
+        "<sst xmlns=\"{EXCEL}\"><si><t>Hello</t></si><si><r><t>For {{{{ last</t></r><r>\
+         <t>_name }}}}</t></r></si></sst>"
+    );
+    let sheet = format!("<worksheet xmlns=\"{EXCEL}\" xmlns:r=\"{RELATED}\">{sheet}</worksheet>");
+    let first = format!("<worksheet xmlns=\"{EXCEL}\"><sheetData/></worksheet>");
+    let mut parts = vec![
+        ("xl/workbook.xml", book.as_str()),
+        ("xl/_rels/workbook.xml.rels", &needs),
+        ("xl/sharedStrings.xml", &texts),
+        ("xl/worksheets/sheet1.xml", &first),
+        ("xl/worksheets/sheet2.xml", &sheet),
+    ];
+    parts.extend(more);
+    office(&parts)
+}
+
+#[test]
+fn a_workbook_tells_when_its_first_sheet_is_shown() {
+    let sheet = "<sheetData/><hyperlinks><hyperlink ref=\"A1\" r:id=\"rId1\"/></hyperlinks>\
+                 <pageMargins/><tableParts count=\"0\"/><extLst/>";
+    let needs = relations(&[("rId1", "hyperlink", "https://{{ link }}")]);
+    let data = workbook(sheet, &[("xl/worksheets/_rels/sheet2.xml.rels", &needs)]);
+    assert_eq!(tells("a.xlsx", &data), (true, true, false));
+    let excel = Office::of(&made_of("7.xlsx", data).data);
+    assert_eq!(excel.elsewhere(), [LINK, PICTURE]);
+    assert!(
+        excel
+            .text("xl/sharedStrings.xml")
+            .contains("For O'Neil <x>/y")
+    );
+    // Excel repairs a file in which something stands at another place.
+    let shown = excel.part("xl/worksheets/sheet2.xml");
+    let at = |what: &str| {
+        shown
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {shown}"))
+    };
+    assert!(at("<pageMargins") < at("<drawing ") && at("<drawing ") < at("<tableParts"));
+    assert!(!excel.part("xl/worksheets/sheet1.xml").contains("drawing"));
+}
+
+#[test]
+fn a_sheet_keeps_its_drawings() {
+    let drawing = "<xdr:wsDr xmlns:xdr=\"x\"><xdr:absoluteAnchor/></xdr:wsDr>";
+    let needs = relations(&[("rId4", "drawing", "../drawings/drawing7.xml")]);
+    let data = workbook(
+        "<sheetData/><drawing r:id=\"rId4\"/>",
+        &[
+            ("xl/worksheets/_rels/sheet2.xml.rels", &needs),
+            ("xl/drawings/drawing7.xml", drawing),
+        ],
+    );
+    let excel = Office::of(&made_of("7.xlsx", data).data);
+    assert_eq!(excel.elsewhere(), [PICTURE]);
+    let shown = excel.part("xl/drawings/drawing7.xml");
+    assert!(
+        shown.contains("<xdr:absoluteAnchor/>") && shown.contains("r:link="),
+        "{shown}"
+    );
+    let sheet = excel.part("xl/worksheets/sheet2.xml");
+    assert_eq!(sheet.matches("<drawing").count(), 1, "{sheet}");
+}
+
+fn slides(text: &str) -> Vec<u8> {
+    let names = format!("xmlns:p=\"{SLIDES}\" xmlns:a=\"{DRAWING}\" xmlns:r=\"{RELATED}\"");
+    let show = format!(
+        "<p:presentation {names}><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId5\"/>\
+         <p:sldId id=\"257\" r:id=\"rId4\"/></p:sldIdLst></p:presentation>"
+    );
+    let slide = |text: &str| {
+        format!(
+            "<p:sld {names}><p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/><p:sp><p:txBody><a:p>\
+             <a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+        )
+    };
+    let needs = relations(&[
+        ("rId4", "slide", "slides/slide1.xml"),
+        ("rId5", "slide", "slides/slide2.xml"),
+    ]);
+    office(&[
+        ("ppt/presentation.xml", &show),
+        ("ppt/_rels/presentation.xml.rels", &needs),
+        ("ppt/slides/slide1.xml", &slide("Last")),
+        ("ppt/slides/slide2.xml", &slide(text)),
+    ])
+}
+
+#[test]
+fn a_presentation_tells_when_its_first_slide_is_shown() {
+    let data = slides("Hello {{ first_name }}");
+    assert_eq!(tells("a.pptx", &data), (true, false, false));
+    let show = Office::of(&made_of("7.pptx", data).data);
+    assert_eq!(show.elsewhere(), [PICTURE]);
+    assert_eq!(show.text("ppt/slides/slide2.xml"), "Hello Żaneta\n");
+    assert!(show.part("ppt/slides/slide2.xml").contains("r:link="));
+    assert!(!show.part("ppt/slides/slide1.xml").contains("r:link="));
+}
+
+/// A PDF whose page has annotations with these actions.
+fn pdf_with(actions: Vec<lopdf::Dictionary>) -> Vec<u8> {
+    use lopdf::{Object, dictionary};
+    let mut pdf = lopdf::Document::with_version("1.5");
+    let pages = pdf.new_object_id();
+    let links = actions.into_iter().map(|action| {
+        let link = dictionary! {"Type" => "Annot", "Subtype" => "Link", "A" => action};
+        Object::Dictionary(link)
+    });
+    let page = dictionary! {
+        "Type" => "Page", "Parent" => pages, "Annots" => links.collect::<Vec<_>>(),
+        "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+    };
+    let page = pdf.add_object(page);
+    let tree = dictionary! {"Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1};
+    pdf.objects.insert(pages, tree.into());
+    let root = pdf.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
+    pdf.trailer.set("Root", root);
+    let mut data = Vec::new();
+    pdf.save_to(&mut data).unwrap();
+    data
+}
+
+fn leads(address: &str) -> lopdf::Dictionary {
+    lopdf::dictionary! {"S" => "URI", "URI" => lopdf::Object::string_literal(address)}
+}
+
+#[test]
+fn links_in_a_pdf_lead_to_the_pages() {
+    let data = pdf_with(vec![
+        leads("file:///C:/Users/x/%7B%7B%20link%20%7D%7D"),
+        leads("https://example.com/"),
+        leads("http://{{link}}"),
+    ]);
+    assert_eq!(tells("a.PDF", &data), (false, true, false));
+    let file = made_of("7.pdf", data);
+    assert_eq!(file.name, "Rules.pdf");
+    let text = String::from_utf8_lossy(&file.data);
+    assert_eq!(text.matches(LINK).count(), 2, "{text}");
+    assert_eq!(text.matches("https://example.com/").count(), 1);
+}
+
+#[test]
+fn a_web_page_somebody_made_is_filled_in() {
+    let page = "<html><body><p>Hi {{ first_name }} of {{ company.name }}</p>\
+                <a href=\"{{ link }}\">Open</a><img src=\"{{ qrcode }}\"></body></html>";
+    assert_eq!(tells("a.html", page.as_bytes()), (true, true, true));
+    let file = made_of("7.htm", page.into());
+    assert_eq!(file.name, "Rules.htm");
+    let text = String::from_utf8(file.data).unwrap();
+    assert!(text.contains("<p>Hi Żaneta of Acme</p>"), "{text}");
+    assert!(
+        text.contains(&format!("<a href=\"{LINK}\">Open</a>")),
+        "{text}"
+    );
+    assert!(text.contains("<img src=\"data:image/png;base64,"), "{text}");
+    assert!(text.contains(PICTURE), "{text}");
+}
+
+#[test]
+fn a_drawing_somebody_made_is_filled_in() {
+    let drawing = "<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><text>Hi \
+                   {{ first_name }}</text><a href=\"{{ link }}\"><text>Open</text></a>\
+                   <image href=\"{{ qrcode }}\" width=\"9\" height=\"9\"/></svg>\n";
+    assert_eq!(tells("a.svg", drawing.as_bytes()), (true, true, true));
+    let text = String::from_utf8(made_of("7.svg", drawing.into()).data).unwrap();
+    assert!(text.contains("<text>Hi Żaneta</text>"), "{text}");
+    assert!(text.contains(&format!("<a href=\"{LINK}\">")), "{text}");
+    assert!(
+        text.contains("<image href=\"data:image/png;base64,"),
+        "{text}"
+    );
+    assert!(
+        text.trim_end().ends_with("/></svg>") && text.contains(PICTURE),
+        "{text}"
+    );
+}
+
+#[test]
+fn files_that_do_more_are_refused() {
+    let word = |more: &[(&str, &str)]| word_with("<w:p/>", more);
+    let body = |body: &str| word_with(body, &[]);
+    let needs = |kind: &str, target: &str| {
+        let all = relations(&[("rId1", kind, target)]);
+        word(&[("word/_rels/document.xml.rels", &all)])
+    };
+    let old = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 and more".to_vec();
+    let macros = format!(
+        "<Types xmlns=\"{TYPES}\"><Override PartName=\"/word/document.xml\" \
+         ContentType=\"application/vnd.ms-word.document.macroEnabled.main+xml\"/></Types>"
+    );
+    let strict = "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument";
+    let strict = relations(&[]).replace(
+        "</Rel",
+        &format!("<Relationship Id=\"a\" Type=\"{strict}\" Target=\"word/document.xml\"/></Rel"),
+    );
+    let script = |s: &str| {
+        leads("{{ link }}")
+            .iter()
+            .next()
+            .map(|_| {
+                lopdf::dictionary! {"S" => s, "JS" => lopdf::Object::string_literal("x")}
+            })
+            .unwrap()
+    };
+    let svg = |inner: &str| {
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{inner}</svg>").into_bytes()
+    };
+    let html = |inner: &str| format!("<a href=\"{{{{ link }}}}\">x</a>{inner}").into_bytes();
+    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        ("a.exe", b"MZ".to_vec(), "Word, Excel"),
+        ("a.docm", word(&[]), "macros"),
+        ("a.docx", old, "password"),
+        ("a.docx", b"PK\x03\x04 broken".to_vec(), "Word"),
+        ("a.docx", slides("x"), "no Word file"),
+        ("a.xlsx", word(&[]), "no Excel file"),
+        ("a.pptx", word(&[]), "no PowerPoint file"),
+        ("a.docx", word(&[("word/vbaProject.bin", "x")]), "macros"),
+        (
+            "a.docx",
+            word(&[("[Content_Types].xml", &macros)]),
+            "macros",
+        ),
+        ("a.docx", word(&[("_rels/.rels", &strict)]), "Strict"),
+        (
+            "a.docx",
+            word(&[("word/activeX/activeX1.xml", "<a/>")]),
+            "ActiveX",
+        ),
+        (
+            "a.docx",
+            word(&[("word/embeddings/oleObject1.bin", "x")]),
+            "another program",
+        ),
+        (
+            "a.docx",
+            needs("image", "https://a.example/a.png"),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            needs("hyperlink", "file://server/a"),
+            "file://server/a",
+        ),
+        ("a.docx", needs("hyperlink", "\\\\server\\a"), "server"),
+        ("a.docx", needs("frame", "https://a.example/"), "a.example"),
+        (
+            "a.docx",
+            body("<w:p><w:r><w:instrText> DDEAUTO x</w:instrText></w:r></w:p>"),
+            "DDEAUTO",
+        ),
+        (
+            "a.docx",
+            body("<w:p><w:fldSimple w:instr=\" INCLUDETEXT x\"/></w:p>"),
+            "INCLUDETEXT",
+        ),
+        (
+            "a.docx",
+            body("<w:p><w:r><w:t>{{ nope }}</w:t></w:r></w:p>"),
+            "“nope” is not known",
+        ),
+        (
+            "a.docx",
+            body("<w:p><w:r><w:t>{{ company.logo }}</w:t></w:r></w:p>"),
+            "company.logo",
+        ),
+        (
+            "a.xlsx",
+            workbook("", &[("xl/externalLinks/externalLink1.xml", "<a/>")]),
+            "workbook",
+        ),
+        (
+            "a.xlsx",
+            workbook("", &[("xl/connections.xml", "<a/>")]),
+            "data from elsewhere",
+        ),
+        (
+            "a.xlsx",
+            workbook("<f>_xlfn.WEBSERVICE(\"x\")</f>", &[]),
+            "WEBSERVICE",
+        ),
+        ("a.pptx", slides("{{ qrcode }}"), "QR code"),
+        ("a.pdf", b"%PDF-1.4 broken".to_vec(), "PDF"),
+        (
+            "a.pdf",
+            pdf_with(vec![leads("https://example.com")]),
+            "{{ link }}",
+        ),
+        (
+            "a.pdf",
+            pdf_with(vec![leads("{{ link }}"), script("JavaScript")]),
+            "JavaScript",
+        ),
+        (
+            "a.pdf",
+            pdf_with(vec![leads("{{ link }}"), script("Launch")]),
+            "Launch",
+        ),
+        ("a.html", html("<script>x()</script>"), "cript"),
+        ("a.html", html("<p onclick=\"x()\">x</p>"), "onclick"),
+        (
+            "a.html",
+            html("<form action=\"https://a.example\"><input name=\"a\"></form>"),
+            "form",
+        ),
+        (
+            "a.html",
+            html("<img src=\"https://a.example/a.png\">"),
+            "a.example",
+        ),
+        ("a.html", html("<img src=\"a.png\">"), "a.png"),
+        ("a.svg", b"<html></html>".to_vec(), "drawing"),
+        ("a.svg", svg("<script>x()</script>"), "script"),
+        ("a.svg", svg("<g onload=\"x()\"/>"), "onload"),
+        ("a.svg", svg("<a href=\"javascript:x()\"/>"), "script"),
+        ("a.svg", svg("<foreignObject/>"), "foreignObject"),
+        (
+            "a.svg",
+            svg("<image href=\"https://a.example/a.png\"/>"),
+            "a.example",
+        ),
+        (
+            "a.svg",
+            svg("<style>@import 'https://a.example/a.css';</style>"),
+            "a.example",
+        ),
+        (
+            "a.svg",
+            svg("<text>{{ nope }}</text>"),
+            "“nope” is not known",
+        ),
+        ("a.svg", svg("<text>{{ qrcode }}</text>"), "qrcode"),
+    ];
+    for (name, data, text) in cases {
+        let found = attachments::look_into(name, &data);
+        let found = found
+            .map(|t| (t.opened, t.link))
+            .map_err(|e| e.message().to_string());
+        let said = found.clone().err().unwrap_or_default();
+        assert!(said.contains(text), "{name} {text}: {found:?}");
+    }
+}
+
+#[test]
+fn a_file_that_is_gone_or_changed_is_a_problem() {
+    let (a, files) = own("7.docx", word_with("<w:p/>", &[]));
+    let check = |files: &Files| attachments::check(&[a.clone()], files);
+    assert_eq!(check(&files), []);
+    assert!(check(&Files::new())[0].text.contains("Upload it again"));
+    let broken = [(a.file.clone(), file("7.docx", b"PK".to_vec()))].into();
+    assert_eq!(check(&broken)[0].attachment, Some(ID));
 }

@@ -17,7 +17,7 @@ pub fn picture(source: &Source, number: u32, about: &str, width: u32, height: u3
     let content = content("pic", source, 0, 0, width, height);
     format!(
         "<w:r><w:drawing><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/\
-         wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+         wordprocessingDrawing\" xmlns:r=\"{RELATED}\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
          <wp:extent cx=\"{width}\" cy=\"{height}\"/>\
          <wp:docPr id=\"{number}\" name=\"Picture {number}\" descr=\"{about}\"/>\
          <wp:cNvGraphicFramePr/><a:graphic xmlns:a=\"{DRAWING}\"><a:graphicData \

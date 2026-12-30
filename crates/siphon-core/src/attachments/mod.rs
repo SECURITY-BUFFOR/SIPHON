@@ -13,12 +13,15 @@ use crate::ApiError;
 use crate::emails::Values;
 use crate::pages::email::{Part, Problem, SUBJECT_MAX, unknown_in_email};
 use crate::pages::{Brand, Files};
+use own::{Addresses, Own};
+pub use own::{Tells, look_into};
 use sheet::{Logo, Sheet};
 
 mod calendar;
 mod excel;
 mod fonts;
 mod office;
+mod own;
 mod pdf;
 mod powerpoint;
 mod sheet;
@@ -132,27 +135,48 @@ pub struct Ready {
     a: Attachment,
     /// For a PDF.
     logo: Option<pdf::Dots>,
+    /// What somebody made themselves.
+    own: Option<Own>,
 }
 
 impl Ready {
-    pub fn of(a: Attachment, _files: &Files, brand: &Brand) -> Result<Self, ApiError> {
+    pub fn of(a: Attachment, files: &Files, brand: &Brand) -> Result<Self, ApiError> {
         let logo = (a.logo && a.kind == AttachmentKind::Pdf).then(|| pdf::Dots::of(brand));
+        let own = (a.kind == AttachmentKind::Own)
+            .then(|| own::of_file(&a.file, files.get(&a.file))?.of_company(brand));
         Ok(Self {
             logo: logo.flatten(),
+            own: own.transpose()?,
             a,
         })
+    }
+
+    /// The names of all placeholders in it.
+    pub fn names(&self) -> BTreeSet<String> {
+        let mut names = placeholders(std::slice::from_ref(&self.a));
+        names.extend(self.own.iter().flat_map(Own::names));
+        names
     }
 
     /// The file for one person.
     pub fn make(&self, to: &Reader<'_>) -> Result<Made, ApiError> {
         let a = &self.a;
-        let value = |name: &str| match name {
-            "company.name" => Some(to.brand.name.clone()),
-            "company.support_address" => Some(to.brand.support_address.clone()),
-            name => to.values.person.get(name).cloned(),
-        };
-        let fill = |text: &str| text::fill_plain(text, value);
+        let fill = |text: &str| text::fill_plain(text, |name| value(name, to));
         let links = to.values.links;
+        let ending = ending(a);
+        let made = |data| Made {
+            name: file_name(&fill(&a.name), ending),
+            content_type: content_type(&ending.to_ascii_lowercase()).into(),
+            data,
+        };
+        if let Some(own) = &self.own {
+            let addresses = Addresses {
+                link: links.attached(Attached::Link(a.id)),
+                picture: links.attached(Attached::Picture(a.id)),
+                code: links.attached(Attached::Code(a.id)),
+            };
+            return own.make(to, &addresses).map(made);
+        }
         let sheet = Sheet {
             title: sheet::clean(&fill(&a.title)),
             text: sheet::lines(&a.text, fill),
@@ -173,14 +197,18 @@ impl Ready {
             AttachmentKind::Html => web::page(&sheet).into_bytes(),
             AttachmentKind::Svg => web::drawing(&sheet).into_bytes(),
             AttachmentKind::Ics => calendar::write(&sheet, a, to)?.into_bytes(),
-            AttachmentKind::Own => return Err(ApiError::internal("not yet")),
+            AttachmentKind::Own => return Err(ApiError::internal("the file was not read")),
         };
-        let ending = ending(a);
-        Ok(Made {
-            name: file_name(&fill(&a.name), ending),
-            content_type: content_type(ending).into(),
-            data,
-        })
+        Ok(made(data))
+    }
+}
+
+/// What a placeholder stands for, other than the link.
+fn value(name: &str, to: &Reader<'_>) -> Option<String> {
+    match name {
+        "company.name" => Some(to.brand.name.clone()),
+        "company.support_address" => Some(to.brand.support_address.clone()),
+        name => to.values.person.get(name).cloned(),
     }
 }
 
@@ -265,7 +293,7 @@ fn wrong_in_text(part: &str, text: &str, max: usize) -> Option<String> {
     })
 }
 
-fn wrong_in(a: &Attachment, _files: &Files) -> Vec<String> {
+fn wrong_in(a: &Attachment, files: &Files) -> Vec<String> {
     let mut wrong = Vec::new();
     if a.name.trim().is_empty() {
         wrong.push("Enter a name for the file.".into());
@@ -274,6 +302,8 @@ fn wrong_in(a: &Attachment, _files: &Files) -> Vec<String> {
     if a.kind == AttachmentKind::Own {
         if a.file.is_empty() {
             wrong.push("Upload the file.".into());
+        } else if let Err(e) = own::of_file(&a.file, files.get(&a.file)) {
+            wrong.push(e.message());
         }
         return wrong;
     }
