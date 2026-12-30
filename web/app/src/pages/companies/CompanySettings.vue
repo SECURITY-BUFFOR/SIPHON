@@ -20,7 +20,7 @@
         <span class="ax-meta">PNG, JPEG or WebP, at most 1 MB.</span>
       </div>
     </v-card>
-    <v-card class="pa-4">
+    <v-card v-if="auth.can.admin" class="pa-4">
       <h2 class="ax-h3 mb-1">Delete company</h2>
       <p class="ax-meta mb-3">Possible only while the company has no engagements.</p>
       <confirm-dialog title="Delete company?" text="The company, its services and its members' roles are removed." button-text="Delete" :confirm-input="company.name" :action="remove">
@@ -37,6 +37,7 @@ import { isEqual } from 'lodash-es';
 import { api, apiFile } from '@/api/client';
 import type { Company } from '@/api/types';
 import { useSubmit } from '@/composables/submit';
+import { useAuthStore } from '@/stores/auth';
 import { useToastStore } from '@/stores/toast';
 import CompanyLogo from '@/components/CompanyLogo.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
@@ -46,6 +47,7 @@ import TimeZoneField from '@/components/TimeZoneField.vue';
 const props = defineProps<{ company: Company }>();
 const emit = defineEmits<{ changed: [company: Company] }>();
 const router = useRouter();
+const auth = useAuthStore();
 const toast = useToastStore();
 const { busy, errors, submit } = useSubmit('name', 'support_address', 'time_zone', 'colour');
 const { busy: sending, submit: send } = useSubmit();

@@ -1,6 +1,6 @@
 <template>
   <list-page title="Companies" url="/api/v1/companies">
-    <template v-if="auth.can.admin" #actions>
+    <template v-if="auth.can.createCompanies" #actions>
       <v-btn color="primary" prepend-icon="mdi-plus" @click="start">New company</v-btn>
     </template>
     <template #default="{ items }">
@@ -23,7 +23,7 @@
         </tbody>
       </v-table>
     </template>
-    <template #empty>{{ auth.can.admin ? 'No companies yet. Create one for each client.' : 'No companies yet. An administrator gives you access to companies.' }}</template>
+    <template #empty>{{ auth.can.createCompanies ? 'No companies yet. Create one for each client.' : 'No companies yet. An administrator or a manager gives you access to companies.' }}</template>
   </list-page>
   <form-dialog v-model="creating" title="New company" button-text="Create" :busy="busy" @submit="create">
     <v-text-field v-model="form.name" label="Name" autofocus :error-messages="errors.name" />
@@ -59,7 +59,9 @@ function start() {
 }
 async function create() {
   const company = await submit(() => api<Company>('POST', '/api/v1/companies', form.value));
-  if (company) await router.push({ name: 'company-settings', params: { companyId: company.id } });
+  if (!company) return;
+  await auth.refresh(); // whoever creates it may have a role in it now
+  await router.push({ name: 'company-settings', params: { companyId: company.id } });
 }
 </script>
 

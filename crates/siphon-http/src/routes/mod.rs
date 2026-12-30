@@ -244,6 +244,10 @@ fn company_routes() -> Router<AppContext> {
         )
         .route("/api/v1/companies/{id}/members", get(companies::members))
         .route(
+            "/api/v1/companies/{id}/members/find",
+            get(companies::find_others),
+        )
+        .route(
             "/api/v1/companies/{id}/members/{user_id}",
             put(companies::set_member),
         )
@@ -301,6 +305,7 @@ fn people_routes() -> Router<AppContext> {
             "/api/v1/lists/{id}/people/{person_id}",
             put(people::change).delete(people::take_off),
         )
+        .route("/api/v1/lists/{id}/export", post(people::export))
         .route(
             "/api/v1/lists/{id}/import",
             post(people::import).layer(upload),

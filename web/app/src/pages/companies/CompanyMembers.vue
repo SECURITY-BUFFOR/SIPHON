@@ -2,6 +2,7 @@
   <div class="page page-narrow">
     <div class="page-header"><h1 class="ax-h1">Members</h1></div>
     <ul class="ax-meta roles mb-4">
+      <li><b>Managers</b> change the settings of the company, say who has which role, and see what viewers see.</li>
       <li><b>Operators</b> prepare and run engagements.</li>
       <li><b>Reviewers</b> see captured data, passwords too, and judge it.</li>
       <li><b>Viewers</b> see results with usernames and kept answers, never passwords.</li>
@@ -13,6 +14,8 @@
       :loading="searching"
       label="Add a person"
       prepend-inner-icon="mdi-account-plus-outline"
+      hint="Two letters of the name are enough."
+      persistent-hint
       no-filter
       hide-no-data
       class="mb-4"
@@ -31,7 +34,7 @@
           </td>
           <td class="py-1">
             <div class="boxes">
-              <v-checkbox v-for="r in ROLES" :key="r.value" :model-value="m.roles.includes(r.value)" :label="r.title" density="compact" hide-details :disabled="saving === m.user.id" @update:model-value="(on) => set(m, r.value, !!on)" />
+              <v-checkbox v-for="r in ROLES" :key="r.value" :model-value="m.roles.includes(r.value)" :label="r.title" density="compact" hide-details :disabled="saving === m.user.id || (r.value === 'manager' && cannotLeave(m))" @update:model-value="(on) => set(m, r.value, !!on)" />
             </div>
           </td>
         </tr>
@@ -45,22 +48,26 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import { debounce } from 'lodash-es';
-import { api, qs, type Page } from '@/api/client';
-import type { Company, CompanyMember, CompanyRole, User } from '@/api/types';
+import { api, qs } from '@/api/client';
+import type { Company, CompanyMember, CompanyRole, UserShort } from '@/api/types';
+import { useAuthStore } from '@/stores/auth';
 import { useToastStore } from '@/stores/toast';
 
 const ROLES: { value: CompanyRole; title: string }[] = [
+  { value: 'manager', title: 'Manager' },
   { value: 'operator', title: 'Operator' },
   { value: 'reviewer', title: 'Reviewer' },
   { value: 'viewer', title: 'Viewer' },
 ];
 const props = defineProps<{ company: Company }>();
+const emit = defineEmits<{ changed: [company: Company] }>();
+const auth = useAuthStore();
 const toast = useToastStore();
 const url = `/api/v1/companies/${props.company.id}/members`;
 const members = ref<CompanyMember[] | null>(null);
 const saving = ref<string | null>(null);
 const searching = ref(false);
-const found = ref<{ title: string; value: User }[]>([]);
+const found = ref<{ title: string; value: UserShort }[]>([]);
 
 onMounted(async () => {
   try {
@@ -73,9 +80,9 @@ onMounted(async () => {
 const search = debounce(async (text: string) => {
   searching.value = true;
   try {
-    const { results } = await api<Page<User>>('GET', `/api/v1/users${qs({ search: text })}`);
+    const others = await api<UserShort[]>('GET', `${url}/find${qs({ search: text })}`);
     const here = new Set(members.value?.map((m) => m.user.id));
-    found.value = results.filter((u) => u.is_active && !here.has(u.id)).map((u) => ({ title: u.name && u.name !== u.username ? `${u.username} (${u.name})` : u.username, value: u }));
+    found.value = others.filter((u) => !here.has(u.id)).map((u) => ({ title: u.name && u.name !== u.username ? `${u.username} (${u.name})` : u.username, value: u }));
   } catch (e) {
     toast.error(e);
   } finally {
@@ -84,15 +91,23 @@ const search = debounce(async (text: string) => {
 }, 250);
 
 /** Puts a person on the list; access starts with the first role. */
-function add(user: User | null) {
+function add(user: UserShort | null) {
   if (user) members.value = [{ user, roles: [] }, ...(members.value ?? []).filter((m) => m.user.id !== user.id)];
 }
+
+const isMe = (m: CompanyMember) => m.user.id === auth.user?.id;
+/** Somebody has to stay who looks after the company. */
+const cannotLeave = (m: CompanyMember) => isMe(m) && !auth.can.admin && m.roles.includes('manager');
 
 async function set(m: CompanyMember, role: CompanyRole, on: boolean) {
   saving.value = m.user.id;
   try {
     const roles = ROLES.map((r) => r.value).filter((r) => (r === role ? on : m.roles.includes(r)));
     Object.assign(m, await api<CompanyMember>('PUT', `${url}/${m.user.id}`, { roles }));
+    if (isMe(m)) {
+      await auth.refresh();
+      emit('changed', { ...props.company, roles: m.roles });
+    }
   } catch (e) {
     toast.error(e);
     m.roles = [...m.roles]; // shows the box as it was

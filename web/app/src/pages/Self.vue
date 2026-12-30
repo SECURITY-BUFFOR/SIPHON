@@ -15,7 +15,7 @@
           <tr v-for="r in roles" :key="r.where"><td>{{ r.where }}</td><td class="muted">{{ r.what }}</td></tr>
         </tbody>
       </v-table>
-      <div v-else class="muted text-body-2">None yet. An administrator gives you access to companies.</div>
+      <div v-else class="muted text-body-2">None yet. Administrators and managers give you access to companies.</div>
     </v-card>
   </div>
 </template>
@@ -37,7 +37,7 @@ const KEYS: (keyof User)[] = ['phone', 'mobile', 'title_before', 'first_name', '
 const pick = (u: User): Form => Object.fromEntries(KEYS.map((k) => [k, u[k]])) as Form;
 watch(() => auth.user?.id, () => { if (auth.user) form.value = pick(auth.user); }, { immediate: true });
 const roles = computed(() => {
-  const all = [auth.can.superuser && 'administrator', auth.can.libraryEditor && 'library editor'].filter(Boolean);
+  const all = [auth.can.superuser && 'administrator', auth.can.manager && 'manager', auth.can.libraryEditor && 'library editor'].filter(Boolean);
   return [...(all.length ? [{ where: 'SIPHON', what: all.join(', ') }] : []), ...(auth.user?.companies ?? []).map((c) => ({ where: c.name, what: c.roles.join(', ') }))];
 });
 const save = useAutoSave(form, async (f, before) => {

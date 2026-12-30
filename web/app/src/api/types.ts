@@ -11,7 +11,7 @@ export type UserShort = {
   is_active: boolean;
 };
 
-export type CompanyRole = 'operator' | 'reviewer' | 'viewer';
+export type CompanyRole = 'manager' | 'operator' | 'reviewer' | 'viewer';
 
 export type User = UserShort & {
   created: string;
@@ -25,6 +25,8 @@ export type User = UserShort & {
   /** Administrator of the whole installation. */
   is_superuser: boolean;
   is_library_editor: boolean;
+  /** May create companies. */
+  is_manager: boolean;
   is_mfa_enabled: boolean;
   has_password: boolean;
   can_login_local: boolean;

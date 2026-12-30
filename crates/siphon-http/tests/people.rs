@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use http::StatusCode;
+use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use siphon_core::backup;
 use siphon_db::sqlx;
@@ -122,6 +122,91 @@ async fn importing_again_updates_people() {
     assert_eq!(counts(&v), [0, 0, 2, 1]);
     assert_eq!(w.people(&list).await.len(), 2);
     assert_eq!(w.rows().await, 2);
+}
+
+#[tokio::test]
+async fn a_saved_list_can_be_imported_again() {
+    let mut w = World::new().await;
+    let list = w.list("Head / office").await;
+    let staff = "email,first name,last name,department,position,office,phone\n\
+        anna@acme.com,Anna,Kowalska,\"Finance; \"\"Audit\"\", Tax\",=1+1,Łódź,+48 600 100 200\n\
+        +jan@acme.com,Jan,Nowak,IT; -Dev,@home,,\n";
+    w.import(&list, "", staff).await;
+    // Only Ewa has a floor, so the others have none in the file.
+    let ewa = json!({"email": "ewa@acme.com", "extra": {"floor": "3"}});
+    let (status, _) = w.operator.post(&format!("{list}/people"), ewa).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let before = w.people(&list).await;
+
+    let mut viewer = w.app.member(w.company, &["viewer"]).await;
+    let url = format!("{list}/export");
+    for (separator, first) in [
+        (
+            ",",
+            "email,first name,last name,department,position,floor,office,phone",
+        ),
+        (
+            ";",
+            "email;first name;last name;department;position;floor;office;phone",
+        ),
+    ] {
+        let body = json!({"separator": separator}).to_string();
+        let json_type = [("content-type", "application/json")];
+        let (status, file, headers) = viewer
+            .send(Method::POST, &url, body.into_bytes(), &json_type)
+            .await;
+        let text = String::from_utf8(file.to_vec()).unwrap();
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(headers["content-type"], "text/csv; charset=utf-8");
+        let name = headers["content-disposition"].to_str().unwrap();
+        assert!(name.contains("Head%20-%20office%20"), "{name}");
+        // Excel reads the letters only with this mark, and must not calculate anything.
+        let lines: Vec<&str> = text.strip_prefix('\u{feff}').unwrap().lines().collect();
+        assert_eq!((lines[0], lines.len()), (first, 4), "{text}");
+        assert!(
+            text.contains("'=1+1") && text.contains("'+48 600"),
+            "{text}"
+        );
+
+        // Nothing changes, and everything arrives elsewhere.
+        assert_eq!(counts(&w.import(&list, "", &text).await), [0, 0, 3, 0]);
+        assert_eq!(w.people(&list).await, before);
+        let other = w
+            .app
+            .company(&format!("Other {}", separator.len() + first.len()))
+            .await;
+        let mut there = w.app.member(other, &["operator"]).await;
+        let lists = format!("/api/v1/companies/{other}/lists");
+        let (_, made) = there.post(&lists, json!({"name": "Copy"})).await;
+        let copy = format!("/api/v1/lists/{}", made["id"].as_str().unwrap());
+        let to = format!("{copy}/import");
+        let (status, v) = there.upload(&to, "file", "a.csv", text.as_bytes()).await;
+        assert_eq!((status, counts(&v)), (StatusCode::OK, [3, 0, 0, 0]), "{v}");
+        let (_, v) = there.get(&format!("{copy}/people")).await;
+        let people = v["results"].as_array().unwrap();
+        for (one, two) in people.iter().zip(&before) {
+            for part in ["email", "first_name", "last_name", "department", "position"] {
+                assert_eq!(one[part], two[part]);
+            }
+        }
+        // For everybody without a role there the list is not there.
+        let (status, _) = there.post(&url, json!({})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        sqlx::query("DELETE FROM companies WHERE id = $1")
+            .bind(other)
+            .execute(&w.app.ctx.db.pool)
+            .await
+            .unwrap();
+    }
+    let (status, v) = viewer.post(&url, json!({"separator": "x"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+
+    let mut admin = w.app.admin().await;
+    let (_, log) = admin.get("/api/v1/utils/auditlog?type=list.exported").await;
+    assert_eq!(log["results"].as_array().unwrap().len(), 2, "{log}");
+    let entry = &log["results"][0];
+    assert_eq!(entry["data"]["people"], 3);
+    assert!(!entry.to_string().contains("anna"), "{entry}");
 }
 
 #[tokio::test]

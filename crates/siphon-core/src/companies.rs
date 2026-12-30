@@ -153,14 +153,22 @@ pub async fn of_user(ctx: &AppContext, user: Uuid) -> Result<Vec<Value>, ApiErro
         .collect())
 }
 
+/// Administrators see every company. Anybody else becomes the manager of the one they create.
 pub async fn create(
     ctx: &AppContext,
     caller: &Caller,
     body: Map<String, Value>,
 ) -> Result<CompanyAccess, ApiError> {
-    caller.require_admin()?;
+    if !caller.is_admin() && !caller.user.is_manager {
+        return Err(ApiError::denied());
+    }
     let fields = read_fields(CompanyFields::default(), body)?;
-    let row = siphon_db::companies::insert(&ctx.db.pool, &fields)
+    let roles: BTreeSet<CompanyRole> = (!caller.is_admin())
+        .then_some(CompanyRole::Manager)
+        .into_iter()
+        .collect();
+    let names: Vec<&str> = roles.iter().map(|r| r.as_str()).collect();
+    let row = siphon_db::companies::insert(&ctx.db.pool, &fields, caller.id(), &names)
         .await
         .map_err(name_taken)?;
     let company = Company::try_from(row)?;
@@ -169,13 +177,13 @@ pub async fn create(
         Event::CompanyCreated,
         Some(&caller.user),
         Some(company.subject()),
-        json!({}),
+        json!({"roles": names}),
     )
     .await;
     Ok(CompanyAccess {
         company,
         caller: caller.clone(),
-        roles: BTreeSet::new(),
+        roles,
     })
 }
 
@@ -206,7 +214,7 @@ pub async fn update(
     access: &CompanyAccess,
     body: Map<String, Value>,
 ) -> Result<CompanyAccess, ApiError> {
-    access.caller.require_admin()?;
+    access.require_manager()?;
     let old = access.company.fields.clone();
     let new = read_fields(old.clone(), body)?;
     let row = siphon_db::companies::save(&ctx.db.pool, access.company.id, &new)
@@ -267,7 +275,7 @@ pub async fn set_logo(
     name: &str,
     data: &[u8],
 ) -> Result<CompanyAccess, ApiError> {
-    access.caller.require_admin()?;
+    access.require_manager()?;
     if data.len() > LOGO_MAX_BYTES {
         return Err(ApiError::field("file", "The logo can be at most 1 MB."));
     }
@@ -304,7 +312,7 @@ pub async fn logo(
 
 fn member_json(access: &CompanyAccess, user: &User, roles: &[impl AsRef<str>]) -> Value {
     let mut shown = user.short_json();
-    if access.caller.is_admin() {
+    if access.is_manager() {
         shown["is_mfa_enabled"] = json!(user.is_mfa_enabled);
     }
     let roles: Vec<&str> = roles.iter().map(AsRef::as_ref).collect();
@@ -326,6 +334,25 @@ pub async fn members(ctx: &AppContext, access: &CompanyAccess) -> Result<Vec<Val
         .collect())
 }
 
+/// The first accounts without a role in the company that have this text in their names. Fewer than
+/// two letters find nobody, so that no manager pages through all accounts.
+pub async fn find_others(
+    ctx: &AppContext,
+    access: &CompanyAccess,
+    text: &str,
+) -> Result<Vec<Value>, ApiError> {
+    const MOST: i64 = 20;
+    access.require_manager()?;
+    let text = text.trim();
+    if text.chars().count() < 2 {
+        return Ok(Vec::new());
+    }
+    let ids = siphon_db::companies::others(&ctx.db.pool, access.company.id, text, MOST).await?;
+    let mut users = UserService::get_many(ctx, &ids).await?;
+    users.sort_by_cached_key(|u| u.username.to_lowercase());
+    Ok(users.iter().map(User::short_json).collect())
+}
+
 /// Everybody with this role in a company, for telling them something.
 pub(crate) async fn with_role(
     ctx: &AppContext,
@@ -342,7 +369,12 @@ pub(crate) async fn with_role(
 }
 
 fn read_roles(body: &Map<String, Value>) -> Result<BTreeSet<CompanyRole>, ApiError> {
-    let wrong = || ApiError::field("roles", "Use a list of operator, reviewer and viewer.");
+    let wrong = || {
+        ApiError::field(
+            "roles",
+            "Use a list of manager, operator, reviewer and viewer.",
+        )
+    };
     body.get("roles")
         .and_then(Value::as_array)
         .ok_or_else(wrong)?
@@ -359,11 +391,16 @@ pub async fn set_roles(
     user_id: Uuid,
     body: Map<String, Value>,
 ) -> Result<Value, ApiError> {
-    access.caller.require_admin()?;
+    access.require_manager()?;
     let new: Vec<&str> = read_roles(&body)?.into_iter().map(|r| r.as_str()).collect();
     let user = UserService::get(ctx, user_id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    let manager = CompanyRole::Manager.as_str();
+    if user.id == access.caller.id() && !access.caller.is_admin() && !new.contains(&manager) {
+        let why = "Another manager or an administrator has to take this role from you.";
+        return Err(ApiError::field("roles", why));
+    }
     let pool = &ctx.db.pool;
     let company = &access.company;
     let old = siphon_db::companies::roles(pool, company.id, user.id).await?;

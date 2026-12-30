@@ -257,7 +257,8 @@ async fn a_restore_that_fails_while_loading_changes_nothing() {
 async fn a_backup_from_an_older_version_restores_on_a_new_install() {
     let first = siphon_db::MIGRATIONS.iter().next().unwrap().version;
     let old = TestApp::at_version(first).await;
-    let (name, password) = old.user(false).await;
+    let password = "Some-Pass-2026!";
+    let name = old.stored_user(false, Some(password)).await.username;
     let file = backup::create_in_dir(&old.ctx, "test").await.unwrap();
 
     let new = TestApp::with_keys_of(&old).await;
@@ -266,7 +267,7 @@ async fn a_backup_from_an_older_version_restores_on_a_new_install() {
         .await
         .unwrap();
     assert!(new.ctx.db.migrations_applied().await.unwrap());
-    let mut c = new.sign_in(&name, &password).await;
+    let mut c = new.sign_in(&name, password).await;
     let (status, _) = c.get("/api/v1/companies").await;
     assert_eq!(status, StatusCode::OK);
 

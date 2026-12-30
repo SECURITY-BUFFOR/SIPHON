@@ -3,6 +3,7 @@
     <company-tabs :company-id="list.company.id" active="company-lists" />
     <list-page ref="shown" :title="list.name" :url="`${url}/people`">
       <template #actions>
+        <v-btn variant="outlined" prepend-icon="mdi-download" :loading="saving" @click="save">Export</v-btn>
         <template v-if="canChange">
           <v-btn variant="outlined" prepend-icon="mdi-plus" @click="edit(null)">Add person</v-btn>
           <v-btn color="primary" prepend-icon="mdi-upload" @click="importing = true">Import</v-btn>
@@ -46,12 +47,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { api } from '@/api/client';
+import { api, apiBlob, download } from '@/api/client';
 import type { PeopleList, Person } from '@/api/types';
 import { useLoadError } from '@/composables/notfound';
 import { useSubmit } from '@/composables/submit';
 import { useBreadcrumbs } from '@/stores/appbar';
 import { useToastStore } from '@/stores/toast';
+import { separator } from '@/util/people';
 import ActionMenu, { type Action } from '@/components/ActionMenu.vue';
 import CompanyTabs from '@/components/CompanyTabs.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
@@ -71,6 +73,7 @@ const shown = ref<{ reload: () => Promise<void> } | null>(null);
 const current = ref<Person | null>(null);
 const [importing, editing, naming, deleting] = [ref(false), ref(false), ref(false), ref(false)];
 const name = ref('');
+const saving = ref(false);
 const url = `/api/v1/lists/${encodeURIComponent(String(route.params.listId))}`;
 const canChange = computed(() => !!list.value?.company.roles.includes('operator'));
 const overview = () => ({ name: 'company-lists', params: { companyId: list.value?.company.id } });
@@ -83,6 +86,18 @@ onMounted(async () => {
     loadError(e);
   }
 });
+/** A file that can be imported again. */
+async function save() {
+  saving.value = true;
+  try {
+    const { blob, filename } = await apiBlob('POST', `${url}/export`, { separator: separator() });
+    download(blob, filename ?? 'people.csv');
+  } catch (e) {
+    toast.error(e);
+  } finally {
+    saving.value = false;
+  }
+}
 const refresh = () => shown.value?.reload();
 function edit(person: Person | null) {
   current.value = person;

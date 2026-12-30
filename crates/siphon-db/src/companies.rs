@@ -1,7 +1,7 @@
 //! `companies` and `company_members`.
 
 use chrono::{DateTime, Utc};
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::DbResult;
@@ -25,9 +25,16 @@ pub struct CompanyFields {
     pub time_zone: String,
 }
 
-/// Insert; a name used already is reported as a unique violation.
-pub async fn insert(pool: &PgPool, f: &CompanyFields) -> DbResult<CompanyRow> {
-    Ok(sqlx::query_as(
+/// Insert, with the roles of whoever creates it; a name used already is reported as a unique
+/// violation.
+pub async fn insert(
+    pool: &PgPool,
+    f: &CompanyFields,
+    creator: Uuid,
+    roles: &[&str],
+) -> DbResult<CompanyRow> {
+    let mut tx = pool.begin().await?;
+    let row: CompanyRow = sqlx::query_as(
         "INSERT INTO companies (id, name, colour, support_address, time_zone) \
          VALUES ($1, $2, $3, $4, $5) RETURNING *",
     )
@@ -36,8 +43,28 @@ pub async fn insert(pool: &PgPool, f: &CompanyFields) -> DbResult<CompanyRow> {
     .bind(&f.colour)
     .bind(&f.support_address)
     .bind(&f.time_zone)
-    .fetch_one(pool)
-    .await?)
+    .fetch_one(&mut *tx)
+    .await?;
+    give_roles(&mut tx, row.id, creator, roles).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+async fn give_roles(
+    conn: &mut PgConnection,
+    company: Uuid,
+    user: Uuid,
+    roles: &[&str],
+) -> DbResult<()> {
+    sqlx::query(
+        "INSERT INTO company_members (company_id, user_id, role) SELECT $1, $2, unnest($3::text[])",
+    )
+    .bind(company)
+    .bind(user)
+    .bind(roles)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 pub async fn get(pool: &PgPool, id: Uuid) -> DbResult<Option<CompanyRow>> {
@@ -172,6 +199,23 @@ pub struct MembershipRow {
     pub roles: Vec<String>,
 }
 
+/// Active accounts without a role in the company whose names have this text in them, by username.
+pub async fn others(pool: &PgPool, company: Uuid, text: &str, limit: i64) -> DbResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT u.id FROM users u \
+         WHERE u.is_active \
+           AND position(lower($2) IN lower(concat_ws(' ', u.username, u.first_name, u.last_name))) > 0 \
+           AND NOT EXISTS (SELECT 1 FROM company_members m \
+                           WHERE m.company_id = $1 AND m.user_id = u.id) \
+         ORDER BY lower(u.username) LIMIT $3",
+    )
+    .bind(company)
+    .bind(text)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// Every company where the account has a role, by name.
 pub async fn memberships(pool: &PgPool, user: Uuid) -> DbResult<Vec<MembershipRow>> {
     Ok(sqlx::query_as(
@@ -197,14 +241,7 @@ pub async fn set_roles(pool: &PgPool, company: Uuid, user: Uuid, roles: &[&str])
         .bind(user)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        "INSERT INTO company_members (company_id, user_id, role) SELECT $1, $2, unnest($3::text[])",
-    )
-    .bind(company)
-    .bind(user)
-    .bind(roles)
-    .execute(&mut *tx)
-    .await?;
+    give_roles(&mut tx, company, user, roles).await?;
     tx.commit().await?;
     Ok(())
 }

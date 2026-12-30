@@ -2,7 +2,7 @@ import { createRouter, createWebHistory, type RouteLocationNormalized, type Rout
 import { useAuthStore } from '@/stores/auth';
 import { useToastStore } from '@/stores/toast';
 
-const administratorsOnly = (to: RouteLocationNormalized) => useAuthStore().can.admin || { name: 'company-engagements', params: to.params };
+const managersOnly = (to: RouteLocationNormalized) => useAuthStore().manages(String(to.params.companyId)) || { name: 'company-engagements', params: to.params };
 
 const routes: RouteRecordRaw[] = [
   { path: '/login', name: 'login', component: () => import('@/pages/Login.vue'), meta: { public: true } },
@@ -23,8 +23,8 @@ const routes: RouteRecordRaw[] = [
       { path: 'lists', name: 'company-lists', component: () => import('@/pages/companies/CompanyLists.vue') },
       { path: 'senders', name: 'company-senders', component: () => import('@/pages/companies/CompanySenders.vue') },
       { path: 'services', name: 'company-services', component: () => import('@/pages/companies/CompanyServices.vue') },
-      { path: 'members', name: 'company-members', component: () => import('@/pages/companies/CompanyMembers.vue'), beforeEnter: administratorsOnly },
-      { path: 'settings', name: 'company-settings', component: () => import('@/pages/companies/CompanySettings.vue'), beforeEnter: administratorsOnly },
+      { path: 'members', name: 'company-members', component: () => import('@/pages/companies/CompanyMembers.vue'), beforeEnter: managersOnly },
+      { path: 'settings', name: 'company-settings', component: () => import('@/pages/companies/CompanySettings.vue'), beforeEnter: managersOnly },
     ],
   },
   { path: '/engagements/:engagementId', name: 'engagement', component: () => import('@/pages/engagements/Engagement.vue') },

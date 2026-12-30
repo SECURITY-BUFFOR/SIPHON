@@ -85,7 +85,7 @@ pub async fn set_logo(
     form: Multipart,
 ) -> ApiResult<Json<Value>> {
     let access = reach(&ctx, &auth, &id).await?;
-    access.caller.require_admin()?;
+    access.require_manager()?;
     let file = read_file(form).await?;
     let now = companies::set_logo(&ctx, &access, &file.name, &file.data).await?;
     Ok(Json(now.json()))
@@ -98,6 +98,19 @@ pub async fn members(
 ) -> ApiResult<Json<Value>> {
     let access = reach(&ctx, &auth, &id).await?;
     Ok(Json(json!(companies::members(&ctx, &access).await?)))
+}
+
+/// `?search=`: whom a manager can add.
+pub async fn find_others(
+    State(ctx): State<AppContext>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    q: QueryParams,
+) -> ApiResult<Json<Value>> {
+    let access = reach(&ctx, &auth, &id).await?;
+    let search = q.get("search").unwrap_or_default();
+    let found = companies::find_others(&ctx, &access, search).await?;
+    Ok(Json(json!(found)))
 }
 
 pub async fn set_member(

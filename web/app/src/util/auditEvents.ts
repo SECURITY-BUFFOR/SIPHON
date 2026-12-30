@@ -83,6 +83,7 @@ export const AUDIT_AREAS: AuditArea[] = [
       'list.updated': 'List renamed',
       'list.deleted': 'List deleted',
       'list.imported': 'People imported',
+      'list.exported': 'List saved as a file',
       'list.person.added': 'Person added',
       'list.person.updated': 'Person changed',
       'list.person.removed': 'Person taken off',

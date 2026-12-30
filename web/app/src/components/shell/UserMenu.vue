@@ -17,10 +17,6 @@
       <v-list nav class="py-1">
         <v-list-item :to="{ name: 'self' }" prepend-icon="mdi-account-outline" title="Profile" />
         <v-list-item :to="{ name: 'security' }" prepend-icon="mdi-shield-lock-outline" title="Security and sign-in" />
-        <template v-if="auth.can.superuser">
-          <v-list-item v-if="!auth.can.admin" prepend-icon="mdi-shield-account-outline" title="Switch on administrator mode" @click="enableAdmin" />
-          <v-list-item v-else prepend-icon="mdi-shield-off-outline" title="Switch off administrator mode" @click="auth.disableAdmin()" />
-        </template>
       </v-list>
       <v-divider />
       <div class="px-4 py-3">
@@ -43,7 +39,6 @@
 import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
-import { useAdminMode } from '@/composables/admin';
 import { uiSettings } from '@/stores/settings';
 
 const auth = useAuthStore();
@@ -55,8 +50,6 @@ const initials = computed(() => {
   if (!parts.length) return '?';
   return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : (parts[0][1] ?? ''))).toUpperCase();
 });
-
-const enableAdmin = useAdminMode();
 
 async function logout() {
   await auth.logout();

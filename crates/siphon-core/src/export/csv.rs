@@ -24,6 +24,23 @@ fn harmless(text: &str) -> String {
     done
 }
 
+/// Takes back what [`harmless`] has put into a cell.
+pub fn plain(text: &str) -> String {
+    let mut done = String::with_capacity(text.len());
+    let mut begins = true;
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        let sign = |c: &char| matches!(c, '=' | '+' | '-' | '@' | '＝' | '＋' | '－' | '＠');
+        if begins && c == '\'' && rest.peek().is_some_and(sign) {
+            continue;
+        }
+        done.push(c);
+        let separates = matches!(c, ';' | '\t' | '\r' | '\n');
+        begins = separates || begins && (c == '"' || c.is_whitespace());
+    }
+    done
+}
+
 fn cell(cell: &Cell) -> String {
     match cell {
         Cell::Empty => String::new(),
@@ -37,12 +54,17 @@ fn cell(cell: &Cell) -> String {
 
 /// With the mark by which Excel knows that this is UTF-8.
 pub fn write(table: &Table) -> Result<Vec<u8>, ApiError> {
+    lines(&table.columns, &table.rows, b',')
+}
+
+pub fn lines(columns: &[String], rows: &[Vec<Cell>], separator: u8) -> Result<Vec<u8>, ApiError> {
     let mut writer = ::csv::WriterBuilder::new()
+        .delimiter(separator)
         .terminator(::csv::Terminator::CRLF)
         .from_writer("\u{feff}".as_bytes().to_vec());
-    let columns = table.columns.iter().map(|c| harmless(c));
+    let columns = columns.iter().map(|c| harmless(c));
     writer.write_record(columns).map_err(ApiError::internal)?;
-    for row in &table.rows {
+    for row in rows {
         let row = row.iter().map(cell);
         writer.write_record(row).map_err(ApiError::internal)?;
     }
@@ -100,9 +122,14 @@ mod tests {
             // Nothing begins here.
             ("1 = 1, -2 and a@b.c", "1 = 1, -2 and a@b.c"),
             ("yes; no", "yes; no"),
+            ("'tis; 'ok'", "'tis; 'ok'"),
             ("", ""),
         ] {
             assert_eq!(harmless(typed), shown, "{typed:?}");
+            // Except for the tab, which no cell of an import has.
+            if !typed.starts_with('\t') {
+                assert_eq!(plain(shown), typed, "{shown:?}");
+            }
         }
     }
 }

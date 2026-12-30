@@ -139,12 +139,13 @@ async fn only_administrators_manage_and_see_other_accounts() {
     let (s, body) = p
         .patch(
             "/api/v1/users/self",
-            json!({"is_superuser": true, "is_library_editor": true, "phone": "+1 555"}),
+            json!({"is_superuser": true, "is_library_editor": true, "is_manager": true, "phone": "+1 555"}),
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{body}");
     assert_eq!(body["is_superuser"], false);
     assert_eq!(body["is_library_editor"], false);
+    assert_eq!(body["is_manager"], false);
     assert_eq!(body["phone"], "+1 555");
 
     // Everybody else is invisible to them, and nothing administrative works.

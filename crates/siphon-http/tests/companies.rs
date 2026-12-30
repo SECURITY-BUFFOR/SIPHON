@@ -54,6 +54,11 @@ async fn each_role_can_do_exactly_its_part() {
     let acme = app.company("Acme").await;
     let company = format!("/api/v1/companies/{acme}");
     let services = format!("{company}/services");
+    let mut manager = app.member(acme, &["manager"]).await;
+    assert_eq!(
+        manager.post(&services, vpn()).await.0,
+        StatusCode::FORBIDDEN
+    );
     for (roles, expected) in [
         (["operator"], StatusCode::CREATED),
         (["viewer"], StatusCode::FORBIDDEN),
@@ -63,12 +68,13 @@ async fn each_role_can_do_exactly_its_part() {
         assert_eq!(c.post(&services, vpn()).await.0, expected, "{roles:?}");
         assert_eq!(c.get(&services).await.0, StatusCode::OK);
         assert_eq!(c.get(&format!("{company}/members")).await.0, StatusCode::OK);
-        // Everything about the company itself is for administrators.
+        // Everything about the company itself is for its managers and for administrators.
         let member = format!("{company}/members/{}", Uuid::new_v4());
         for answer in [
             c.patch(&company, json!({"name": "X"})).await,
             c.delete(&company).await,
             c.put(&member, json!({"roles": ["reviewer"]})).await,
+            c.get(&format!("{company}/members/find?search=user")).await,
             c.put_file(&format!("{company}/logo"), "logo.png", PNG)
                 .await,
             c.post(
@@ -79,6 +85,135 @@ async fn each_role_can_do_exactly_its_part() {
         ] {
             assert_eq!(answer.0, StatusCode::FORBIDDEN, "{roles:?} {}", answer.1);
         }
+    }
+}
+
+/// A new account that may create companies.
+async fn manager(app: &TestApp) -> (Client, Value) {
+    let mut admin = app.admin().await;
+    let name = format!("manager-{}", Uuid::new_v4().simple());
+    let account = json!({"username": name, "password": "Some-Pass-2026!", "is_manager": true});
+    let (status, made) = admin.post("/api/v1/users", account).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["scope"], json!(["manager"]));
+    (app.sign_in(&name, "Some-Pass-2026!").await, made)
+}
+
+fn new_company(name: &str) -> Value {
+    json!({"name": name, "time_zone": "Europe/Warsaw"})
+}
+
+#[tokio::test]
+async fn a_manager_creates_companies_and_sees_no_others() {
+    let app = TestApp::new().await;
+    let other = app.company("Other").await;
+    let (mut manager, me) = manager(&app).await;
+    let (_, list) = manager.get("/api/v1/companies").await;
+    assert_eq!(list["results"], json!([]));
+
+    let (status, made) = manager.post("/api/v1/companies", new_company("Acme")).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["roles"], json!(["manager"]));
+    let (_, list) = manager.get("/api/v1/companies").await;
+    assert_eq!(list["results"].as_array().unwrap().len(), 1, "{list}");
+    let (_, log) = app
+        .admin()
+        .await
+        .get("/api/v1/utils/auditlog?type=company.created")
+        .await;
+    let entry = &log["results"][0];
+    assert_eq!(entry["actor"]["username"], me["username"]);
+    assert_eq!(entry["data"]["roles"], json!(["manager"]));
+
+    // They set it up, except that only administrators remove evidence.
+    let url = format!("/api/v1/companies/{}", made["id"].as_str().unwrap());
+    let (status, now) = manager.patch(&url, json!({"colour": "#123456"})).await;
+    assert_eq!(
+        (status, &now["colour"]),
+        (StatusCode::OK, &json!("#123456"))
+    );
+    let (status, _) = manager.put_file(&format!("{url}/logo"), "a.png", PNG).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(manager.delete(&url).await.0, StatusCode::FORBIDDEN);
+
+    // Another company is not there, and where they only look on, they change nothing.
+    let foreign = format!("/api/v1/companies/{other}");
+    assert_eq!(manager.get(&foreign).await.0, StatusCode::NOT_FOUND);
+    let member = format!("{foreign}/members/{}", me["id"].as_str().unwrap());
+    let change = json!({"roles": ["manager"]});
+    let (status, _) = manager.put(&member, change.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let joined = json!({"roles": ["viewer"]});
+    let (status, _) = app.admin().await.put(&member, joined).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(manager.get(&foreign).await.0, StatusCode::OK);
+    assert_eq!(manager.put(&member, change).await.0, StatusCode::FORBIDDEN);
+    let (status, _) = manager.patch(&foreign, json!({"name": "Mine"})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_company_keeps_its_manager() {
+    let app = TestApp::new().await;
+    let acme = app.company("Acme").await;
+    let company = format!("/api/v1/companies/{acme}");
+    let mut one = app.member_without_mfa(acme, &["manager"]).await;
+    let mut two = app.member_without_mfa(acme, &["manager"]).await;
+    // A role in one company does not make new ones.
+    let (status, _) = one
+        .client
+        .post("/api/v1/companies", new_company("Mine"))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let own = format!("{company}/members/{}", one.id);
+    for roles in [json!([]), json!(["operator"])] {
+        let (status, body) = one.client.put(&own, json!({"roles": roles})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["roles"].is_array(), "{body}");
+    }
+    let both = json!({"roles": ["manager", "operator"]});
+    let (status, body) = one.client.put(&own, both.clone()).await;
+    assert_eq!((status, &body["roles"]), (StatusCode::OK, &both["roles"]));
+    // Somebody else can take the role away.
+    let (status, _) = two.client.put(&own, json!({"roles": ["viewer"]})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = one.client.put(&own, both).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn managers_find_the_accounts_they_can_add() {
+    let app = TestApp::new().await;
+    let acme = app.company("Acme").await;
+    let mut manager = app.member(acme, &["manager"]).await;
+    let mut admin = app.admin().await;
+    for (name, active) in [("ola.nowak", true), ("olaf.left", false), ("ola.in", true)] {
+        let account = json!({
+            "username": name, "password": "Some-Pass-2026!", "email": format!("{name}@olafirm.test"),
+            "phone": "112", "is_active": active,
+        });
+        let (status, made) = admin.post("/api/v1/users", account).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        if name == "ola.in" {
+            let id = made["id"].as_str().unwrap();
+            let member = format!("/api/v1/companies/{acme}/members/{id}");
+            let (status, _) = manager.put(&member, json!({"roles": ["viewer"]})).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    }
+    let find = |text: &str| format!("/api/v1/companies/{acme}/members/find?search={text}");
+    let (status, found) = manager.get(&find("OLA")).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found[0]["username"], "ola.nowak");
+    // Names are enough to choose somebody.
+    for hidden in ["email", "phone", "is_superuser", "last_login"] {
+        assert!(found[0].get(hidden).is_none(), "{hidden}");
+    }
+    // Nobody pages through all accounts, or finds out who has which address.
+    for text in ["", "o", "olafirm"] {
+        assert_eq!(manager.get(&find(text)).await.1, json!([]), "{text}");
     }
 }
 

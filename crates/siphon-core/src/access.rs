@@ -45,17 +45,20 @@ impl Caller {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CompanyRole {
+    /// Looks after the company itself and says who does what in it.
+    Manager,
     Operator,
     Reviewer,
     Viewer,
 }
 
 impl CompanyRole {
-    pub const ALL: [CompanyRole; 3] = [Self::Operator, Self::Reviewer, Self::Viewer];
+    pub const ALL: [CompanyRole; 4] = [Self::Manager, Self::Operator, Self::Reviewer, Self::Viewer];
 
     /// As stored and shown.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Manager => "manager",
             Self::Operator => "operator",
             Self::Reviewer => "reviewer",
             Self::Viewer => "viewer",
@@ -115,6 +118,19 @@ impl CompanyAccess {
             ));
         }
         Ok(())
+    }
+
+    pub fn is_manager(&self) -> bool {
+        self.caller.is_admin() || self.roles.contains(&CompanyRole::Manager)
+    }
+
+    /// For the company itself and its members, which administrators look after as well.
+    pub fn require_manager(&self) -> Result<(), ApiError> {
+        if self.is_manager() {
+            Ok(())
+        } else {
+            self.require(CompanyRole::Manager)
+        }
     }
 
     pub fn role_names(&self) -> Vec<&'static str> {

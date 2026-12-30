@@ -1,7 +1,7 @@
 <template>
   <div class="look-only" role="note">
     <span><b>You can only look at this {{ noun }}.</b> {{ why }}</span>
-    <v-btn v-if="administrator" variant="outlined" size="small" @click="enableAdmin">Switch on administrator mode</v-btn>
+    <v-btn v-if="administrator" variant="outlined" size="small" @click="switchOn">Switch on administrator mode</v-btn>
     <v-btn v-else-if="usable" variant="outlined" size="small" :to="{ name: 'scenario', params: { scenarioId: scenario.id } }">Go to the scenario</v-btn>
   </div>
 </template>
@@ -15,7 +15,7 @@ import { useAuthStore } from '@/stores/auth';
 
 const props = defineProps<{ scenario: Scenario; noun: string }>();
 const auth = useAuthStore();
-const enableAdmin = useAdminMode();
+const { switchOn } = useAdminMode();
 const ended = computed(() => props.scenario.campaign?.state === 'ended');
 const administrator = computed(() => !!props.scenario.library && auth.can.superuser && !auth.can.admin);
 const usable = computed(() => !!props.scenario.library && auth.operatorOf.length > 0);

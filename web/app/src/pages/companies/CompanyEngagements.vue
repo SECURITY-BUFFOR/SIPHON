@@ -18,7 +18,7 @@
     </v-table>
     <div v-else-if="items" class="ax-empty">
       <div>No engagements yet.</div>
-      <div v-if="!canChange">Only an operator of this company can create one. <router-link v-if="auth.can.admin" :to="{ name: 'company-members' }">Give someone this role</router-link></div>
+      <div v-if="!canChange">Only an operator of this company can create one. <router-link v-if="auth.manages(company.id)" :to="{ name: 'company-members' }">Give someone this role</router-link></div>
     </div>
     <v-progress-linear v-else indeterminate />
     <form-dialog v-model="creating" title="New engagement" button-text="Create" :busy="busy" @submit="create">

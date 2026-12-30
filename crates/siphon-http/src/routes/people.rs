@@ -130,6 +130,26 @@ pub async fn take_off(
     Ok(no_content())
 }
 
+/// `{"separator": ";"}`, or a comma. Not a GET, as with every file that goes into the audit log.
+pub async fn export(
+    State(ctx): State<AppContext>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<Value>,
+) -> ApiResult<Response> {
+    let (list, access) = reach(&ctx, &auth, &id).await?;
+    let separator = match object(body)?.get("separator").map(Value::as_str) {
+        None | Some(Some(",")) => b',',
+        Some(Some(";")) => b';',
+        Some(_) => {
+            let why = "Use a comma or a semicolon.";
+            return Err(ApiError::field("separator", why).into());
+        }
+    };
+    let saved = people::export(&ctx, &access, &list, separator).await?;
+    Ok(super::export::answer(saved))
+}
+
 /// `?columns=email,first_name,…&check=true&absent=remove`
 fn how(query: &QueryParams) -> Result<Import, ApiError> {
     let part = |name: &str| serde_json::from_value::<Part>(json!(name)).ok();

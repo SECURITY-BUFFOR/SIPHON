@@ -78,6 +78,9 @@ enum UserCmd {
         /// May change the scenario library
         #[arg(long)]
         library_editor: bool,
+        /// May create companies
+        #[arg(long)]
+        manager: bool,
         /// Force a password change at first login
         #[arg(long)]
         must_change_password: bool,
@@ -354,6 +357,7 @@ async fn user_command(ctx: &AppContext, cmd: UserCmd) -> anyhow::Result<()> {
             email,
             superuser,
             library_editor,
+            manager,
             must_change_password,
         } => {
             let password = read_password(password)?;
@@ -367,6 +371,7 @@ async fn user_command(ctx: &AppContext, cmd: UserCmd) -> anyhow::Result<()> {
                     is_active: true,
                     is_superuser: superuser,
                     is_library_editor: library_editor,
+                    is_manager: manager,
                     can_login_local: true,
                     ..Default::default()
                 },

@@ -22,6 +22,8 @@ export const useAuthStore = defineStore('auth', {
         /** May switch it on. */
         superuser: s.user?.is_superuser ?? false,
         libraryEditor: s.user?.is_library_editor ?? false,
+        manager: s.user?.is_manager ?? false,
+        createCompanies: scope.includes('manager'),
         changeLibrary: scope.includes('library_editor'),
         /** Reviewers and viewers do not see it: they can be people of a client. */
         library: scope.includes('library_editor') || operated(s.user).length > 0,
@@ -29,14 +31,21 @@ export const useAuthStore = defineStore('auth', {
     },
     /** The companies whose scenarios and campaigns this person changes. */
     operatorOf: (s) => operated(s.user),
+    /** Whether this person looks after a company: its settings and members. */
+    manages: (s) => (company: string) =>
+      !!s.user?.scope.includes('admin') || !!s.user?.companies?.some((c) => c.id === company && c.roles.includes('manager')),
   },
   actions: {
     async fetchSettings() {
       this.settings = await api<ApiSettings>('GET', '/api/public/utils/settings');
     },
+    /** After a change of one's own roles. */
+    async refresh() {
+      this.user = await api<User>('GET', '/api/v1/users/self');
+    },
     async fetchUser() {
       try {
-        this.user = await api<User>('GET', '/api/v1/users/self');
+        await this.refresh();
       } catch {
         this.user = null;
       }

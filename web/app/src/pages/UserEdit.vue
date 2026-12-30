@@ -63,13 +63,13 @@ const isNew = computed(() => route.name === 'user-new');
 const userId = computed(() => String(route.params.userId || ''));
 const isOwn = computed(() => !isNew.value && userId.value === auth.user?.id);
 const canManage = computed(() => auth.can.admin);
-const form = ref<Form>({ username: '', email: '', is_active: true, is_superuser: false, is_library_editor: false });
+const form = ref<Form>({ username: '', email: '', is_active: true, is_superuser: false, is_manager: false, is_library_editor: false });
 const formRef = ref<Form | null>(null);
 const password = ref('');
 const pwDialog = ref(false);
 const busy = ref(false);
 
-const EDITABLE: (keyof User)[] = ['username', 'email', 'phone', 'mobile', 'title_before', 'first_name', 'middle_name', 'last_name', 'title_after', 'is_active', 'is_superuser', 'is_library_editor'];
+const EDITABLE: (keyof User)[] = ['username', 'email', 'phone', 'mobile', 'title_before', 'first_name', 'middle_name', 'last_name', 'title_after', 'is_active', 'is_superuser', 'is_manager', 'is_library_editor'];
 const pickEditable = (u: User): Form => Object.fromEntries(EDITABLE.map((k) => [k, u[k]])) as Form;
 
 /** The own username and email are changed in `SignInDetails`. */

@@ -116,6 +116,7 @@ events! {
     ListUpdated => "list.updated", "List of people renamed";
     ListDeleted => "list.deleted", "List of people deleted";
     PeopleImported => "list.imported", "People imported";
+    ListExported => "list.exported", "List of people saved as a file";
     PersonAdded => "list.person.added", "Person added to a list";
     PersonUpdated => "list.person.updated", "Person changed";
     PersonRemoved => "list.person.removed", "Person taken off a list";

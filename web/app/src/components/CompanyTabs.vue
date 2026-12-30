@@ -11,7 +11,7 @@ import { computed } from 'vue';
 import { useAuthStore } from '@/stores/auth';
 import { COMPANY_PAGES } from '@/util/companyPages';
 
-defineProps<{ companyId: string; active: string }>();
+const props = defineProps<{ companyId: string; active: string }>();
 const auth = useAuthStore();
-const tabs = computed(() => COMPANY_PAGES.filter((p) => !p.admin || auth.can.admin));
+const tabs = computed(() => COMPANY_PAGES.filter((p) => !p.manager || auth.manages(props.companyId)));
 </script>

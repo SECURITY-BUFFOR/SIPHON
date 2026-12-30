@@ -35,6 +35,8 @@ pub struct User {
     pub is_active: bool,
     pub is_superuser: bool,
     pub is_library_editor: bool,
+    /// May create companies.
+    pub is_manager: bool,
     pub must_change_password: bool,
     /// Password sign-in allowed for this account.
     pub can_login_local: bool,
@@ -75,6 +77,7 @@ impl From<UserRow> for User {
             is_active: r.is_active,
             is_superuser: r.is_superuser,
             is_library_editor: r.is_library_editor,
+            is_manager: r.is_manager,
             must_change_password: r.must_change_password,
             can_login_local: r.local_login_allowed,
             last_login: r.last_login,
@@ -126,6 +129,7 @@ impl User {
         [
             (admin, "admin"),
             (admin || self.is_library_editor, "library_editor"),
+            (admin || self.is_manager, "manager"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -162,6 +166,7 @@ impl User {
             "scope": self.scope(admin_enabled),
             "is_superuser": self.is_superuser,
             "is_library_editor": self.is_library_editor,
+            "is_manager": self.is_manager,
             "is_mfa_enabled": self.is_mfa_enabled,
             "has_password": self.has_password(),
             "can_login_local": self.can_login_local,
@@ -207,6 +212,8 @@ pub struct CreateUserInput {
     pub is_active: bool,
     pub is_superuser: bool,
     pub is_library_editor: bool,
+    /// May create companies.
+    pub is_manager: bool,
     pub can_login_local: bool,
 }
 
@@ -236,6 +243,7 @@ pub struct UserPatch {
     pub is_active: Option<bool>,
     pub is_superuser: Option<bool>,
     pub is_library_editor: Option<bool>,
+    pub is_manager: Option<bool>,
     pub must_change_password: Option<bool>,
     pub can_login_local: Option<bool>,
 }
@@ -251,6 +259,7 @@ impl UserPatch {
         self.is_active.is_some()
             || self.is_superuser.is_some()
             || self.is_library_editor.is_some()
+            || self.is_manager.is_some()
             || self.must_change_password.is_some()
             || self.can_login_local.is_some()
     }
@@ -408,6 +417,7 @@ impl UserService {
             is_active: input.is_active,
             is_superuser: input.is_superuser,
             is_library_editor: input.is_library_editor,
+            is_manager: input.is_manager,
             must_change_password: input.must_change_password,
             local_login_allowed: input.can_login_local,
         };
@@ -468,6 +478,7 @@ impl UserService {
             set(&mut p.is_active, patch.is_active);
             set(&mut p.is_superuser, patch.is_superuser);
             set(&mut p.is_library_editor, patch.is_library_editor);
+            set(&mut p.is_manager, patch.is_manager);
             set(&mut p.must_change_password, patch.must_change_password);
             set(&mut p.local_login_allowed, patch.can_login_local);
         };
@@ -599,6 +610,7 @@ pub fn create_input_from_json(body: &Map<String, Value>) -> Result<CreateUserInp
         is_active: flag("is_active", true)?,
         is_superuser: flag("is_superuser", false)?,
         is_library_editor: flag("is_library_editor", false)?,
+        is_manager: flag("is_manager", false)?,
         can_login_local: flag("can_login_local", true)?,
     })
 }

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { api, checkPhone, expect, login, newAccounts, pick, test } from './helpers';
 
@@ -84,6 +85,41 @@ test('an operator imports people and keeps the list up to date', async ({ page, 
   await expect(page.getByText('No lists yet.')).toBeVisible();
 });
 
+for (const [locale, separator] of [['en-US', ','], ['pl-PL', ';']] as const)
+  test.describe(`where numbers are written as in ${locale}`, () => {
+    test.use({ locale });
+    test('the example can be filled in, and a list can be saved and imported again', async ({ page, newPage }) => {
+      const { company, operator } = await newAccounts(newPage);
+      await login(page, operator.username, operator.password);
+      const lists = await Promise.all(['Staff', 'Copy'].map((name) => api(page, 'POST', `/api/v1/companies/${company.id}/lists`, { name })));
+      const saved = async (button: string) => {
+        const wait = page.waitForEvent('download');
+        await page.getByRole('button', { name: button }).click();
+        const file = await wait;
+        return { name: file.suggestedFilename(), text: await readFile(await file.path(), 'utf8') };
+      };
+      await page.goto(`/lists/${lists[0].id}`);
+      await page.getByRole('button', { name: 'Import' }).click();
+      const example = await saved('Download an example');
+      expect(example.name).toBe('people-example.csv');
+      expect(example.text.split('\r\n')[0]).toBe('\ufeff' + ['email', 'first name', 'last name', 'department', 'position', 'office'].join(separator));
+      await dialog(page).getByLabel('CSV file').setInputFiles(csv('people.csv', example.text));
+      await expect(dialog(page).getByText('2 people come onto the list.')).toBeVisible();
+      for (const [column, part] of [['department', 'Department'], ['position', 'Position'], ['office', 'Other information']])
+        await expect(dialog(page).getByRole('combobox', { name: column })).toHaveValue(part);
+      await dialog(page).getByRole('button', { name: 'Import' }).click();
+      await expect(people(page)).toHaveCount(2);
+
+      const list = await saved('Export');
+      expect(list.name).toMatch(/^Staff \d{4}-\d\d-\d\d\.csv$/);
+      expect(list.text.trim().split('\r\n').sort()).toEqual(example.text.trim().split('\r\n').sort());
+      await page.goto(`/lists/${lists[1].id}`);
+      await page.getByRole('button', { name: 'Import' }).click();
+      await dialog(page).getByLabel('CSV file').setInputFiles(csv('list.csv', list.text));
+      await expect(dialog(page).getByText('2 people come onto the list.')).toBeVisible();
+    });
+  });
+
 test('a viewer sees lists and cannot change them', async ({ page, newPage }) => {
   const { company, operator, viewer } = await newAccounts(newPage);
   const other = await newPage();
@@ -97,4 +133,7 @@ test('a viewer sees lists and cannot change them', async ({ page, newPage }) => 
   await page.getByRole('link', { name: 'Staff' }).click();
   await expect(people(page)).toHaveCount(1);
   await expect(page.getByRole('button', { name: /Import|Add person|Change|Take|More about/ })).toHaveCount(0);
+  // Whoever sees results may save files.
+  await expect(page.getByRole('button', { name: 'Export' })).toBeVisible();
+  await checkPhone(page);
 });

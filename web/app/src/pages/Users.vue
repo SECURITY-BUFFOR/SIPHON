@@ -31,6 +31,7 @@ const auth = useAuthStore();
 // Roles from the account flags (`scope` describes the current session and is empty for others).
 const ROLE_FLAGS: [keyof User, string][] = [
   ['is_superuser', 'administrator'],
+  ['is_manager', 'manager'],
   ['is_library_editor', 'library editor'],
 ];
 const roles = (u: User) => ROLE_FLAGS.filter(([flag]) => u[flag] === true).map(([, label]) => label);

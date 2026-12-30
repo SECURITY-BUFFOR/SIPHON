@@ -72,8 +72,9 @@ for security consultants and internal security teams. You host it yourself, and 
 
 - **Sign-in.** With a password, or single sign-on through your own provider with OpenID Connect. Second factors are authenticator
   apps, security keys and backup codes.
-- **[Roles](https://siphon.securitybuffor.com/docs/setup/users/).** Operators run campaigns, reviewers see passwords, viewers see
-  results. A client's own staff can have accounts that see only their company.
+- **[Roles](https://siphon.securitybuffor.com/docs/setup/users/).** Managers create companies and choose who works on them,
+  operators run campaigns, reviewers see passwords, viewers see results. A client's own staff can have accounts that see only
+  their company.
 - **Audit log.** Who did what and when. Its entries are chained, so a changed or missing one is noticed.
 - **Encryption.** People, answers, passwords and uploaded files are encrypted on the server. The agent encrypts what people type,
   and only the server can read it.

@@ -2,8 +2,9 @@
 
 pub mod table;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use siphon_db::instance::Kept;
@@ -14,6 +15,7 @@ use uuid::Uuid;
 use crate::access::{self, Caller, CompanyAccess, CompanyRole};
 use crate::audit::{self, Event, Subject};
 use crate::engagements::normalize_domain;
+use crate::export::{self, Cell, Saved};
 use crate::input::{Input, NAME_MAX};
 use crate::pagination::{Page, PageRequest};
 use crate::{ApiError, AppContext, kept_secret};
@@ -48,7 +50,12 @@ impl Person {
                 Part::Extra | Part::Ignore => {}
             }
         }
-        person.extra.extend(now.extra);
+        for (name, value) in now.extra {
+            // An empty cell says nothing new of somebody who has no such information.
+            if !value.is_empty() || person.extra.contains_key(&name) {
+                person.extra.insert(name, value);
+            }
+        }
         person
     }
 
@@ -187,25 +194,20 @@ pub async fn get(
     Ok((row, access))
 }
 
+fn subject(list: &List) -> Option<Subject> {
+    Some(Subject::new("list", list.id, &list.name))
+}
+
 /// The audit entry holds no names and addresses of people.
-async fn record(
-    ctx: &AppContext,
-    event: Event,
-    access: &CompanyAccess,
-    list: &List,
-    mut details: Value,
-) {
+fn details(access: &CompanyAccess, mut details: Value) -> Value {
     details["company"] = json!(access.company.name());
     details["company_id"] = json!(access.company.id);
-    let subject = Subject::new("list", list.id, &list.name);
-    audit::record(
-        ctx,
-        event,
-        Some(&access.caller.user),
-        Some(subject),
-        details,
-    )
-    .await;
+    details
+}
+
+async fn record(ctx: &AppContext, event: Event, access: &CompanyAccess, list: &List, more: Value) {
+    let by = Some(&access.caller.user);
+    audit::record(ctx, event, by, subject(list), details(access, more)).await;
 }
 
 fn read_name(body: Map<String, Value>, mut name: String) -> Result<String, ApiError> {
@@ -293,6 +295,54 @@ pub async fn on_list(
         Ok(page.slice(people).map(|(id, p)| p.json(id)))
     })
     .await
+}
+
+/// Everybody on the list as a CSV file that can be imported again. Whoever sees the list may save
+/// it, and the audit log keeps who did.
+pub async fn export(
+    ctx: &AppContext,
+    access: &CompanyAccess,
+    list: &List,
+    separator: u8,
+) -> Result<Saved, ApiError> {
+    let rows = db::members(&ctx.db.pool, list.id).await?;
+    let count = rows.len();
+    let context = ctx.clone();
+    let data = aside(move || {
+        let mut people = open(&context, rows)?;
+        people.sort_by_cached_key(|(_, p)| p.order());
+        let extra = people.iter().flat_map(|(_, p)| p.extra.keys());
+        let extra: BTreeSet<&String> = extra.collect();
+        let own = table::COLUMNS.into_iter().map(String::from);
+        let columns: Vec<String> = own.chain(extra.iter().map(|e| e.to_string())).collect();
+        let row = |p: &Person| {
+            let own = [
+                &p.email,
+                &p.first_name,
+                &p.last_name,
+                &p.department,
+                &p.position,
+            ];
+            let own = own.into_iter().map(Some);
+            let cells = own.chain(extra.iter().map(|name| p.extra.get(*name)));
+            cells
+                .map(|text| text.map_or(Cell::Empty, Cell::text))
+                .collect()
+        };
+        let rows: Vec<Vec<Cell>> = people.iter().map(|(_, p)| row(p)).collect();
+        export::csv::lines(&columns, &rows, separator)
+    })
+    .await?;
+    let by = Some(&access.caller.user);
+    let more = details(access, json!({"people": count}));
+    audit::record_required(ctx, Event::ListExported, by, subject(list), more).await?;
+    let today = Utc::now().with_timezone(&access.company.time_zone);
+    let name = export::plain_name(&list.name, "People");
+    Ok(Saved {
+        name: format!("{name} {}.csv", today.date_naive()),
+        content_type: "text/csv; charset=utf-8",
+        data,
+    })
 }
 
 /// How many people have each of these, by the names that most of them have. Without those who have

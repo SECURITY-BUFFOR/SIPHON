@@ -1,4 +1,4 @@
-import { checkPhone, enableAdmin, expect, login, newUser, password, test, totp, username } from './helpers';
+import { adminMode, checkPhone, enableAdmin, expect, login, newUser, password, test, totp, username } from './helpers';
 
 test('signing in and out', async ({ page }) => {
   await page.goto('/users/self');
@@ -24,13 +24,36 @@ test('signing in and out', async ({ page }) => {
 
 test('to confirm who you are, you only type your password', async ({ page }) => {
   await login(page);
-  await page.getByRole('button', { name: /^Account menu/ }).click();
-  await page.getByText('Switch on administrator mode').click();
+  await adminMode(page, 'on').click();
   await expect(page.getByLabel('Username')).toHaveValue(username);
   await expect(page.getByLabel('Password')).toBeFocused();
   await page.keyboard.type(password);
   await page.keyboard.press('Enter');
   await expect(page.getByTitle('Administrator mode is on')).toBeVisible();
+});
+
+test('administrator mode is one click away for administrators only', async ({ page, newPage }) => {
+  await login(page);
+  await checkPhone(page);
+  await enableAdmin(page);
+  await checkPhone(page);
+  const { username, password } = await newUser(page);
+  // Nothing is left on a page that only administrators see.
+  await page.goto('/admin/auditlog');
+  await expect(page.getByText(/^Log unbroken/)).toBeVisible();
+  await adminMode(page, 'off').click();
+  await expect(page).toHaveURL(/\/companies$/);
+  await expect(page.getByTitle('Administrator mode is on')).toHaveCount(0);
+  // Not long after the password was typed it is not asked for again, and people stay where they are.
+  await page.goto('/users/self');
+  await adminMode(page, 'on').click();
+  await expect(adminMode(page, 'off')).toBeVisible();
+  await expect(page).toHaveURL(/\/users\/self$/);
+
+  const user = await newPage();
+  await login(user, username, password);
+  await expect(user.getByRole('banner').getByRole('button', { name: /^Account menu/ })).toBeVisible();
+  await expect(user.getByRole('button', { name: /administrator mode/ })).toHaveCount(0);
 });
 
 test('a second factor is asked for once it is set up', async ({ page, newPage }) => {
@@ -108,7 +131,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const)
     await login(page);
     const button = page.getByRole('button', { name: /^Account menu/ });
     await button.click();
-    const item = page.getByText('Switch on administrator mode');
+    const item = page.getByText('Security and sign-in');
     await item.click({ trial: true });
     const [from, to] = [await button.boundingBox(), await item.boundingBox()];
     expect(Math.abs(to!.x + to!.width - from!.x - from!.width)).toBeLessThan(60);

@@ -23,7 +23,7 @@
         </nav>
 
         <v-spacer />
-        <v-chip v-if="auth.can.admin" size="small" color="warning" variant="tonal" prepend-icon="mdi-shield-account" class="superuser mr-2" title="Administrator mode is on"><span>Administrator</span></v-chip>
+        <admin-mode-button class="mr-2" />
         <notification-bell />
         <user-menu class="mr-2" />
       </v-app-bar>
@@ -75,6 +75,7 @@ import { appBar, type Crumb } from '@/stores/appbar';
 import { initialTheme, uiSettings } from '@/stores/settings';
 import ToastQueue from '@/components/ToastQueue.vue';
 import NotificationBell from '@/components/NotificationBell.vue';
+import AdminModeButton from '@/components/shell/AdminModeButton.vue';
 import UpdateBar from '@/components/shell/UpdateBar.vue';
 import UserMenu from '@/components/shell/UserMenu.vue';
 import SiphonMark from '@/components/shell/SiphonMark.vue';
@@ -174,9 +175,7 @@ a.crumb:hover { color: rgb(var(--v-theme-on-surface)); text-decoration: underlin
 .nav :deep(.nav-item .v-list-item-title) { font: 16px/24px var(--ax-machine); }
 .main { min-height: 100vh; }
 @media (max-width: 600px) {
-  .wordmark, .crumb--far, .crumb-sep:first-child, .superuser span { display: none; }
+  .wordmark, .crumb--far, .crumb-sep:first-child { display: none; }
   .crumb--current { flex-shrink: 1; }
-  .superuser { flex-shrink: 0; padding: 0 6px; }
-  .superuser :deep(.v-chip__prepend) { margin: 0; }
 }
 </style>

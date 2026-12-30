@@ -22,9 +22,11 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use siphon_config::Settings;
 use siphon_core::access::{self, Caller, CompanyRole};
+use siphon_core::password::hash_async;
 use siphon_core::users::{CreateUserInput, UserService};
 use siphon_core::{AppContext, agents, companies, engagements, web_addresses};
 use siphon_db::Db;
+use siphon_db::users::UserRow;
 use siphon_protocol::identity::SigningKey;
 use siphon_protocol::message::Enrollment;
 use tower::{Layer, ServiceExt};
@@ -140,14 +142,56 @@ impl TestApp {
         (username, password)
     }
 
+    /// A new account in a database of any version: today's code expects columns that an old one
+    /// does not have.
+    pub async fn stored_user(&self, superuser: bool, password: Option<&str>) -> UserRow {
+        let hash = match password {
+            Some(password) => Some(hash_async(password.into()).await.unwrap()),
+            None => None,
+        };
+        let user = UserRow {
+            id: Uuid::new_v4(),
+            created: Utc::now(),
+            updated: Utc::now(),
+            username: format!("user-{}", siphon_crypto::hash::random_hex(6)),
+            password_hash: hash,
+            password_changed: None,
+            email: None,
+            title_before: None,
+            first_name: None,
+            middle_name: None,
+            last_name: None,
+            title_after: None,
+            phone: None,
+            mobile: None,
+            color: "#64b5f6".into(),
+            is_active: true,
+            is_superuser: superuser,
+            is_library_editor: false,
+            is_manager: false,
+            must_change_password: false,
+            local_login_allowed: true,
+            last_login: None,
+            mfa_failures: 0,
+            has_mfa: false,
+            has_identity: false,
+        };
+        siphon_db::sqlx::query(
+            "INSERT INTO users (id, username, password_hash, is_superuser) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(user.id)
+        .bind(&user.username)
+        .bind(&user.password_hash)
+        .bind(user.is_superuser)
+        .execute(&self.ctx.db.pool)
+        .await
+        .unwrap();
+        user
+    }
+
     /// The account behind [`Self::company`] and similar helpers.
     async fn helper(&self) -> Caller {
-        let (name, _) = self.user(true).await;
-        let user = UserService::by_username(&self.ctx, &name)
-            .await
-            .unwrap()
-            .unwrap();
-        Caller::new(user, true)
+        Caller::new(self.stored_user(true, None).await.into(), true)
     }
 
     /// A new company in the time zone Europe/Warsaw.

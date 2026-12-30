@@ -41,7 +41,7 @@ pub enum Cell {
 }
 
 impl Cell {
-    fn text(text: impl Into<String>) -> Self {
+    pub(crate) fn text(text: impl Into<String>) -> Self {
         match text.into() {
             text if text.is_empty() => Self::Empty,
             text => Self::Text(text),
@@ -299,7 +299,7 @@ async fn written(tables: Vec<Table>, format: Format) -> Result<Vec<u8>, ApiError
 }
 
 /// What every system takes as the name of a file.
-fn file_name(about: &str, wishes: &Wishes, today: NaiveDate) -> String {
+pub(crate) fn plain_name(about: &str, otherwise: &str) -> String {
     let plain = |c: char| {
         if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
             '-'
@@ -309,10 +309,14 @@ fn file_name(about: &str, wishes: &Wishes, today: NaiveDate) -> String {
     };
     let about: String = about.chars().map(plain).take(100).collect();
     let about = about.trim_matches([' ', '.']);
-    let mut name = match about {
-        "" => "Campaign".to_string(),
+    match about {
+        "" => otherwise.into(),
         about => about.into(),
-    };
+    }
+}
+
+fn file_name(about: &str, wishes: &Wishes, today: NaiveDate) -> String {
+    let mut name = plain_name(about, "Campaign");
     let extension = match wishes.format {
         Format::Excel => "xlsx",
         Format::Csv(kind) => {

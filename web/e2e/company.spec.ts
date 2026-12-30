@@ -78,6 +78,59 @@ test('an administrator sets up a company, its operator adds a service', async ({
   await expect(service).toHaveCount(0);
 });
 
+test('a manager creates a company and puts it into the hands of others', async ({ page, newPage }) => {
+  await login(page);
+  await enableAdmin(page);
+  const foreign = await newCompany(page);
+  const colleague = await newUser(page);
+  await page.goto('/users/new');
+  const name = unique('manager');
+  await page.getByLabel('Username').fill(name);
+  await page.getByLabel('Initial password').fill('Another-Pass-91!');
+  await page.getByLabel('Manager').check();
+  await page.getByRole('button', { name: 'Create' }).click();
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  await expect(page.getByLabel('Manager')).toBeChecked();
+  await page.goto('/users');
+  await page.getByPlaceholder('Search').fill(name);
+  await expect(page.getByRole('row').filter({ hasText: name })).toContainText('manager');
+
+  const manager = await newPage();
+  await login(manager, name, 'Another-Pass-91!');
+  await expect(manager.getByText('No companies yet. Create one for each client.')).toBeVisible();
+  const acme = unique('Acme');
+  await manager.getByRole('button', { name: 'New company' }).click();
+  await manager.getByLabel('Name', { exact: true }).fill(acme);
+  await choose(manager, 'Time zone', 'Europe/Warsaw');
+  await manager.getByRole('button', { name: 'Create' }).click();
+  await expect(manager).toHaveURL(/\/companies\/[0-9a-f-]+\/settings$/);
+  await manager.getByLabel('Support address').fill('it@acme.example');
+  await manager.getByRole('button', { name: 'Save' }).click();
+  await expect(manager.getByText('Company saved')).toBeVisible();
+  // Evidence is only for administrators to remove.
+  await expect(manager.getByRole('button', { name: 'Delete company' })).toHaveCount(0);
+
+  await manager.getByRole('link', { name: 'Engagements' }).click();
+  await expect(manager.getByRole('button', { name: 'New engagement' })).toHaveCount(0);
+  await manager.getByRole('link', { name: 'Give someone this role' }).click();
+  await choose(manager, 'Add a person', colleague.username);
+  const member = manager.getByRole('row').filter({ hasText: colleague.username });
+  await member.getByLabel('Reviewer').check();
+  await expect(member.getByText('needs a second factor')).toBeVisible();
+  const own = manager.getByRole('row').filter({ hasText: name });
+  await expect(own.getByLabel('Manager')).toBeChecked();
+  await expect(own.getByLabel('Manager')).toBeDisabled();
+  await checkPhone(manager);
+  // What they give themselves counts at once.
+  await own.getByLabel('Operator').check();
+  await manager.getByRole('link', { name: 'Engagements' }).click();
+  await expect(manager.getByRole('button', { name: 'New engagement' })).toBeVisible();
+  await manager.goto('/companies');
+  await expect(manager.getByRole('row')).toHaveCount(2); // the head and Acme
+  await expect(manager.getByRole('row').nth(1)).toContainText('manager, operator');
+  await expect(manager.getByText(foreign.name)).toHaveCount(0);
+});
+
 test('a company is not there for people without a role in it', async ({ page, newPage }) => {
   await login(page);
   await enableAdmin(page);
@@ -85,7 +138,7 @@ test('a company is not there for people without a role in it', async ({ page, ne
   const { username, password } = await newUser(page);
   const user = await newPage(404);
   await login(user, username, password);
-  await expect(user.getByText('An administrator gives you access to companies.')).toBeVisible();
+  await expect(user.getByText('An administrator or a manager gives you access to companies.')).toBeVisible();
   await user.goto(`/companies/${company.id}/services`);
   await expect(user.getByRole('heading', { name: 'Page not found' })).toBeVisible();
 });

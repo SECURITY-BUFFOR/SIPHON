@@ -33,6 +33,7 @@ import type { User } from '@/api/types';
 defineProps<{ form: Partial<User> & Record<string, unknown>; canEdit: boolean; canEditRoles: boolean; showRoles: boolean; hideSignIn?: boolean }>();
 const ROLES: { key: keyof User; label: string; hint: string }[] = [
   { key: 'is_superuser', label: 'Administrator', hint: 'Accounts, companies, settings and backups, after switching on administrator mode' },
+  { key: 'is_manager', label: 'Manager', hint: 'Creates companies and becomes the manager of each. Sees no others without a role in them' },
   { key: 'is_library_editor', label: 'Library editor', hint: 'Changes the scenario library that all companies use' },
 ];
 </script>

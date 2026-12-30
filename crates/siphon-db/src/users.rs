@@ -27,6 +27,7 @@ pub struct UserRow {
     pub is_active: bool,
     pub is_superuser: bool,
     pub is_library_editor: bool,
+    pub is_manager: bool,
     pub must_change_password: bool,
     pub local_login_allowed: bool,
     pub last_login: Option<DateTime<Utc>>,
@@ -57,6 +58,7 @@ pub struct Profile {
     pub is_active: bool,
     pub is_superuser: bool,
     pub is_library_editor: bool,
+    pub is_manager: bool,
     pub must_change_password: bool,
     pub local_login_allowed: bool,
 }
@@ -77,6 +79,7 @@ impl From<&UserRow> for Profile {
             is_active: r.is_active,
             is_superuser: r.is_superuser,
             is_library_editor: r.is_library_editor,
+            is_manager: r.is_manager,
             must_change_password: r.must_change_password,
             local_login_allowed: r.local_login_allowed,
         }
@@ -140,9 +143,10 @@ pub async fn insert(
     sqlx::query(
         "INSERT INTO users (id, username, password_hash, password_changed, email, title_before, \
            first_name, middle_name, last_name, title_after, phone, mobile, color, is_active, \
-           is_superuser, is_library_editor, must_change_password, local_login_allowed) \
+           is_superuser, is_library_editor, must_change_password, local_login_allowed, \
+           is_manager) \
          VALUES ($1, $2, $3, CASE WHEN $3 IS NULL THEN NULL ELSE now() END, $4, $5, $6, $7, $8, \
-           $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+           $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
     )
     .bind(id)
     .bind(&profile.username)
@@ -161,6 +165,7 @@ pub async fn insert(
     .bind(profile.is_library_editor)
     .bind(profile.must_change_password)
     .bind(profile.local_login_allowed)
+    .bind(profile.is_manager)
     .execute(pool)
     .await?;
     Ok(get(pool, id).await?.expect("row just inserted"))
@@ -249,7 +254,8 @@ pub async fn change(
         "UPDATE users SET updated = now(), username = $2, email = $3, title_before = $4, \
            first_name = $5, middle_name = $6, last_name = $7, title_after = $8, phone = $9, \
            mobile = $10, color = $11, is_active = $12, is_superuser = $13, \
-           is_library_editor = $14, must_change_password = $15, local_login_allowed = $16 \
+           is_library_editor = $14, must_change_password = $15, local_login_allowed = $16, \
+           is_manager = $17 \
          WHERE id = $1",
     )
     .bind(id)
@@ -268,6 +274,7 @@ pub async fn change(
     .bind(p.is_library_editor)
     .bind(p.must_change_password)
     .bind(p.local_login_allowed)
+    .bind(p.is_manager)
     .execute(&mut *change.tx)
     .await?;
     change.commit().await?;

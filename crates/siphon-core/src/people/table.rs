@@ -6,6 +6,7 @@ use encoding_rs::{Encoding, WINDOWS_1250};
 use serde::{Deserialize, Serialize};
 
 use super::Person;
+use crate::export::csv::plain;
 
 /// What a column holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -49,6 +50,9 @@ const EXTRA_NAME_MAX: usize = 40;
 
 const NO_LIST: &str = "This is not a text file. Save the list as CSV and try again.";
 const EXCEL: &str = "This is an Excel file. Open it in Excel, choose Save as, and Save it as CSV.";
+
+/// The first columns of a list that SIPHON saves. An import knows them.
+pub const COLUMNS: [&str; 5] = ["email", "first name", "last name", "department", "position"];
 
 /// How people name their columns, without spaces and signs.
 const NAMES: [(Part, &[&str]); 5] = [
@@ -209,7 +213,9 @@ pub fn read_csv(data: &[u8]) -> Result<Table, String> {
         if record.iter().any(|cell| holds_rows(cell, separator)) {
             return Err(swallows(line));
         }
-        let cells: Vec<String> = record.iter().map(one_line).collect();
+        // A list that SIPHON saved comes back as it was.
+        let cells = record.iter().map(|cell| one_line(&plain(cell)));
+        let cells: Vec<String> = cells.collect();
         if cells.iter().all(String::is_empty) {
             continue;
         }

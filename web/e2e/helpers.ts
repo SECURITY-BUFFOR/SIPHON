@@ -82,10 +82,12 @@ export async function login(page: Page, name = username, secret = password) {
   await expect(page).not.toHaveURL(/\/login/);
 }
 
-/** Switches administrator mode on through the account menu, confirming the password if asked. */
+/** The button for administrator mode in the bar at the top. */
+export const adminMode = (page: Page, turn: 'on' | 'off') => page.getByRole('banner').getByRole('button', { name: `Switch ${turn} administrator mode` });
+
+/** Switches administrator mode on, confirming the password if asked. */
 export async function enableAdmin(page: Page) {
-  await page.getByRole('button', { name: /^Account menu/ }).click();
-  await page.getByText('Switch on administrator mode').click();
+  await adminMode(page, 'on').click();
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByTitle('Administrator mode is on')).toBeVisible();

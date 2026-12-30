@@ -31,7 +31,7 @@ pub async fn campaign(
     Ok(answer(saved))
 }
 
-fn answer(saved: Saved) -> Response {
+pub(super) fn answer(saved: Saved) -> Response {
     let name = urlencoding::encode(&saved.name);
     let headers = [
         (header::CONTENT_TYPE, saved.content_type.to_string()),

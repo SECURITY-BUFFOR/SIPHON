@@ -90,6 +90,7 @@ const SUBJECT_TYPES: Record<string, string> = { user: 'User', company: 'Company'
 const DETAIL_LABELS: Record<string, string> = {
   is_superuser: 'Administrator',
   is_library_editor: 'Library editor',
+  is_manager: 'Manager',
   is_active: 'Active',
   api_token: 'Token',
   mfa_method: 'Method',

@@ -1,6 +1,7 @@
 <template>
   <form-dialog v-model="open" title="Import people" button-text="Import" :busy="busy" @submit="run(false)">
-    <p class="ax-meta">Save the list as CSV, with the names of the columns in the first line. People who are on the list already are updated.</p>
+    <p class="ax-meta">Save the list as CSV, with the names of the columns in the first line. Only the email address is needed. People who are on the list already are updated.</p>
+    <div><v-btn variant="outlined" size="small" prepend-icon="mdi-download" @click="download(example(), 'people-example.csv')">Download an example</v-btn></div>
     <v-file-input v-model="file" label="CSV file" accept=".csv,.txt,text/csv" :clearable="false" prepend-icon="" prepend-inner-icon="mdi-file-delimited-outline" :error-messages="problem" />
     <template v-if="found">
       <div v-for="(c, i) in found.columns" :key="i" class="column">
@@ -19,10 +20,10 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { apiFile, ApiError, qs } from '@/api/client';
+import { apiFile, ApiError, download, qs } from '@/api/client';
 import type { PeopleImport, PersonPart } from '@/api/types';
 import FormDialog from '@/components/FormDialog.vue';
-import { count, PARTS } from '@/util/people';
+import { count, example, PARTS } from '@/util/people';
 
 /** That of the list. */
 const props = defineProps<{ url: string }>();
