@@ -6,6 +6,15 @@ What changes for the people who use SIPHON and run its server. Versions follow
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
+### Added
+- Tags for scenarios, in the library and in each company: common ones such as Awareness or Phishing, and any others you type.
+  Both lists can be filtered by them. Tags go along into copies, campaigns and files, and SIPHON looks in them for the name of
+  the client before a scenario leaves a company.
+- A search in the scenarios of a company.
+- Images for amd64 and arm64 at `ghcr.io/security-buffor/siphon`, and `siphon-agent` for agents in containers.
+
 ## [0.10.0] - 2026-12-30
 
 **Update your agents, too**, best before the next large campaign: what holds out a rush is in the agent. See
@@ -15,7 +24,6 @@ What changes for the people who use SIPHON and run its server. Versions follow
 - Managers. Accounts with this permission create companies and see only those where they have a role. The role Manager in a
   company is for its settings and for who works on it.
 - An example file for the import of people. Lists can be saved as CSV and imported again.
-- Images for amd64 and arm64 at `ghcr.io/security-buffor/siphon`, and `siphon-agent` for agents in containers.
 
 ### Changed
 - Administrator mode is switched in the bar at the top.
@@ -61,8 +69,9 @@ Campaigns with rules about departments or positions need agents of this version 
 
 First public version: authorized phishing campaigns, from the first email to the report.
 
-[Unreleased]: https://github.com/SECURITY-BUFFOR/SIPHON/compare/v0.10.0...main
-[0.10.0]: https://github.com/SECURITY-BUFFOR/SIPHON/releases/tag/v0.10.0
+[Unreleased]: https://github.com/SECURITY-BUFFOR/SIPHON/compare/v0.11.0...main
+[0.11.0]: https://github.com/SECURITY-BUFFOR/SIPHON/releases/tag/v0.11.0
+[0.10.0]: https://github.com/SECURITY-BUFFOR/SIPHON/commit/ec55554
 [0.9.2]: https://github.com/SECURITY-BUFFOR/SIPHON/commit/1f27aea
 [0.9.1]: https://github.com/SECURITY-BUFFOR/SIPHON/commit/b8ebb82
 [0.9.0]: https://github.com/SECURITY-BUFFOR/SIPHON/commit/eafa198

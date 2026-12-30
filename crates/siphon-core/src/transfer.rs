@@ -60,6 +60,7 @@ pub async fn export(
         name: about.name,
         description: about.description,
         language: about.language,
+        tags: about.tags,
         redirect_url: about.redirect_url,
         ..Bundle::default()
     };
@@ -103,7 +104,7 @@ fn told(report: &Report) -> Option<Value> {
 fn about(read: &mut Bundle) -> Result<About, ApiError> {
     let Value::Object(body) = json!({
         "name": read.name, "description": read.description, "language": read.language,
-        "redirect_url": read.redirect_url,
+        "tags": read.tags, "redirect_url": read.redirect_url,
     }) else {
         return Err(ApiError::internal("an object is one"));
     };

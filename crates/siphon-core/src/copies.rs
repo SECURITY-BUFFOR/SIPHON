@@ -280,9 +280,9 @@ async fn target(
     Ok(to)
 }
 
-/// `{company, name, description, language, services, seen, replace_name}`: a copy for a company, or
-/// with `company: null` for the library. What is not given stays as it is. `seen` is what the list
-/// of [`crate::mentions`] said to somebody who looked at it.
+/// `{company, name, description, language, tags, services, seen, replace_name}`: a copy for a
+/// company, or with `company: null` for the library. What is not given stays as it is. `seen` is
+/// what the list of [`crate::mentions`] said to somebody who looked at it.
 pub async fn copy(
     ctx: &AppContext,
     s: &Scenario,

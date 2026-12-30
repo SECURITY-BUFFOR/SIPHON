@@ -17,6 +17,11 @@ pub async fn list(State(ctx): State<AppContext>, auth: AuthUser) -> ApiResult<Js
     Ok(Json(json!(library::list(&ctx, &access).await?)))
 }
 
+pub async fn tags(State(ctx): State<AppContext>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    let place = Place::Library(library::access(&ctx, &auth.caller()).await?);
+    Ok(Json(json!(scenarios::tags(&ctx, &place).await?)))
+}
+
 pub async fn create(
     State(ctx): State<AppContext>,
     auth: AuthUser,

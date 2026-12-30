@@ -32,6 +32,7 @@ pub fn whole() -> Whole {
                           the end an explanation of what this was."
                 .into(),
             language: "en".into(),
+            tags: ["Awareness", "Phishing", "Survey"].map(String::from).into(),
             ..About::default()
         },
         email: Some((email(), Vec::new())),

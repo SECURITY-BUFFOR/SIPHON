@@ -200,6 +200,8 @@ pub async fn list(
         let names = Arc::new(names(ctx, company).await?);
         let about = &s.about;
         list.plain(&names, None, "name", &[&about.name, &about.description]);
+        let tags: Vec<&str> = about.tags.iter().map(String::as_str).collect();
+        list.plain(&names, None, "tag", &tags);
         let end = about.redirect_url.as_deref().unwrap_or_default();
         list.plain(&names, None, "end", &[end]);
         if let Some(email) = siphon_db::emails::of(pool, s.id).await? {

@@ -441,10 +441,15 @@ fn scenario_routes() -> Router<AppContext> {
     let whole = DefaultBodyLimit::max(BUNDLE_MAX + 2 * MB);
     Router::new()
         .route("/api/v1/library", get(library::list).post(library::create))
+        .route("/api/v1/library/tags", get(library::tags))
         .route("/api/v1/library/import", post(library::import).layer(whole))
         .route(
             "/api/v1/companies/{id}/scenarios/import",
             post(scenarios::import_scenario).layer(whole),
+        )
+        .route(
+            "/api/v1/companies/{id}/scenarios/tags",
+            get(scenarios::tags),
         )
         .route("/api/v1/scenarios/{id}/export", get(scenarios::export))
         .route(

@@ -15,7 +15,10 @@
         <action-menu v-if="!s.campaign && (canChange || s.library)" label="More about this scenario" :actions="whole" />
       </div>
       <p v-if="s.campaign" class="muted mb-4">{{ OF_CAMPAIGN[s.campaign.state] }}</p>
-      <p v-else-if="s.description" class="muted wrap mb-4">{{ s.description }}</p>
+      <template v-else>
+        <p v-if="s.description" class="muted wrap mb-4">{{ s.description }}</p>
+        <tag-list :tags="s.tags" class="mb-4" />
+      </template>
 
       <section v-if="changed.length" class="ax-notice" aria-labelledby="changed">
         <h2 id="changed">What SIPHON changed in this file</h2>
@@ -117,6 +120,7 @@ import ImportForm from '@/components/ImportForm.vue';
 import SaveToLibrary from '@/components/SaveToLibrary.vue';
 import ScenarioWays from '@/components/ScenarioWays.vue';
 import StageForm from '@/components/StageForm.vue';
+import TagList from '@/components/TagList.vue';
 import UseScenario from '@/components/UseScenario.vue';
 
 const CORRECT = 'People get what you save here right away. What they saw before is kept with its dates.';

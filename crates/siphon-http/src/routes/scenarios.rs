@@ -59,6 +59,16 @@ pub async fn list(
     Ok(Json(json!(scenarios::list(&ctx, &access).await?)))
 }
 
+pub async fn tags(
+    State(ctx): State<AppContext>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let access = access::company(&ctx, &auth.caller(), parse_id(&id)?).await?;
+    let place = Place::Company(access);
+    Ok(Json(json!(scenarios::tags(&ctx, &place).await?)))
+}
+
 pub async fn create(
     State(ctx): State<AppContext>,
     auth: AuthUser,

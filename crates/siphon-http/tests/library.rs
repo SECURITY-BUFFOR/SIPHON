@@ -405,9 +405,11 @@ async fn the_library_begins_with_the_example() {
     assert_eq!(example["asks"], json!(["vpn"]));
     assert_eq!(example["missing"], 0);
     assert!(!text(&example["description"]).is_empty());
+    assert_eq!(example["tags"], json!(["Awareness", "Phishing", "Survey"]));
     let mut op = app.member(acme, &["operator"]).await;
     let (_, old) = op.get(&format!("/api/v1/companies/{acme}/scenarios")).await;
     assert_eq!(names(&old), ["Old one"]);
+    assert_eq!(old[0]["tags"], json!([]));
 
     // Whoever deletes it does not want it back.
     let url = format!("/api/v1/scenarios/{}", text(&example["id"]));

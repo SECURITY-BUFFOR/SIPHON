@@ -32,6 +32,8 @@ pub struct About {
     pub description: String,
     pub language: String,
     pub redirect_url: Option<String>,
+    /// Each once, in the order of the alphabet.
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, FromRow)]
@@ -98,7 +100,7 @@ pub(crate) async fn add(
 ) -> DbResult<ScenarioRow> {
     let row: ScenarioRow = sqlx::query_as(
         "INSERT INTO scenarios (id, company_id, in_library, campaign_id, name, description, \
-         language, redirect_url) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
+         language, redirect_url, tags) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *",
     )
     .bind(Uuid::new_v4())
     .bind(company)
@@ -108,6 +110,7 @@ pub(crate) async fn add(
     .bind(&new.about.description)
     .bind(&new.about.language)
     .bind(&new.about.redirect_url)
+    .bind(&new.about.tags)
     .fetch_one(&mut *tx)
     .await?;
     if let Some((email, files)) = &new.email
@@ -190,6 +193,18 @@ pub async fn list(pool: &PgPool, company: Uuid) -> DbResult<Vec<ScenarioRow>> {
     .await?)
 }
 
+/// Every tag in use, as each scenario has it: of a company without its campaigns, or without a
+/// company of the library.
+pub async fn tags(pool: &PgPool, company: Option<Uuid>) -> DbResult<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT unnest(tags) FROM scenarios \
+         WHERE company_id IS NOT DISTINCT FROM $1 AND campaign_id IS NULL",
+    )
+    .bind(company)
+    .fetch_all(pool)
+    .await?)
+}
+
 pub async fn get(pool: &PgPool, id: Uuid) -> DbResult<Option<ScenarioRow>> {
     Ok(sqlx::query_as("SELECT * FROM scenarios WHERE id = $1")
         .bind(id)
@@ -207,13 +222,14 @@ pub async fn save(pool: &PgPool, id: Uuid, about: &About) -> DbResult<Option<Sce
     }
     let row = sqlx::query_as(
         "UPDATE scenarios SET name = $2, redirect_url = $3, description = $4, language = $5, \
-         updated = now() WHERE id = $1 RETURNING *",
+         tags = $6, updated = now() WHERE id = $1 RETURNING *",
     )
     .bind(id)
     .bind(&about.name)
     .bind(&about.redirect_url)
     .bind(&about.description)
     .bind(&about.language)
+    .bind(&about.tags)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;

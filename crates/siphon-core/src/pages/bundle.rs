@@ -46,6 +46,7 @@ pub struct Bundle {
     pub name: String,
     pub description: String,
     pub language: String,
+    pub tags: Vec<String>,
     pub redirect_url: Option<String>,
     pub email: Option<Email>,
     pub pages: Vec<Page>,
@@ -93,6 +94,8 @@ struct Index {
     description: String,
     #[serde(default)]
     language: String,
+    #[serde(default)]
+    tags: Vec<String>,
     #[serde(default)]
     redirect_url: Option<String>,
     #[serde(default)]
@@ -221,6 +224,7 @@ pub fn write(b: &Bundle) -> Result<Vec<u8>, ApiError> {
         name: b.name.clone(),
         description: b.description.clone(),
         language: b.language.clone(),
+        tags: b.tags.clone(),
         redirect_url: b.redirect_url.clone(),
         email,
         pages,
@@ -347,6 +351,7 @@ pub fn read(data: &[u8]) -> Result<Bundle, ApiError> {
         name: index.name,
         description: index.description,
         language: index.language,
+        tags: index.tags,
         redirect_url: index.redirect_url,
         email,
         pages,

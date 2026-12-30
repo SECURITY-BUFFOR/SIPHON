@@ -1432,3 +1432,96 @@ async fn a_page_that_nobody_gets_to_is_named() {
     let reached = [(true, false), (false, true), (false, false)];
     assert_eq!(ways(&mut op).await, reached);
 }
+
+#[tokio::test]
+async fn a_scenario_has_tags() {
+    let app = TestApp::new().await;
+    let (acme, mut op, url) = scenario(&app).await;
+    assert_eq!(op.get(&url).await.1["tags"], json!([]));
+
+    // Each once, however it is written, in the order of the alphabet.
+    let typed = [
+        "  Vishing ",
+        "awareness",
+        "Phishing \t kit",
+        "Awareness",
+        "",
+        "Świadomość",
+    ];
+    let (status, s) = op.patch(&url, json!({"tags": typed})).await;
+    assert_eq!(status, StatusCode::OK, "{s}");
+    let tidy = json!(["awareness", "Phishing kit", "Vishing", "Świadomość"]);
+    assert_eq!(s["tags"], tidy);
+    let list = format!("/api/v1/companies/{acme}/scenarios");
+    assert_eq!(op.get(&list).await.1[0]["tags"], tidy);
+
+    // Who changes something else keeps them.
+    let (_, s) = op.patch(&url, json!({"name": "Survey"})).await;
+    assert_eq!(s["tags"], tidy);
+    let twenty: Vec<String> = (0..20).map(|n| format!("Tag {n}")).collect();
+    let many: Vec<String> = (0..21).map(|n| format!("Tag {n}")).collect();
+    for wrong in [
+        json!(many),
+        json!(["x".repeat(41)]),
+        json!("one"),
+        json!([1]),
+        json!(["a\u{0}"]),
+    ] {
+        let (status, v) = op.patch(&url, json!({"tags": wrong})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong} {v}");
+        assert!(v["tags"].is_array(), "{v}");
+    }
+    for right in [json!(twenty), json!(["x".repeat(40)]), json!([])] {
+        let (status, v) = op.patch(&url, json!({"tags": right})).await;
+        assert_eq!(status, StatusCode::OK, "{right} {v}");
+        assert_eq!(
+            v["tags"].as_array().unwrap().len(),
+            right.as_array().unwrap().len()
+        );
+    }
+
+    let (status, s) = op.post(&list, json!({"name": "New", "tags": ["HR"]})).await;
+    assert_eq!(status, StatusCode::CREATED, "{s}");
+    assert_eq!(s["tags"], json!(["HR"]));
+    let mut admin = app.admin().await;
+    let log = "/api/v1/utils/auditlog?type=scenario.updated";
+    let (_, log) = admin.get(log).await;
+    let first = log["results"].as_array().unwrap().last().unwrap();
+    assert_eq!(first["data"]["changed"], json!(["tags"]), "{log}");
+    assert_eq!(
+        first["data"]["new"]["tags"],
+        "awareness, Phishing kit, Vishing, Świadomość"
+    );
+}
+
+/// Tags can name a client, or what is planned there.
+#[tokio::test]
+async fn tags_of_a_company_stay_there() {
+    let app = TestApp::new().await;
+    let (acme, mut op, url) = scenario(&app).await;
+    op.patch(&url, json!({"tags": ["Spring", "Awareness"]}))
+        .await;
+    let other = app.company("Globex").await;
+    let mut theirs = app.member(other, &["operator"]).await;
+    let list = format!("/api/v1/companies/{other}/scenarios");
+    for tags in [["globex", "awareness"], ["Merger", "Awareness"]] {
+        let body = json!({"name": "Theirs", "tags": tags});
+        assert_eq!(theirs.post(&list, body).await.0, StatusCode::CREATED);
+    }
+    let mut admin = app.admin().await;
+    let body = json!({"name": "For all", "tags": ["Survey"]});
+    let (status, v) = admin.post("/api/v1/library", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+
+    let of = |company: Uuid| format!("/api/v1/companies/{company}/scenarios/tags");
+    assert_eq!(op.get(&of(acme)).await.1, json!(["Awareness", "Spring"]));
+    let (_, both) = theirs.get(&of(other)).await;
+    // One spelling of each.
+    assert_eq!(both, json!(["Awareness", "globex", "Merger"]));
+    assert_eq!(op.get(&of(other)).await.0, StatusCode::NOT_FOUND);
+    let library = "/api/v1/library/tags";
+    assert_eq!(op.get(library).await.1, json!(["Survey"]));
+    let mut viewer = app.member(acme, &["viewer"]).await;
+    assert_eq!(viewer.get(&of(acme)).await.0, StatusCode::OK);
+    assert_eq!(viewer.get(library).await.0, StatusCode::NOT_FOUND);
+}

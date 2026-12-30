@@ -86,7 +86,7 @@ impl World {
         let url = scenario_url(&made);
         self.patch(
             &url,
-            json!({"description": "About working at home", "language": "en"}),
+            json!({"description": "About working at home", "language": "en", "tags": ["Survey", "HR"]}),
         )
         .await;
         let mut pages = Vec::new();
@@ -151,7 +151,8 @@ impl World {
         ids.insert(text(&email["id"]));
         let files = self.files(&format!("{url}/email"), &mut ids).await;
         let email = json!([email["subject"], email["html"], email["text"], files]);
-        (json!([s["description"], s["language"], email, pages]), ids)
+        let about = ["description", "language", "tags"].map(|part| s[part].clone());
+        (json!([about, email, pages]), ids)
     }
 
     async fn files(&mut self, of: &str, ids: &mut BTreeSet<String>) -> Vec<Value> {
@@ -260,11 +261,13 @@ async fn whoever_copies_says_what_it_is_called() {
     let company = w.company;
     let body = json!({
         "company": company, "name": "Ankieta", "description": "Po polsku", "language": "pl",
+        "tags": ["Kadry"],
     });
     let copy = w.copy(&own, body).await;
     let s = w.get(&copy).await;
     let about = ["name", "description", "language"].map(|n| text(&s[n]));
     assert_eq!(about, ["Ankieta", "Po polsku", "pl"]);
+    assert_eq!(s["tags"], json!(["Kadry"]));
     for (body, field) in [
         (json!({"company": company, "name": " "}), "name"),
         (json!({"company": company, "language": "xyz"}), "language"),
@@ -653,8 +656,9 @@ async fn somebody_looks_at_what_names_the_client_first() {
     ))
     .await;
     let own = w.scenario().await;
-    w.patch(&own, json!({"redirect_url": "https://www.acme-group.com/"}))
-        .await;
+    let change =
+        json!({"redirect_url": "https://www.acme-group.com/", "tags": ["Acme 2027", "HR"]});
+    w.patch(&own, change).await;
     let s = w.get(&own).await;
     let ids: Vec<Value> = (0..3).map(|n| s["stages"][n]["id"].clone()).collect();
     let page = format!("{own}/stages/{}", text(&ids[0]));
@@ -699,6 +703,7 @@ async fn somebody_looks_at_what_names_the_client_first() {
         ]));
     }
     let expected = json!([
+        [null, "tag", null, "Acme", 1, false],
         [null, "end", null, "acme-group.com", 1, false],
         [null, "subject", null, "Acme", 1, true],
         [null, "page", null, "Acme", 1, true],

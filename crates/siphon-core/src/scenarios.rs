@@ -1,7 +1,7 @@
 //! Scenarios: the pages that people walk through, one after the other, with what happens to their
 //! answers. They belong to a company, to a campaign, or are in the library.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZero;
 use std::sync::LazyLock;
 
@@ -33,6 +33,8 @@ pub type Scenario = ScenarioRow;
 const SLUG_MAX: usize = 40;
 pub(crate) const URL_MAX: usize = 2000;
 const DESCRIPTION_MAX: usize = 500;
+const TAGS_MAX: usize = 20;
+const TAG_MAX: usize = 40;
 
 /// A page of a scenario.
 #[derive(Clone, Debug)]
@@ -343,6 +345,7 @@ pub async fn to_json(ctx: &AppContext, s: &Scenario, place: &Place) -> Result<Va
         "name": s.about.name,
         "description": s.about.description,
         "language": s.about.language,
+        "tags": s.about.tags,
         "redirect_url": s.about.redirect_url,
         // Whose copy it is, if it is one.
         "campaign": campaign,
@@ -355,6 +358,22 @@ pub async fn to_json(ctx: &AppContext, s: &Scenario, place: &Place) -> Result<Va
 pub async fn list(ctx: &AppContext, access: &CompanyAccess) -> Result<Vec<Value>, ApiError> {
     let rows = siphon_db::scenarios::list(&ctx.db.pool, access.company.id).await?;
     list_of(ctx, rows).await
+}
+
+/// The tags in use at a place, to choose from. Others never learn what a company calls its own.
+pub async fn tags(ctx: &AppContext, place: &Place) -> Result<Vec<String>, ApiError> {
+    let mut all = siphon_db::scenarios::tags(&ctx.db.pool, place.company_id()).await?;
+    all.sort();
+    Ok(tidy(all))
+}
+
+/// Each tag once, however it is written, in the order of the alphabet.
+fn tidy(tags: Vec<String>) -> Vec<String> {
+    let mut each = BTreeMap::new();
+    for tag in tags {
+        each.entry(text::same_name(&tag)).or_insert(tag);
+    }
+    each.into_values().collect()
 }
 
 pub(crate) async fn list_of(ctx: &AppContext, rows: Vec<Scenario>) -> Result<Vec<Value>, ApiError> {
@@ -381,6 +400,7 @@ pub(crate) async fn list_of(ctx: &AppContext, rows: Vec<Scenario>) -> Result<Vec
             "name": row.about.name,
             "description": row.about.description,
             "language": row.about.language,
+            "tags": row.about.tags,
             "asks": asks,
             "pages": pages,
             "missing": missing,
@@ -443,7 +463,7 @@ fn check_name(input: &mut Input, name: &str) {
     }
 }
 
-/// `{name, description, language, redirect_url}`: a scenario without a page.
+/// `{name, description, language, tags, redirect_url}`: a scenario without a page.
 pub async fn create(
     ctx: &AppContext,
     place: &Place,
@@ -475,12 +495,13 @@ pub(crate) fn read_url(typed: &str) -> Result<Option<String>, &'static str> {
     Ok(Some(web.to_string()))
 }
 
-/// Puts `{name, description, language, redirect_url}` over what is there.
+/// Puts `{name, description, language, tags, redirect_url}` over what is there.
 pub(crate) fn read_about(mut a: About, input: &mut Input) -> About {
     let mut typed = a.redirect_url.unwrap_or_default();
     input.text("name", NAME_MAX, &mut a.name);
     input.text("description", DESCRIPTION_MAX, &mut a.description);
     input.text("language", 20, &mut a.language);
+    read_tags(input, &mut a.tags);
     input.text("redirect_url", URL_MAX, &mut typed);
     check_name(input, &a.name);
     let two = a.language.len() == 2 && a.language.bytes().all(|b| b.is_ascii_lowercase());
@@ -495,6 +516,22 @@ pub(crate) fn read_about(mut a: About, input: &mut Input) -> About {
         None
     });
     a
+}
+
+fn read_tags(input: &mut Input, tags: &mut Vec<String>) {
+    let Some(typed) = input.list("tags", TAGS_MAX) else {
+        return;
+    };
+    let words = |tag: &String| tag.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut typed: Vec<String> = typed.iter().map(words).collect();
+    typed.retain(|tag| !tag.is_empty());
+    if typed.iter().any(|tag| tag.chars().count() > TAG_MAX) {
+        input.error("tags", format!("A tag has at most {TAG_MAX} characters."));
+    } else if typed.iter().any(|tag| tag.chars().any(char::is_control)) {
+        input.error("tags", "Use tags without control characters.");
+    } else {
+        *tags = tidy(typed);
+    }
 }
 
 pub async fn update(
@@ -515,6 +552,7 @@ pub async fn update(
         ("name", old.name, new.name),
         ("description", old.description, new.description),
         ("language", old.language, new.language),
+        ("tags", old.tags.join(", "), new.tags.join(", ")),
         (
             "redirect_url",
             old.redirect_url.unwrap_or_default(),

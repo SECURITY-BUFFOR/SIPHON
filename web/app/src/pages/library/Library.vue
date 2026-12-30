@@ -13,6 +13,7 @@
         <v-text-field v-model="search" label="Search" prepend-inner-icon="mdi-magnify" clearable hide-details />
         <v-select v-model="language" label="Language" :items="spoken" hide-details />
         <v-select v-model="kind" label="Asks for the password of" :items="kinds" hide-details />
+        <tag-filter v-if="tags.length || items.some((e) => e.tags.length)" v-model="tags" :scenarios="items" class="wide" />
       </div>
       <v-table v-if="shown.length" class="ax-table">
         <thead><tr><th>Scenario</th><th class="d-none d-sm-table-cell">Language</th><th class="d-none d-md-table-cell">Pages</th><th class="d-none d-sm-table-cell">Password of</th><th v-if="auth.operatorOf.length"><span class="sr-only">Use</span></th></tr></thead>
@@ -21,6 +22,7 @@
             <td class="wrap py-2">
               <router-link :to="to(e)" @click.stop>{{ e.name }}</router-link>
               <div v-if="e.description" class="ax-meta">{{ e.description }}</div>
+              <tag-list :tags="e.tags" :chosen="tags" class="my-1" @toggle="(tag) => (tags = toggled(tags, tag))" />
               <div v-if="e.missing" class="ax-meta">{{ e.missing === 1 ? '1 thing missing' : `${e.missing} things missing` }}</div>
             </td>
             <td class="d-none d-sm-table-cell">{{ e.language ? languageName(e.language) : '—' }}</td>
@@ -30,7 +32,7 @@
           </tr>
         </tbody>
       </v-table>
-      <div v-else class="ax-empty"><div>Nothing fits.</div><div>Search for something else, or choose “All”.</div></div>
+      <div v-else class="ax-empty"><div>Nothing fits.</div><div>Search for something else, choose “All”, or remove a tag.</div></div>
     </template>
     <div v-else-if="items" class="ax-empty">
       <div>The library is empty.</div>
@@ -52,9 +54,12 @@ import { useLoadError } from '@/composables/notfound';
 import { useAuthStore } from '@/stores/auth';
 import { languageName } from '@/util/languages';
 import { kindName, KINDS } from '@/util/services';
+import { fits, toggled } from '@/util/tags';
 import AboutForm from '@/components/AboutForm.vue';
 import ActionMenu, { type Action } from '@/components/ActionMenu.vue';
 import ImportScenario from '@/components/ImportScenario.vue';
+import TagFilter from '@/components/TagFilter.vue';
+import TagList from '@/components/TagList.vue';
 import UseScenario from '@/components/UseScenario.vue';
 
 const route = useRoute();
@@ -70,6 +75,7 @@ const company = computed(() => auth.operatorOf.find((c) => c.id === route.query.
 const search = ref<string | null>('');
 const language = ref('');
 const kind = ref('');
+const tags = ref<string[]>([]);
 const ALL = { value: '', title: 'All' };
 const spoken = computed(() => {
   const codes = new Set(items.value?.map((e) => e.language).filter(Boolean));
@@ -80,7 +86,7 @@ const shown = computed(() => {
   const words = (search.value ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   return (items.value ?? []).filter((e) => {
     const text = [e.name, e.description, ...e.pages].join(' ').toLowerCase();
-    return words.every((w) => text.includes(w)) && (!language.value || e.language === language.value) && (!kind.value || e.asks.includes(kind.value));
+    return words.every((w) => text.includes(w)) && (!language.value || e.language === language.value) && (!kind.value || e.asks.includes(kind.value)) && fits(e, tags.value);
   });
 });
 
@@ -105,5 +111,6 @@ onMounted(async () => {
 <style scoped>
 .wrap { overflow-wrap: anywhere; }
 .filters { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-bottom: 16px; }
+.wide { grid-column: 1 / -1; }
 @media (max-width: 700px) { .filters { grid-template-columns: minmax(0, 1fr); } }
 </style>

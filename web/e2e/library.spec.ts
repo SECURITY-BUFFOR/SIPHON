@@ -332,3 +332,88 @@ test('a file from somebody else shows what was changed in it', async ({ page, ne
   await command(page, 'Import report').click();
   await heading(page, 'Sign in is imported');
 });
+
+test('scenarios have tags, and the lists can be filtered by them', async ({ page, newPage }) => {
+  const { admin, company, operator } = await newAccounts(newPage);
+  const editor = await newUser(admin, { is_library_editor: true });
+  const [parcel, bonus, own] = [unique('Parcel'), unique('Bonus'), unique('Winter')];
+  const ed = await newPage();
+  await login(ed, editor.username, editor.password);
+  await nav(ed).click();
+  const field = dialog(ed).getByRole('combobox', { name: 'Tags' });
+  const chosen = dialog(ed).locator('.v-chip');
+  const tags = (on: Page) => on.getByRole('list', { name: 'Tags' }).getByRole('listitem');
+
+  await ed.getByRole('button', { name: 'New scenario' }).click();
+  await command(ed, 'Empty scenario').click();
+  await dialog(ed).getByLabel('Name').fill(parcel);
+  await field.click();
+  await ed.getByRole('option', { name: 'Awareness', exact: true }).click();
+  // A new one, and one that SIPHON knows in another spelling. Enter does not send the form.
+  await field.fill(own);
+  await field.press('Enter');
+  await field.fill('phishing');
+  await field.press('Enter');
+  await expect(chosen).toHaveText(['Awareness', own, 'Phishing']);
+  // Whoever saves without Enter means it, too.
+  await field.fill('Night shift');
+  await press(ed, 'Create');
+  await heading(ed, parcel);
+  await expect(tags(ed)).toHaveText(['Awareness', 'Night shift', 'Phishing', own]);
+  await checkPhone(ed);
+
+  // What somebody made up is offered from then on.
+  await nav(ed).click();
+  await ed.getByRole('button', { name: 'New scenario' }).click();
+  await command(ed, 'Empty scenario').click();
+  await dialog(ed).getByLabel('Name').fill(bonus);
+  await field.fill(own.toLowerCase());
+  await ed.getByRole('option', { name: own, exact: true }).click();
+  await press(ed, 'Create');
+  await heading(ed, bonus);
+  await expect(tags(ed)).toHaveText([own]);
+
+  await login(page, operator.username, operator.password);
+  await nav(page).click();
+  const line = (name: string) => page.getByRole('row').filter({ hasText: name });
+  const filter = page.getByRole('combobox', { name: 'Tags' });
+  await expect(line(parcel).getByRole('button', { name: own })).toBeVisible();
+  await filter.fill(own);
+  await page.getByRole('option', { name: new RegExp(own) }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('row')).toHaveCount(3);
+  await checkPhone(page);
+  // One more in the row: only what has all of them.
+  await line(parcel).getByRole('button', { name: 'Awareness' }).click();
+  await expect(page.getByRole('row')).toHaveCount(2);
+  await expect(line(parcel).getByRole('button', { name: 'Awareness' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(line(bonus)).toHaveCount(0);
+  await line(parcel).getByRole('button', { name: 'Awareness' }).click();
+  await expect(line(bonus)).toBeVisible();
+
+  // The copy for a company has them, and there are others only for this company.
+  await line(parcel).getByRole('button', { name: 'Use', exact: true }).click();
+  await press(page, 'Use');
+  await heading(page, parcel);
+  await expect(tags(page)).toHaveText(['Awareness', 'Night shift', 'Phishing', own]);
+  await page.getByRole('button', { name: 'More about this scenario' }).click();
+  await command(page, 'Edit details').click();
+  await dialog(page).getByRole('button', { name: 'Remove Night shift' }).click();
+  await dialog(page).getByRole('combobox', { name: 'Tags' }).fill('Board only');
+  await dialog(page).getByRole('combobox', { name: 'Tags' }).press('Enter');
+  await press(page, 'Save');
+  await expect(tags(page)).toHaveText(['Awareness', 'Board only', 'Phishing', own]);
+  await api(page, 'POST', `/api/v1/companies/${company.id}/scenarios`, { name: 'Without a tag' });
+  await page.goto(`/companies/${company.id}/scenarios`);
+  await expect(page.getByRole('row')).toHaveCount(3);
+  await line(parcel).getByRole('button', { name: 'Board only' }).click();
+  await expect(page.getByRole('row')).toHaveCount(2);
+  await checkPhone(page);
+  await page.getByRole('button', { name: 'Remove Board only' }).click();
+  await page.getByLabel('Search', { exact: true }).fill('without');
+  await expect(page.getByRole('row')).toHaveCount(2);
+  await expect(line('Without a tag')).toBeVisible();
+  await page.getByLabel('Search', { exact: true }).fill('nothing is called like this');
+  await expect(page.getByText('Nothing fits.')).toBeVisible();
+  expect(await api(ed, 'GET', '/api/v1/library/tags')).not.toContain('Board only');
+});

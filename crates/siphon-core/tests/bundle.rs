@@ -44,6 +44,7 @@ fn scenario() -> Bundle {
         name: "Praca zdalna".into(),
         description: "Ankieta".into(),
         language: "pl".into(),
+        tags: vec!["Awareness".into(), "Praca zdalna".into()],
         redirect_url: Some("https://www.example.com/".into()),
         email: Some(Email {
             subject: "Hello {{ first_name }}".into(),
@@ -171,9 +172,14 @@ fn what_is_written_can_be_read() {
     let new = read(&data).unwrap();
     let about = |b: &Bundle| {
         let texts = [&b.name, &b.description, &b.language].map(String::clone);
-        (texts, b.redirect_url.clone())
+        (texts, b.tags.clone(), b.redirect_url.clone())
     };
     assert_eq!(about(&new), about(&old));
+    // Older versions wrote no tags.
+    let without = |index: &mut Value| drop(index.as_object_mut().unwrap().remove("tags"));
+    let earlier = read(&changed(without, &[])).unwrap();
+    assert_eq!(earlier.name, old.name);
+    assert!(earlier.tags.is_empty());
     let (old_email, email) = (old.email.as_ref().unwrap(), new.email.as_ref().unwrap());
     assert_eq!(email.subject, old_email.subject);
     assert_eq!(

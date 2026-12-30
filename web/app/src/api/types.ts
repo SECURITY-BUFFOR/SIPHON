@@ -269,6 +269,7 @@ export type Scenario = {
   description: string;
   /** Two letters, or empty. */
   language: string;
+  tags: string[];
   /** Where people go after the last page; they stay on it without one. */
   redirect_url: string | null;
   /** Whose copy it is; other scenarios have none. */
@@ -278,11 +279,11 @@ export type Scenario = {
   missing: { stage: string | null; about: 'email' | 'page' | 'problems' | 'form' | 'service'; text: string }[];
 };
 /** As a list shows it. `asks` are the kinds of service whose passwords it asks for. */
-export type ScenarioShort = { id: string; created: string; updated: string; name: string; description: string; language: string; asks: string[]; pages: string[]; missing: number; /** How many fields its first page has, if there is one. */ fields_first: number | null };
+export type ScenarioShort = { id: string; created: string; updated: string; name: string; description: string; language: string; tags: string[]; asks: string[]; pages: string[]; missing: number; /** How many fields its first page has, if there is one. */ fields_first: number | null };
 /** Where a scenario names its company. Without a `stage` it is the email or the scenario itself. */
 export type Mention = {
   stage: string | null;
-  part: 'name' | 'end' | 'subject' | 'page' | 'text' | 'style' | 'address' | 'field' | 'rule' | 'file';
+  part: 'name' | 'tag' | 'end' | 'subject' | 'page' | 'text' | 'style' | 'address' | 'field' | 'rule' | 'file';
   path: string | null;
   what: string;
   count: number;

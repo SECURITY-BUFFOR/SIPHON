@@ -28,8 +28,8 @@ for security consultants and internal security teams. You host it yourself, and 
   questionnaire, a sign-in page and an explanation. Rules lead people on by what they answered, or by their department and position.
 - **[Page editor](https://siphon.securitybuffor.com/docs/scenarios/editor/).** Import a saved web page or email and change it by
   clicking on it, or in its HTML, styles and scripts. Keep parts of it as blocks for other pages.
-- **[Library](https://siphon.securitybuffor.com/docs/scenarios/library/).** Keep good scenarios for all your clients. Before one
-  leaves a company, SIPHON lists where it still names the client.
+- **[Library](https://siphon.securitybuffor.com/docs/scenarios/library/).** Keep good scenarios for all your clients, and find
+  them by tags such as Awareness or Phishing. Before one leaves a company, SIPHON lists where it still names the client.
 - **[People](https://siphon.securitybuffor.com/docs/campaigns/people/).** Lists by hand or from CSV files. Every column can be used
   in emails and on pages.
 

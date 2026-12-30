@@ -22,6 +22,7 @@
             <template v-if="!asFile">
               <v-text-field v-model="form.name" label="Name" :error-messages="errors.name" />
               <v-textarea v-model="form.description" label="Description" rows="2" auto-grow :error-messages="errors.description" />
+              <tag-field v-model="form.tags" url="/api/v1/library/tags" :errors="errors.tags" />
               <v-select v-model="form.language" label="Language" :items="languages(s.language)" :error-messages="errors.language" />
               <v-checkbox v-model="looked" label="I have looked at all pages and files" density="compact" />
             </template>
@@ -49,16 +50,17 @@ import { count } from '@/util/format';
 import { languages } from '@/util/languages';
 import { ruleText } from '@/util/scenario';
 import { useToastStore } from '@/stores/toast';
+import TagField from '@/components/TagField.vue';
 
 const props = defineProps<{ scenarioId: string; client: string; asFile?: boolean }>();
 const open = defineModel<boolean>({ required: true });
 const router = useRouter();
 const toast = useToastStore();
-const { busy, errors, submit } = useSubmit('name', 'description', 'language');
+const { busy, errors, submit } = useSubmit('name', 'description', 'language', 'tags');
 const s = ref<Scenario | null>(null);
 const list = ref<Mentions | null>(null);
 const [replace, looked, changed] = [ref(false), ref(false), ref('')];
-const form = ref({ name: '', description: '', language: '' });
+const form = ref({ name: '', description: '', language: '', tags: [] as string[] });
 const url = computed(() => `/api/v1/scenarios/${props.scenarioId}`);
 
 async function look() {
@@ -75,13 +77,14 @@ watch(open, async (now) => {
   if (!now) return;
   [replace.value, changed.value, errors.value] = [false, '', {}];
   await look();
-  if (s.value) form.value = { name: s.value.name, description: s.value.description, language: s.value.language };
+  if (s.value) form.value = { name: s.value.name, description: s.value.description, language: s.value.language, tags: s.value.tags };
 });
 
 const times = (n: number) => (n === 1 ? 'once' : count(n, 'time'));
 const names = computed(() => list.value?.mentions.reduce((sum, m) => sum + (m.replaceable ? m.count : 0), 0) ?? 0);
 const PART: Record<Mention['part'], string> = {
   name: 'in the name or description',
+  tag: 'in a tag',
   end: 'in the address after the last page, which stays out',
   subject: 'in the subject',
   page: 'in the page',
@@ -96,7 +99,7 @@ const PART: Record<Mention['part'], string> = {
 function place(stage: string | null, part?: Mention['part']): { where: string; to?: RouteLocationRaw } {
   const params = { scenarioId: props.scenarioId };
   if (stage) return { where: s.value?.stages.find((p) => p.id === stage)?.name ?? 'Page', to: { name: 'page', params: { ...params, stageId: stage } } };
-  if (part === 'name' || part === 'end') return { where: 'Scenario' };
+  if (part === 'name' || part === 'tag' || part === 'end') return { where: 'Scenario' };
   return { where: 'Email', to: { name: 'email', params } };
 }
 function said(m: Mention): string {
