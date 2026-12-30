@@ -4,6 +4,7 @@
 pub mod access;
 pub mod agents;
 pub mod apitoken;
+pub mod attachments;
 pub mod audit;
 pub mod axiom;
 pub mod backup;

@@ -1,0 +1,321 @@
+//! Files that come with an email. Everybody gets one of their own, with their link in it, so that
+//! the results say who opened it. The files load a picture or open a link and do nothing else.
+
+use std::collections::{BTreeSet, HashSet};
+
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+use siphon_db::emails::{Attachment, AttachmentKind};
+use siphon_protocol::link::Attached;
+use siphon_protocol::text;
+
+use crate::ApiError;
+use crate::emails::Values;
+use crate::pages::email::{Part, Problem, SUBJECT_MAX, unknown_in_email};
+use crate::pages::{Brand, Files};
+use sheet::{Logo, Sheet};
+
+mod calendar;
+mod excel;
+mod fonts;
+mod office;
+mod pdf;
+mod powerpoint;
+mod sheet;
+mod web;
+mod word;
+
+/// So many files can come with one email.
+pub const ATTACHMENTS_MAX: usize = 5;
+/// Longest text of a file, in characters.
+const TEXT_MAX: usize = 20_000;
+/// Longest name of a file without its ending, in characters.
+const NAME_MAX: usize = 120;
+/// So many working days after the email an invitation can be.
+const DAYS_MAX: u16 = 60;
+/// Longest meeting, in minutes.
+const MINUTES_MAX: u16 = 24 * 60;
+
+/// For whom a file is made, by whom and when.
+pub struct Reader<'a> {
+    pub values: &'a Values<'a>,
+    pub brand: &'a Brand,
+    /// The name and the address of the sender. The name can be empty.
+    pub from: (String, String),
+    pub now: DateTime<Utc>,
+    pub zone: Tz,
+}
+
+/// A file as one person gets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub name: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
+/// How the name of such a file ends.
+fn ending(a: &Attachment) -> &str {
+    match a.kind {
+        AttachmentKind::Docx => "docx",
+        AttachmentKind::Xlsx => "xlsx",
+        AttachmentKind::Pptx => "pptx",
+        AttachmentKind::Pdf => "pdf",
+        AttachmentKind::Html => "html",
+        AttachmentKind::Svg => "svg",
+        AttachmentKind::Ics => "ics",
+        AttachmentKind::Own => a.file.rsplit_once('.').map_or("", |(_, ending)| ending),
+    }
+}
+
+fn content_type(ending: &str) -> &'static str {
+    match ending {
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "pdf" => "application/pdf",
+        "html" | "htm" => "text/html",
+        "svg" => "image/svg+xml",
+        "ics" => "text/calendar; charset=utf-8; method=PUBLISH",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Letters that turn the direction of a text, so that a name looks as if it ended differently.
+fn turns(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A name that every computer can store, with this ending.
+fn file_name(name: &str, ending: &str) -> String {
+    let end = format!(".{ending}");
+    let cut = name.len().checked_sub(end.len());
+    let cut = cut.filter(|at| {
+        name.get(*at..)
+            .is_some_and(|e| e.eq_ignore_ascii_case(&end))
+    });
+    let (stem, end) = match cut {
+        Some(at) => name.split_at(at),
+        None => (name, end.as_str()),
+    };
+    let letters = stem.chars().filter(|c| !c.is_control() && !turns(*c));
+    let letters = letters.map(|c| match c {
+        '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+        c => c,
+    });
+    let stem: String = letters.collect();
+    let stem: String = stem
+        .trim_matches([' ', '.'])
+        .chars()
+        .take(NAME_MAX)
+        .collect();
+    match stem.trim_end_matches([' ', '.']) {
+        "" => format!("Attachment{end}"),
+        stem => format!("{stem}{end}"),
+    }
+}
+
+/// An attachment as it is stored: its name has its ending.
+pub(crate) fn tidy(mut a: Attachment) -> Attachment {
+    a.name = a.name.trim().to_string();
+    let end = format!(".{}", ending(&a));
+    if !a.name.is_empty() && end != "." && !a.name.to_lowercase().ends_with(&end) {
+        a.name += &end;
+    }
+    a
+}
+
+// ---- making them ----
+
+/// An attachment that only lacks what is different for everybody. It is made once.
+pub struct Ready {
+    a: Attachment,
+    /// For a PDF.
+    logo: Option<pdf::Dots>,
+}
+
+impl Ready {
+    pub fn of(a: Attachment, _files: &Files, brand: &Brand) -> Result<Self, ApiError> {
+        let logo = (a.logo && a.kind == AttachmentKind::Pdf).then(|| pdf::Dots::of(brand));
+        Ok(Self {
+            logo: logo.flatten(),
+            a,
+        })
+    }
+
+    /// The file for one person.
+    pub fn make(&self, to: &Reader<'_>) -> Result<Made, ApiError> {
+        let a = &self.a;
+        let value = |name: &str| match name {
+            "company.name" => Some(to.brand.name.clone()),
+            "company.support_address" => Some(to.brand.support_address.clone()),
+            name => to.values.person.get(name).cloned(),
+        };
+        let fill = |text: &str| text::fill_plain(text, value);
+        let links = to.values.links;
+        let sheet = Sheet {
+            title: sheet::clean(&fill(&a.title)),
+            text: sheet::lines(&a.text, fill),
+            button: sheet::clean(&fill(&a.button)),
+            link: links.attached(Attached::Link(a.id)),
+            code: a.qrcode.then(|| links.attached(Attached::Code(a.id))),
+            picture: links.attached(Attached::Picture(a.id)),
+            logo: a.logo.then(|| Logo::of(to.brand)),
+            colour: sheet::Colour::of(&to.brand.colour),
+            author: sheet::clean(&to.brand.name),
+            now: to.now,
+        };
+        let data = match a.kind {
+            AttachmentKind::Docx => word::write(&sheet)?,
+            AttachmentKind::Xlsx => excel::write(&sheet)?,
+            AttachmentKind::Pptx => powerpoint::write(&sheet)?,
+            AttachmentKind::Pdf => pdf::write(&sheet, self.logo.as_ref())?,
+            AttachmentKind::Html => web::page(&sheet).into_bytes(),
+            AttachmentKind::Svg => web::drawing(&sheet).into_bytes(),
+            AttachmentKind::Ics => calendar::write(&sheet, a, to)?.into_bytes(),
+            AttachmentKind::Own => return Err(ApiError::internal("not yet")),
+        };
+        let ending = ending(a);
+        Ok(Made {
+            name: file_name(&fill(&a.name), ending),
+            content_type: content_type(ending).into(),
+            data,
+        })
+    }
+}
+
+/// The names of all placeholders in these.
+pub(crate) fn placeholders(all: &[Attachment]) -> BTreeSet<String> {
+    let parts = all
+        .iter()
+        .flat_map(|a| [&a.name, &a.title, &a.text, &a.button]);
+    let names = parts.flat_map(|part| text::placeholders(part));
+    names.map(|(_, name)| name.to_string()).collect()
+}
+
+// ---- problems ----
+
+/// Everything that stops somebody from saving an email with these files.
+pub fn check(all: &[Attachment], files: &Files) -> Vec<Problem> {
+    let mut found = Vec::new();
+    let mut about = |a: Option<&Attachment>, text: String| {
+        found.push(Problem {
+            part: Part::Attachment,
+            line: 0,
+            text,
+            attachment: a.map(|a| a.id),
+        });
+    };
+    if all.len() > ATTACHMENTS_MAX {
+        let text = format!(
+            "An email can have up to {ATTACHMENTS_MAX} attachments. This one has {}.",
+            all.len()
+        );
+        about(None, text);
+    }
+    let (mut ids, mut names) = (HashSet::new(), HashSet::new());
+    for a in all {
+        for text in wrong_in(a, files) {
+            about(Some(a), text);
+        }
+        let name = file_name(&a.name, ending(a)).to_lowercase();
+        if !ids.insert(a.id) {
+            about(
+                Some(a),
+                "This attachment is there twice. Remove one of them.".into(),
+            );
+        } else if !a.name.trim().is_empty() && !names.insert(name) {
+            about(
+                Some(a),
+                "Another attachment has the same name. Give this one a name of its own.".into(),
+            );
+        }
+    }
+    found
+}
+
+/// What is wrong with a text of an attachment, which people know as the `part`.
+fn wrong_in_text(part: &str, text: &str, max: usize) -> Option<String> {
+    let one_line = part != "text";
+    if text.chars().count() > max {
+        return Some(format!("The {part} can have up to {max} characters."));
+    }
+    if one_line && text.contains(['\n', '\r']) {
+        return Some(format!("The {part} has to be one line."));
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && !"\n\r\t".contains(c))
+    {
+        return Some(format!(
+            "The {part} has characters that nobody can see. Type it again."
+        ));
+    }
+    let names = text::placeholders(text).into_iter().map(|(_, name)| name);
+    names.into_iter().find_map(|name| match name {
+        text::LINK if !one_line => None,
+        text::LINK => Some(format!(
+            "“link” cannot stand in the {part}. It works in the text."
+        )),
+        text::QR_CODE => Some("Switch on “QR code” to have one in the file.".into()),
+        "company.logo" | "company.colour" => {
+            Some(format!("“{name}” cannot stand in the {part} of a file."))
+        }
+        name => unknown_in_email(name),
+    })
+}
+
+fn wrong_in(a: &Attachment, _files: &Files) -> Vec<String> {
+    let mut wrong = Vec::new();
+    if a.name.trim().is_empty() {
+        wrong.push("Enter a name for the file.".into());
+    }
+    wrong.extend(wrong_in_text("name", &a.name, SUBJECT_MAX));
+    if a.kind == AttachmentKind::Own {
+        if a.file.is_empty() {
+            wrong.push("Upload the file.".into());
+        }
+        return wrong;
+    }
+    wrong.extend(wrong_in_text("title", &a.title, SUBJECT_MAX));
+    wrong.extend(wrong_in_text("text", &a.text, TEXT_MAX));
+    wrong.extend(wrong_in_text("name of the link", &a.button, SUBJECT_MAX));
+    if a.kind == AttachmentKind::Pdf && wrong.is_empty() {
+        wrong.extend(wrong_in_pdf(a));
+    }
+    if a.kind == AttachmentKind::Ics {
+        if calendar::time(&a.time).is_none() {
+            wrong.push("Enter the time when the meeting begins, as in 10:00.".into());
+        }
+        if !(1..=MINUTES_MAX).contains(&a.minutes) {
+            let text = "Enter how long the meeting is: from 1 minute to 24 hours.";
+            wrong.push(text.into());
+        }
+        if a.days > DAYS_MAX {
+            let text = format!("The meeting can be up to {DAYS_MAX} working days after the email.");
+            wrong.push(text);
+        }
+    }
+    wrong
+}
+
+fn wrong_in_pdf(a: &Attachment) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let has_link = text::placeholders(&a.text)
+        .iter()
+        .any(|(_, name)| *name == text::LINK);
+    if !has_link && a.button.trim().is_empty() && !a.qrcode {
+        wrong.push(
+            "Nobody would know whether somebody opened this file. A PDF only tells when its link \
+             is used or its QR code is scanned, so give it one of them."
+                .into(),
+        );
+    }
+    let strange = fonts::missing(&[&a.title, &a.text, &a.button].map(String::as_str));
+    if !strange.is_empty() {
+        wrong.push(format!(
+            "A PDF cannot show these characters: {strange}. Take them out."
+        ));
+    }
+    wrong
+}

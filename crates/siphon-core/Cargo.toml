@@ -30,6 +30,7 @@ password-hash.workspace = true
 pbkdf2.workspace = true
 png.workspace = true
 qrcodegen.workspace = true
+quick-xml.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 redis.workspace = true

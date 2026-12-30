@@ -1,8 +1,18 @@
 //! What comes with an email: the QR code in it, and files that everybody gets for themselves.
 
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read, Write};
+
+use chrono::{DateTime, Utc};
+use siphon_core::attachments::{self, Made, Reader, Ready};
 use siphon_core::code;
+use siphon_core::emails::{Links, Values};
 use siphon_core::pages::email::{self, Part};
-use siphon_core::pages::{Brand, Files, View, render, render_email};
+use siphon_core::pages::{Brand, File, Files, View, file, render, render_email};
+use siphon_db::emails::{Attachment, AttachmentKind};
+use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 fn acme() -> Brand {
     Brand {
@@ -139,4 +149,583 @@ fn without_html_a_qr_code_is_a_link() {
         email::as_text("<p>Scan {{ qrcode }}</p>"),
         "Scan {{ qrcode }}"
     );
+}
+
+// ---- files that SIPHON makes ----
+
+const ID: Uuid = Uuid::from_u128(7);
+const BASE: &str = "https://portal.example.com:8443/abcdefghijklmnopqrstuvwxyz";
+const LINK: &str = "https://portal.example.com:8443/abcdefghijklmnopqrstuvwxyz/\
+                    00000000-0000-0000-0000-000000000007.html";
+const PICTURE: &str = "https://portal.example.com:8443/abcdefghijklmnopqrstuvwxyz/\
+                       00000000-0000-0000-0000-000000000007.png";
+const CODE: &str = "https://portal.example.com:8443/abcdefghijklmnopqrstuvwxyz/\
+                    00000000-0000-0000-0000-000000000007.code.html";
+
+use AttachmentKind::{Docx, Html, Ics, Own, Pdf, Pptx, Svg, Xlsx};
+
+fn attachment(kind: AttachmentKind) -> Attachment {
+    Attachment {
+        id: ID,
+        kind,
+        name: "List for {{ last_name }}".into(),
+        title: "Hours & <rules>".into(),
+        text: "Hello {{ first_name }},\nsee {{ link }} today.\n\nName | Days\nGęś | 3".into(),
+        button: "Open the list".into(),
+        qrcode: kind != Ics,
+        logo: true,
+        file: String::new(),
+        days: 1,
+        time: "10:00".into(),
+        minutes: 30,
+    }
+}
+
+fn time(text: &str) -> DateTime<Utc> {
+    text.parse().unwrap()
+}
+
+/// As one person gets it who works in Warsaw. It is a Friday.
+fn made_for(a: &Attachment, files: &Files, brand: &Brand) -> Made {
+    let person = [
+        ("first_name", "Żaneta"),
+        ("last_name", "O'Neil <x>/y"),
+        ("position", ""),
+    ];
+    let person = person.map(|(name, value)| (name.to_string(), value.to_string()));
+    let links = Links::of(format!("{BASE}/start"));
+    let values = Values {
+        person: person.into(),
+        links: &links,
+    };
+    let reader = Reader {
+        values: &values,
+        brand,
+        from: ("Help; Desk".into(), "help@example.com".into()),
+        now: time("2027-03-26T09:30:00Z"),
+        zone: chrono_tz::Europe::Warsaw,
+    };
+    let ready = Ready::of(a.clone(), files, brand).unwrap();
+    ready.make(&reader).unwrap()
+}
+
+fn made(a: &Attachment) -> Made {
+    made_for(a, &Files::new(), &acme())
+}
+
+fn unpacked(data: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut zip = ZipArchive::new(Cursor::new(data)).unwrap();
+    let mut files = BTreeMap::new();
+    for number in 0..zip.len() {
+        let mut file = zip.by_index(number).unwrap();
+        let mut content = Vec::new();
+        file.read_to_end(&mut content).unwrap();
+        let name = file.name().unwrap().to_string();
+        assert!(!files.contains_key(&name), "{name} is there twice");
+        files.insert(name, content);
+    }
+    files
+}
+
+fn packed(files: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, content) in files {
+        zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// The texts of an office file, one after the other, and where its parts lead.
+struct Office {
+    parts: BTreeMap<String, Vec<u8>>,
+}
+
+impl Office {
+    fn of(data: &[u8]) -> Self {
+        let parts = unpacked(data);
+        for (name, data) in &parts {
+            if name.ends_with(".xml") || name.ends_with(".rels") {
+                let text = std::str::from_utf8(data).unwrap();
+                let mut reader = quick_xml::Reader::from_str(text);
+                loop {
+                    match reader.read_event() {
+                        Ok(quick_xml::events::Event::Eof) => break,
+                        Ok(_) => {}
+                        Err(e) => panic!("{name}: {e}\n{text}"),
+                    }
+                }
+            }
+        }
+        let office = Self { parts };
+        office.belongs_together();
+        office
+    }
+
+    fn part(&self, name: &str) -> &str {
+        let part = self.parts.get(name);
+        let part = part.unwrap_or_else(|| panic!("{name} is not among {:?}", self.parts.keys()));
+        std::str::from_utf8(part).unwrap()
+    }
+
+    /// `(id, target, whether it is elsewhere)` of everything that a part needs.
+    fn needs(&self, part: &str) -> Vec<(String, String, bool)> {
+        let (folder, name) = part.rsplit_once('/').unwrap_or(("", part));
+        let folder = if folder.is_empty() {
+            String::new()
+        } else {
+            format!("{folder}/")
+        };
+        let Some(all) = self.parts.get(&format!("{folder}_rels/{name}.rels")) else {
+            return Vec::new();
+        };
+        let value = |entry: &str, name: &str| {
+            let from = entry.find(&format!(" {name}=\""))? + name.len() + 3;
+            let value = &entry[from..from + entry[from..].find('"')?];
+            Some(html_escape::decode_html_entities(value).into_owned())
+        };
+        let all = std::str::from_utf8(all).unwrap();
+        let entries = all.split("<Relationship").skip(2);
+        entries
+            .map(|entry| {
+                let of = |name| value(entry, name).unwrap();
+                let elsewhere = value(entry, "TargetMode").as_deref() == Some("External");
+                (of("Id"), of("Target"), elsewhere)
+            })
+            .collect()
+    }
+
+    /// Every part is described, and everything that a part names is there.
+    fn belongs_together(&self) {
+        let types = self.part("[Content_Types].xml");
+        for name in self.parts.keys().filter(|n| *n != "[Content_Types].xml") {
+            let end = name.rsplit('.').next().unwrap();
+            let known = types.contains(&format!("PartName=\"/{name}\""))
+                || types.contains(&format!("Extension=\"{end}\""));
+            assert!(known, "nothing says what {name} is");
+            if name.ends_with(".rels") {
+                continue;
+            }
+            let needs = self.needs(name);
+            let mut ids: Vec<&String> = needs.iter().map(|(id, _, _)| id).collect();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), needs.len(), "{name} has an id twice");
+            if name.ends_with(".xml") {
+                let text = self.part(name);
+                for found in text.split(" r:").skip(1) {
+                    let id = found.split('"').nth(1).unwrap().to_string();
+                    let known = needs.iter().any(|(known, _, _)| *known == id);
+                    assert!(known, "{name} needs {id}");
+                }
+            }
+            let folder = name.rsplit_once('/').map_or("", |(folder, _)| folder);
+            for (_, target, elsewhere) in needs {
+                if elsewhere {
+                    continue;
+                }
+                let mut path: Vec<&str> = match target.strip_prefix('/') {
+                    Some(_) => Vec::new(),
+                    None => folder.split('/').collect(),
+                };
+                for part in target.split('/').filter(|p| !p.is_empty()) {
+                    match part {
+                        ".." => drop(path.pop()),
+                        part => path.push(part),
+                    }
+                }
+                let path = path.join("/");
+                assert!(self.parts.contains_key(&path), "{name} needs {path}");
+            }
+        }
+    }
+
+    /// Where it leads, over all of its parts.
+    fn elsewhere(&self) -> Vec<String> {
+        let all = self.parts.keys().flat_map(|name| self.needs(name));
+        let mut all: Vec<String> = all.filter(|n| n.2).map(|n| n.1).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    /// All texts of a part.
+    fn text(&self, part: &str) -> String {
+        let mut reader = quick_xml::Reader::from_str(self.part(part));
+        let mut text = String::new();
+        loop {
+            use quick_xml::events::Event;
+            match reader.read_event().unwrap() {
+                Event::Eof => break,
+                Event::Text(t) => text.push_str(&t),
+                Event::GeneralRef(r) => {
+                    let name = format!("&{};", &*r);
+                    text.push_str(&html_escape::decode_html_entities(&name));
+                }
+                Event::End(e) if ["p", "row"].contains(&local(e.name().as_ref())) => {
+                    text.push('\n')
+                }
+                Event::End(e) if local(e.name().as_ref()) == "c" => text.push('|'),
+                _ => {}
+            }
+        }
+        text
+    }
+}
+
+fn local(name: &str) -> &str {
+    name.rsplit(':').next().unwrap()
+}
+
+#[test]
+fn a_word_file_tells_that_it_was_opened() {
+    let file = made(&attachment(Docx));
+    assert_eq!(file.name, "List for O'Neil _x__y.docx");
+    assert_eq!(
+        file.content_type,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    let word = Office::of(&file.data);
+    let text = word.text("word/document.xml");
+    for part in [
+        "Acme\n",
+        "Hours & <rules>\n",
+        "Hello Żaneta,\n",
+        &format!("see {LINK} today.\n"),
+        "Open the list",
+    ] {
+        assert!(text.contains(part), "{part:?} is not in {text:?}");
+    }
+    // The picture is loaded from there, and nothing else is.
+    assert_eq!(word.elsewhere(), [LINK, PICTURE]);
+    let shown = word.part("word/document.xml");
+    assert_eq!(shown.matches("r:link=").count(), 1);
+    let code = word.parts.values().filter(|d| d.starts_with(b"\x89PNG"));
+    assert_eq!(
+        code.map(|d| squares(d)).collect::<Vec<_>>(),
+        [squares(&code::png(CODE))]
+    );
+}
+
+#[test]
+fn an_excel_file_has_a_table() {
+    let file = made(&attachment(Xlsx));
+    assert_eq!(file.name, "List for O'Neil _x__y.xlsx");
+    let excel = Office::of(&file.data);
+    assert_eq!(excel.elsewhere(), [LINK, PICTURE]);
+    let sheet = "xl/worksheets/sheet1.xml";
+    let text = excel.text(sheet);
+    assert!(text.contains("Name|Days|\nGęś|3|\n"), "{text}");
+    assert!(text.contains("Hello Żaneta,|\n"), "{text}");
+    // Numbers are numbers.
+    assert!(excel.part(sheet).contains("<v>3</v>"));
+    // Nothing that somebody typed is a formula.
+    let mut a = attachment(Xlsx);
+    a.text = "=HYPERLINK(\"x\") | -3.5 | 1e5 | 007 | +48 1".into();
+    let excel = Office::of(&made(&a).data);
+    let text = excel.text(sheet);
+    assert!(
+        text.contains("=HYPERLINK(\"x\")|-3.5|1e5|007|+48 1|"),
+        "{text}"
+    );
+    let sheet = excel.part(sheet);
+    assert!(
+        !sheet.contains("<f>") && sheet.contains("<v>-3.5</v>"),
+        "{sheet}"
+    );
+    assert_eq!(sheet.matches("<v>").count(), 1, "{sheet}");
+}
+
+#[test]
+fn a_presentation_has_one_slide() {
+    let file = made(&attachment(Pptx));
+    assert_eq!(file.name, "List for O'Neil _x__y.pptx");
+    let slides = Office::of(&file.data);
+    assert_eq!(slides.elsewhere(), [LINK, PICTURE]);
+    let text = slides.text("ppt/slides/slide1.xml");
+    for part in ["Hours & <rules>\n", "Hello Żaneta,\n", "Open the list\n"] {
+        assert!(text.contains(part), "{part:?} is not in {text:?}");
+    }
+}
+
+#[test]
+fn office_files_need_no_more_than_a_name() {
+    for kind in [Docx, Xlsx, Pptx, Html, Svg] {
+        let mut a = attachment(kind);
+        for part in [&mut a.title, &mut a.text, &mut a.button] {
+            part.clear();
+        }
+        (a.qrcode, a.logo) = (false, false);
+        assert_eq!(
+            attachments::check(&[a.clone()], &Files::new()),
+            [],
+            "{kind:?}"
+        );
+        let data = made(&a).data;
+        if [Html, Svg].contains(&kind) {
+            assert!(String::from_utf8(data).unwrap().contains(PICTURE));
+        } else {
+            assert_eq!(Office::of(&data).elsewhere(), [PICTURE], "{kind:?}");
+        }
+    }
+}
+
+/// One white dot.
+fn dot() -> File {
+    let mut data = Vec::new();
+    let mut encoder = png::Encoder::new(&mut data, 2, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&[255, 0, 0, 128, 0, 0, 255, 255])
+        .unwrap();
+    drop(writer);
+    file("logo.png", data)
+}
+
+#[test]
+fn files_show_the_logo() {
+    let brand = Brand {
+        logo: Some(dot()),
+        ..acme()
+    };
+    for (kind, folder) in [(Docx, "word"), (Xlsx, "xl"), (Pptx, "ppt")] {
+        let office = Office::of(&made_for(&attachment(kind), &Files::new(), &brand).data);
+        let logo = office.parts.iter().find(|(_, data)| **data == dot().data);
+        let (name, _) = logo.unwrap_or_else(|| panic!("{kind:?} has no logo"));
+        assert!(name.starts_with(&format!("{folder}/media/")), "{name}");
+    }
+    for kind in [Html, Svg] {
+        let text = made_for(&attachment(kind), &Files::new(), &brand).data;
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("data:image/png;base64,"), "{text}");
+    }
+    // Office programs do not know WebP, so there is the name.
+    let brand = Brand {
+        logo: Some(file("logo.webp", b"RIFF\x04\0\0\0WEBPVP8 ".to_vec())),
+        ..acme()
+    };
+    let office = Office::of(&made_for(&attachment(Docx), &Files::new(), &brand).data);
+    assert!(office.text("word/document.xml").contains("Acme\n"));
+}
+
+/// Everything that a PDF leads to.
+fn leads_to(data: &[u8]) -> Vec<String> {
+    let pdf = lopdf::Document::load_mem(data).unwrap();
+    let mut found = Vec::new();
+    for object in pdf.objects.values() {
+        let Ok(dict) = object.as_dict() else { continue };
+        let action = dict.get(b"A").and_then(|a| pdf.dereference(a));
+        let action = action.ok().and_then(|(_, a)| a.as_dict().ok());
+        if let Some(Ok(uri)) = action.map(|a| a.get(b"URI").and_then(lopdf::Object::as_str)) {
+            found.push(String::from_utf8(uri.to_vec()).unwrap());
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[test]
+fn a_pdf_has_a_link() {
+    for logo in [None, Some(dot())] {
+        let brand = Brand { logo, ..acme() };
+        let file = made_for(&attachment(Pdf), &Files::new(), &brand);
+        assert_eq!(file.name, "List for O'Neil _x__y.pdf");
+        assert_eq!(file.content_type, "application/pdf");
+        assert_eq!(leads_to(&file.data), [LINK]);
+        let pdf = lopdf::Document::load_mem(&file.data).unwrap();
+        assert_eq!(pdf.get_pages().len(), 1);
+        let text = pdf.extract_text(&[1]).unwrap();
+        for part in ["Hours & <rules>", "Hello Żaneta,", "Gęś", "Open the list"] {
+            assert!(text.contains(part), "{part:?} is not in {text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_long_pdf_has_more_pages() {
+    let mut a = attachment(Pdf);
+    a.text = "One long line with many words in it, so that it does not fit. ".repeat(4) + "\n";
+    a.text = a.text.repeat(60) + &"x".repeat(5000);
+    let pdf = lopdf::Document::load_mem(&made(&a).data).unwrap();
+    let pages = pdf.get_pages().len();
+    assert!((6..=9).contains(&pages), "{pages}");
+}
+
+#[test]
+fn a_web_page_and_a_drawing_load_the_picture() {
+    let page = made(&attachment(Html));
+    assert_eq!(page.content_type, "text/html");
+    let drawing = made(&attachment(Svg));
+    assert_eq!(drawing.content_type, "image/svg+xml");
+    assert_eq!(drawing.name, "List for O'Neil _x__y.svg");
+    for file in [page, drawing] {
+        let text = String::from_utf8(file.data).unwrap();
+        for part in [
+            "Hours &amp; &lt;rules&gt;",
+            "Hello Żaneta,",
+            "Open the list",
+            "Acme",
+        ] {
+            assert!(text.contains(part), "{part:?} is not in {text}");
+        }
+        assert_eq!(text.matches(PICTURE).count(), 1, "{text}");
+        assert!(text.contains(&format!("href=\"{LINK}\"")), "{text}");
+        assert!(!text.contains("<script") && !text.contains("{{"), "{text}");
+    }
+}
+
+/// The lines of an invitation as programs read them.
+fn lines(a: &Attachment) -> Vec<String> {
+    let text = String::from_utf8(made(a).data).unwrap();
+    assert!(text.ends_with("END:VCALENDAR\r\n"), "{text}");
+    for line in text.split("\r\n") {
+        assert!(line.len() <= 75 && !line.contains('\n'), "{line}");
+    }
+    let whole = text.replace("\r\n ", "");
+    whole.lines().map(str::to_string).collect()
+}
+
+#[test]
+fn an_invitation_is_on_a_working_day() {
+    let a = attachment(Ics);
+    let file = made(&a);
+    assert_eq!(file.name, "List for O'Neil _x__y.ics");
+    assert_eq!(
+        file.content_type,
+        "text/calendar; charset=utf-8; method=PUBLISH"
+    );
+    let lines = lines(&a);
+    let text = "DESCRIPTION:Hello Żaneta\\,\\nsee ";
+    for line in [
+        "METHOD:PUBLISH".to_string(),
+        // The Monday after that Friday, when summer time has begun.
+        "DTSTART:20270329T080000Z".into(),
+        "DTEND:20270329T083000Z".into(),
+        "DTSTAMP:20270326T093000Z".into(),
+        "SUMMARY:Hours & <rules>".into(),
+        "ORGANIZER;CN=\"Help; Desk\":mailto:help@example.com".into(),
+        format!("URL:{LINK}"),
+        format!("{text}{LINK} today.\\n\\nName | Days\\nGęś | 3\\n\\nOpen the list: {LINK}"),
+    ] {
+        assert!(lines.contains(&line), "{line} is not in {lines:#?}");
+    }
+    let html = lines.iter().find(|l| l.starts_with("X-ALT-DESC"));
+    assert!(
+        html.unwrap()
+            .contains(&format!("<a href=\"{LINK}\">Open the list</a>"))
+    );
+}
+
+/// What is wrong with one attachment.
+fn wrong_with(a: Attachment) -> Vec<String> {
+    let found = attachments::check(&[a], &Files::new()).into_iter();
+    found
+        .map(|p| {
+            assert_eq!(
+                (p.part, p.line, p.attachment),
+                (Part::Attachment, 0, Some(ID))
+            );
+            p.text
+        })
+        .collect()
+}
+
+#[test]
+fn what_cannot_work_is_said_before() {
+    for kind in [Docx, Xlsx, Pptx, Pdf, Html, Svg, Ics] {
+        assert_eq!(wrong_with(attachment(kind)), NOTHING, "{kind:?}");
+    }
+    type Change = fn(&mut Attachment);
+    let cases: [(AttachmentKind, Change, &str); 14] = [
+        (Docx, |a| a.name = " ".into(), "Enter a name"),
+        (
+            Docx,
+            |a| a.name = "{{ link }}".into(),
+            "“link” cannot stand in the name",
+        ),
+        (
+            Docx,
+            |a| a.title = "{{ nope }}".into(),
+            "“nope” is not known",
+        ),
+        (
+            Docx,
+            |a| a.title = "{{ link }}".into(),
+            "“link” cannot stand in the title",
+        ),
+        (Docx, |a| a.button = "{{ qrcode }}".into(), "Switch on"),
+        (Docx, |a| a.text = "{{ qrcode }}".into(), "Switch on"),
+        (
+            Docx,
+            |a| a.text = "{{ company.logo }}".into(),
+            "“company.logo” cannot",
+        ),
+        (Docx, |a| a.text = "a\0b".into(), "characters"),
+        (Docx, |a| a.title = "a\nb".into(), "one line"),
+        (Docx, |a| a.text = "x".repeat(20_001), "20000"),
+        (Pdf, |a| a.text = "你好".into(), "你"),
+        (Ics, |a| a.time = "25:00".into(), "time"),
+        (Ics, |a| a.minutes = 0, "long"),
+        (Own, |_| {}, "Upload"),
+    ];
+    for (kind, change, text) in cases {
+        let mut a = attachment(kind);
+        change(&mut a);
+        let found = wrong_with(a);
+        assert_eq!(found.len(), 1, "{text}: {found:?}");
+        assert!(found[0].contains(text), "{text}: {found:?}");
+    }
+    // Neither can say that it was opened.
+    let mut a = attachment(Pdf);
+    (a.text, a.button, a.qrcode) = ("Hello".into(), String::new(), false);
+    let found = wrong_with(a.clone());
+    assert!(found.len() == 1 && found[0].contains("PDF"), "{found:?}");
+    a.text = "Open {{ link }}".into();
+    assert_eq!(wrong_with(a), NOTHING);
+}
+
+#[test]
+fn an_email_has_a_few_attachments() {
+    let all: Vec<Attachment> = (1..=6)
+        .map(|n| Attachment {
+            id: Uuid::from_u128(n),
+            name: format!("List {n}"),
+            ..attachment(Docx)
+        })
+        .collect();
+    let check = |all: &[Attachment]| attachments::check(all, &Files::new());
+    assert_eq!(check(&all[..5]), []);
+    let found = check(&all);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].text.contains("up to 5"), "{found:?}");
+    let mut two = all[..2].to_vec();
+    two[1].name = "LIST 1".into();
+    let found = check(&two);
+    assert!(found[0].text.contains("same name"), "{found:?}");
+    two[1].kind = Pdf;
+    assert_eq!(check(&two), []);
+    (two[1].name, two[1].id) = ("Other".into(), two[0].id);
+    assert_eq!(check(&two).len(), 1);
+}
+
+#[test]
+fn names_of_files_are_harmless() {
+    for (name, expected) in [
+        ("List.docx", "List.docx"),
+        ("List.DOCX", "List.DOCX"),
+        ("List.pdf", "List.pdf.docx"),
+        ("  ..\\..\\etc/passwd. ", "_.._etc_passwd.docx"),
+        ("a\u{202e}xcod.exe", "axcod.exe.docx"),
+        ("{{ first_name }}", "Żaneta.docx"),
+        ("{{ position }}", "Attachment.docx"),
+    ] {
+        let mut a = attachment(Docx);
+        a.name = name.into();
+        assert_eq!(made(&a).name, expected, "{name}");
+    }
+    let mut a = attachment(Docx);
+    a.name = "ż".repeat(300);
+    assert_eq!(made(&a).name.chars().count(), 125);
 }

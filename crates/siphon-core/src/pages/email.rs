@@ -12,6 +12,7 @@ use lol_html::{RewriteStrSettings, doc_comments, doc_text, element, end_tag, rew
 use regex::{Captures, Regex};
 use serde::Serialize;
 use siphon_protocol::text;
+use uuid::Uuid;
 
 use super::address::{self, Address};
 use super::clean::{edit, nothing_for, take_over_placeholders, without_scripts};
@@ -47,6 +48,7 @@ pub enum Part {
     Subject,
     Html,
     Text,
+    Attachment,
 }
 
 /// Something with which an email cannot be saved.
@@ -56,6 +58,9 @@ pub struct Problem {
     /// 0 when it is about the whole part.
     pub line: u32,
     pub text: String,
+    /// The one that it is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -309,7 +314,14 @@ fn html_of(text: &str) -> String {
 /// they have the link in them.
 pub fn check(subject: &str, html: &str, text: &str, files: bool) -> Vec<Problem> {
     let mut found = Vec::new();
-    let mut about = |part, line, text| found.push(Problem { part, line, text });
+    let mut about = |part, line, text| {
+        found.push(Problem {
+            part,
+            line,
+            text,
+            attachment: None,
+        });
+    };
     if subject.trim().is_empty() {
         about(Part::Subject, 0, "Enter a subject.".into());
     }
@@ -349,6 +361,11 @@ fn names_style(rel: &str) -> bool {
 
 fn names(text: &str) -> impl Iterator<Item = &str> {
     text::placeholders(text).into_iter().map(|(_, name)| name)
+}
+
+/// What is wrong with a placeholder that an email does not know.
+pub(crate) fn unknown_in_email(name: &str) -> Option<String> {
+    (!known(name, Kind::Email)).then(|| unknown(name, Kind::Email))
 }
 
 /// Placeholders that cannot stand in text that is no HTML.
