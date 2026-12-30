@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
+use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -14,6 +15,56 @@ use crate::scenarios::{change, change_around};
 pub struct Header {
     pub name: String,
     pub value: String,
+}
+
+/// What kind of file comes with an email.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Docx,
+    Xlsx,
+    Pptx,
+    Pdf,
+    Html,
+    Svg,
+    /// An invitation for a calendar.
+    Ics,
+    /// Somebody made it themselves. It is one of the files of the email.
+    Own,
+}
+
+/// A file that comes with an email. Everybody gets one of their own, with their link in it.
+/// Every text can have placeholders.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Attachment {
+    /// Agents tell with it which file was opened.
+    pub id: Uuid,
+    pub kind: AttachmentKind,
+    /// Of the file.
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    /// What the link in it is called. Empty: it has none.
+    #[serde(default)]
+    pub button: String,
+    /// It has a QR code with the link.
+    #[serde(default)]
+    pub qrcode: bool,
+    /// It has the logo of the company.
+    #[serde(default)]
+    pub logo: bool,
+    /// The path of a file that somebody made themselves.
+    #[serde(default)]
+    pub file: String,
+    /// Of an invitation: so many working days after the email, when it begins, and how long it is.
+    #[serde(default)]
+    pub days: u16,
+    #[serde(default)]
+    pub time: String,
+    #[serde(default)]
+    pub minutes: u16,
 }
 
 #[derive(Clone, Debug, FromRow)]
@@ -34,6 +85,8 @@ pub struct EmailContent {
     /// Empty when it is made from the HTML.
     pub text: String,
     pub report: Option<Value>,
+    #[sqlx(json)]
+    pub attachments: Vec<Attachment>,
 }
 
 pub async fn of(pool: &PgPool, scenario: Uuid) -> DbResult<Option<EmailRow>> {
@@ -51,8 +104,8 @@ pub(crate) async fn add(
     c: &EmailContent,
 ) -> DbResult<Option<EmailRow>> {
     Ok(sqlx::query_as(
-        "INSERT INTO scenario_emails (id, scenario_id, subject, html, text, report) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (scenario_id) DO NOTHING RETURNING *",
+        "INSERT INTO scenario_emails (id, scenario_id, subject, html, text, report, attachments) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (scenario_id) DO NOTHING RETURNING *",
     )
     .bind(Uuid::new_v4())
     .bind(scenario)
@@ -60,6 +113,7 @@ pub(crate) async fn add(
     .bind(&c.html)
     .bind(&c.text)
     .bind(&c.report)
+    .bind(Json(&c.attachments))
     .fetch_optional(tx)
     .await?)
 }
@@ -97,7 +151,7 @@ pub async fn save(
     change_around(&mut tx, of).await?;
     let row: Option<EmailRow> = sqlx::query_as(
         "UPDATE scenario_emails SET subject = $3, html = $4, text = $5, report = $6, \
-         version = version + 1, updated = now() WHERE id = $1 AND version = $2 RETURNING *",
+         attachments = $7, version = version + 1, updated = now() WHERE id = $1 AND version = $2 RETURNING *",
     )
     .bind(id)
     .bind(version)
@@ -105,6 +159,7 @@ pub async fn save(
     .bind(&c.html)
     .bind(&c.text)
     .bind(&c.report)
+    .bind(Json(&c.attachments))
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else { return Ok(None) };

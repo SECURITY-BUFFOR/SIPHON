@@ -11,9 +11,9 @@ use siphon_crypto::hash::random_hex;
 use siphon_protocol::text;
 
 use super::address::{self, Address, Loads};
-use super::inspect::{attribute, few_attributes, messages};
+use super::inspect::{attribute, codes_in_text, few_attributes, is_code, messages};
 use super::{Brand, FINISHED_MAX, Files, HTML_MAX, Kind, Once, View, megabytes};
-use crate::ApiError;
+use crate::{ApiError, code};
 
 /// How deep styles may import each other.
 const DEPTH_MAX: usize = 5;
@@ -25,6 +25,10 @@ const NO_LOGO: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x
 /// Its name among the pictures of an email. No file of an email has a colon in its path.
 const LOGO: &str = "company:logo";
 const NOT_SHOWN: &str = "display:none!important";
+/// A QR code that somebody wrote into the text of an email.
+const CODE: &str = "<img src=\"{{ qrcode }}\" alt=\"QR code\" width=\"180\" height=\"180\">";
+/// What a QR code says as long as nobody gets the email.
+const SAMPLE_CODE: &str = "https://www.example.com/";
 
 /// What a page needs, in the order of the page.
 #[derive(Debug, Default)]
@@ -577,6 +581,14 @@ fn pack(html: &str, packer: &Packer<'_>, view: View, depth: usize) -> Result<Str
     if depth > NESTED_MAX {
         return Ok(String::new());
     }
+    let with_codes = match view {
+        View::Email => {
+            let codes = codes_in_text(html).into_iter();
+            address::replaced(html, codes.map(|place| (place, CODE.into())).collect())
+        }
+        _ => None,
+    };
+    let html = with_codes.as_deref().unwrap_or(html);
     let messages = match view {
         View::Email => BTreeMap::new(),
         _ => messages(html),
@@ -601,6 +613,10 @@ fn pack(html: &str, packer: &Packer<'_>, view: View, depth: usize) -> Result<Str
             let units = units + html[from..at].encode_utf16().count();
             counted.set((at, units));
             set(e, "data-at", &units.to_string())?;
+            if e.tag_name() == "img" && attribute(e, "src").is_some_and(|src| is_code(&src)) {
+                let sample = STANDARD.encode(code::png(SAMPLE_CODE));
+                set(e, "src", &format!("data:image/png;base64,{sample}"))?;
+            }
         }
         if view == View::Email {
             // One picture is enough: few programs choose among several.

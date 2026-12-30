@@ -10,6 +10,7 @@ pub mod backup;
 pub mod blocks;
 pub mod campaigns;
 pub mod certificates;
+pub mod code;
 pub mod companies;
 pub mod configuration;
 pub mod copies;

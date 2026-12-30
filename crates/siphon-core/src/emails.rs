@@ -2,8 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
 use siphon_db::emails::{EmailContent, EmailRow};
+use siphon_protocol::link::{self, Attached};
 use siphon_protocol::text;
 use uuid::Uuid;
 
@@ -16,7 +19,7 @@ use crate::pages::email::{self, Imported, Problem, SUBJECT_MAX};
 use crate::pages::{self, Brand, Files, HTML_MAX, Kind, View, megabytes};
 use crate::preview::sample;
 use crate::scenarios::{self, Place, Scenario, Upload, aside};
-use crate::{ApiError, AppContext};
+use crate::{ApiError, AppContext, code};
 
 pub type Email = EmailRow;
 
@@ -24,6 +27,47 @@ pub type Email = EmailRow;
 const TEXT_MAX: usize = 200 * 1024;
 /// Where the link leads as long as there is no campaign.
 const SAMPLE_LINK: &str = "https://www.example.com/a1b2c3d4";
+
+/// Where everything leads that one person gets.
+#[derive(Clone, Debug)]
+pub struct Links {
+    /// The first page.
+    pub page: String,
+    /// What all addresses of this person begin with.
+    base: String,
+}
+
+impl Links {
+    /// `page` ends with the name of a page, which can be empty.
+    pub fn of(page: String) -> Self {
+        let base = page.rsplit_once('/').map_or("", |(base, _)| base);
+        Self {
+            base: base.into(),
+            page,
+        }
+    }
+
+    pub(crate) fn sample() -> Self {
+        Self {
+            page: SAMPLE_LINK.into(),
+            base: SAMPLE_LINK.into(),
+        }
+    }
+
+    /// What the QR code in the email says.
+    pub fn code(&self) -> String {
+        format!("{}/{}", self.base, link::CODE)
+    }
+
+    /// The invisible picture in the email.
+    pub fn picture(&self) -> String {
+        format!("{}/{}", self.base, link::PICTURE)
+    }
+
+    pub fn attached(&self, what: Attached) -> String {
+        format!("{}/{}", self.base, what.slug())
+    }
+}
 
 pub async fn of(ctx: &AppContext, s: &Scenario) -> Result<Option<Email>, ApiError> {
     Ok(siphon_db::emails::of(&ctx.db.pool, s.id).await?)
@@ -35,7 +79,7 @@ async fn existing(ctx: &AppContext, s: &Scenario) -> Result<Email, ApiError> {
 }
 
 fn problems(c: &EmailContent) -> Vec<Problem> {
-    email::check(&c.subject, &c.html, &c.text)
+    email::check(&c.subject, &c.html, &c.text, !c.attachments.is_empty())
 }
 
 pub(crate) fn not_too_long(text: &str) -> Result<(), ApiError> {
@@ -255,6 +299,8 @@ pub async fn import(
         html: made.html,
         text: made.text,
         report: Some(json!(made.report)),
+        // The file replaces what people read, and not what comes with it.
+        attachments: Vec::new(),
     };
     if let Some(old) = old.as_ref().filter(|_| new.subject.is_empty()) {
         new.subject.clone_from(&old.content.subject);
@@ -331,7 +377,13 @@ pub async fn point_links(body: Map<String, Value>) -> Result<Value, ApiError> {
 /// What goes into the placeholders of an email.
 pub struct Values<'a> {
     pub person: BTreeMap<String, String>,
-    pub link: &'a str,
+    pub links: &'a Links,
+}
+
+/// Whether an email shows everybody a QR code of their own.
+pub(crate) fn has_code(rendered: &str) -> bool {
+    let mut names = text::placeholders(rendered).into_iter();
+    names.any(|(_, name)| name == text::QR_CODE)
 }
 
 /// An email as one person gets it.
@@ -341,15 +393,17 @@ pub(crate) struct Finished {
     pub text: String,
 }
 
-/// Fills in an email whose HTML `rendered` already has everything about the company.
+/// Fills in an email whose HTML `rendered` already has everything about the company. `code` is the
+/// address under which it shows the QR code.
 pub(crate) fn fill(
     c: &EmailContent,
     rendered: &str,
     brand: &Brand,
     values: &Values<'_>,
+    code: &str,
 ) -> Finished {
     let value = |name: &str| match name {
-        text::LINK => Some(values.link.to_string()),
+        text::LINK | text::QR_CODE => Some(values.links.page.clone()),
         "company.name" => Some(brand.name.clone()),
         "company.support_address" => Some(brand.support_address.clone()),
         name => values.person.get(name).cloned(),
@@ -360,7 +414,10 @@ pub(crate) fn fill(
     };
     Finished {
         subject: email::tidy_subject(&text::fill_plain(&c.subject, value)),
-        html: text::fill(rendered, value),
+        html: text::fill(rendered, |name| match name {
+            text::QR_CODE => Some(code.to_string()),
+            name => value(name),
+        }),
         text: text::fill_plain(&plain, value),
     }
 }
@@ -392,12 +449,15 @@ pub(crate) async fn for_sample(
     aside(move || {
         let mut person = sample();
         name_columns(&c, &mut person);
+        let links = Links::sample();
         let values = Values {
             person,
-            link: SAMPLE_LINK,
+            links: &links,
         };
         let rendered = pages::render(&c.html, &files, &brand, View::Email)?;
-        let done = fill(&c, &rendered, &brand, &values);
+        let picture = has_code(&rendered).then(|| STANDARD.encode(code::png(&links.code())));
+        let picture = picture.map(|data| format!("data:image/png;base64,{data}"));
+        let done = fill(&c, &rendered, &brand, &values, &picture.unwrap_or_default());
         Ok(json!({
             "subject": done.subject,
             "without_pictures": email::without_pictures(&done.html)?,

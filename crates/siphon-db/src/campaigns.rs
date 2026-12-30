@@ -611,7 +611,7 @@ pub(crate) async fn keep_version(tx: &mut PgConnection, scenario: Uuid) -> DbRes
          SELECT $1, c.id, c.version, c.version_since, $2, jsonb_build_object( \
              'redirect_url', s.redirect_url, \
              'email', (SELECT jsonb_build_object('subject', e.subject, 'html', e.html, \
-                 'text', e.text, 'files', {}) \
+                 'text', e.text, 'attachments', e.attachments, 'files', {}) \
                  FROM scenario_emails e WHERE e.scenario_id = s.id), \
              'stages', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', t.id, \
                  'name', t.name, 'slug', t.slug, 'html', t.html, \

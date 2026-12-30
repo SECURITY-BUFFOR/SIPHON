@@ -4,7 +4,7 @@
 //! arrived. Everybody gets the same page. Afterwards such visits are marked with the reason and
 //! counted apart. Whoever types or moves on a page is a person, whatever their program says.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -149,7 +149,21 @@ impl Sent {
 impl Event<'_> {
     /// Only these can be made by a program.
     fn is_visit(&self) -> bool {
-        matches!(self.kind, "visited" | "refused" | "opened")
+        matches!(
+            self.kind,
+            "visited"
+                | "refused"
+                | "opened"
+                | "scanned"
+                | "attachment_opened"
+                | "attachment_followed"
+        )
+    }
+
+    /// Mail programs and those that show files load pictures from anywhere, so it says nothing about
+    /// who has the link.
+    fn is_picture(&self) -> bool {
+        matches!(self.kind, "opened" | "attachment_opened")
     }
 
     fn is_from_person(&self) -> bool {
@@ -213,16 +227,19 @@ pub fn of(sent: &Sent, events: &[Event<'_>]) -> Vec<Option<Mark>> {
         }
     }
 
-    // Mail programs load the picture from anywhere, so it says nothing about who has the link.
+    // People scan a QR code with their phone while they sit at their computer.
+    let phones = events.iter().filter(|e| e.kind == "scanned");
+    let phones: HashSet<(&str, &str)> = phones.map(|e| (e.ip, e.user_agent)).collect();
+    let says_who = |e: &Event<'_>| !e.is_picture() && !phones.contains(&(e.ip, e.user_agent));
     let people = events.iter().zip(&marks);
-    let people = people.filter(|(e, mark)| mark.is_none() && e.kind != "opened");
+    let people = people.filter(|(e, mark)| mark.is_none() && says_who(e));
     let Some((first, _)) = people.min_by_key(|(e, _)| e.at) else {
         return marks;
     };
     let browser = programs::name(first.user_agent);
     for (e, mark) in events.iter().zip(&mut marks) {
         let other = !near(e.ip, first.ip) && programs::name(e.user_agent) != browser;
-        if mark.is_none() && e.kind != "opened" && other {
+        if mark.is_none() && says_who(e) && other {
             *mark = Some(Mark::PassedOn);
         }
     }
@@ -294,6 +311,48 @@ mod tests {
         assert_eq!(reasons(&quick), ["", ""]);
         let form = [event("visited", 1, 9_000), event("submitted", 1, 25_000)];
         assert_eq!(reasons(&form), ["", ""]);
+    }
+
+    #[test]
+    fn files_and_qr_codes_can_be_opened_by_programs_too() {
+        for kind in ["scanned", "attachment_opened", "attachment_followed"] {
+            // Nobody opens a file in the same seconds in which they see the email.
+            for (after, mark) in [(8_000, "soon"), (30_000, "soon"), (31_000, "")] {
+                assert_eq!(reasons(&[event(kind, 7, after)]), [mark], "{kind} {after}");
+            }
+            let head = Event {
+                head: true,
+                ..event(kind, 7, 90_000)
+            };
+            assert_eq!(reasons(&[head]), ["head"], "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_phone_that_scanned_the_code_is_the_same_person() {
+        let phone = |kind, page, after| Event {
+            ip: "203.0.113.77",
+            user_agent: PHONE,
+            ..event(kind, page, after)
+        };
+        let desk = event("visited", 1, 60_000);
+        let scanned = [phone("scanned", 0, 90_000), phone("visited", 1, 90_100)];
+        let events = [desk.clone(), scanned[0].clone(), scanned[1].clone()];
+        assert_eq!(reasons(&events), ["", "", ""]);
+        // The other way round, too.
+        let desk = event("visited", 1, 120_000);
+        let events = [scanned[0].clone(), scanned[1].clone(), desk];
+        assert_eq!(reasons(&events), ["", "", ""]);
+        // Without the code nobody knows whose phone it is.
+        let events = [event("visited", 1, 60_000), phone("visited", 1, 90_000)];
+        assert_eq!(reasons(&events), ["", "passed_on"]);
+        // A file is loaded by a program of its own, and that says nothing about who has the link.
+        let events = [
+            event("visited", 1, 60_000),
+            phone("attachment_opened", 7, 90_000),
+            phone("attachment_followed", 7, 95_000),
+        ];
+        assert_eq!(reasons(&events), ["", "", "passed_on"]);
     }
 
     #[test]

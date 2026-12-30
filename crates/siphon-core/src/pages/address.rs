@@ -72,9 +72,10 @@ pub fn read(address: &str, folder: &str) -> Address {
     Address::File(parts.join("/"))
 }
 
-/// The only placeholder that an email loads: the logo, which it brings along.
-static LOGO: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A\{\{\s*company\.logo\s*\}\}\z").expect("the pattern is right"));
+/// The only placeholders that an email loads: the logo and the QR code, which it brings along.
+static ALONG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A\{\{\s*(company\.logo|qrcode)\s*\}\}\z").expect("the pattern is right")
+});
 
 /// Reads an address that an email loads. Whatever does not come along with it is elsewhere, so
 /// that no server learns who opens it.
@@ -89,7 +90,7 @@ pub fn read_in_email(address: &str, folder: &str) -> Address {
         start.is_some_and(|s| s.eq_ignore_ascii_case(with))
     };
     let along = begins("cid:") || begins("data:") && !begins("data:text/");
-    if address.is_empty() || address.starts_with('#') || along || LOGO.is_match(&address) {
+    if address.is_empty() || address.starts_with('#') || along || ALONG.is_match(&address) {
         Address::Nothing
     } else {
         Address::Elsewhere(address)

@@ -78,6 +78,10 @@ const BROWSERS: &[(&str, &str)] = &[
     ("Chrome/", "Chrome"),
     ("Thunderbird/", "Thunderbird"),
     ("Outlook", "Outlook"),
+    // It loads the pictures in files by itself, while somebody has them open.
+    ("ms-office", "Microsoft Office"),
+    ("MSOffice", "Microsoft Office"),
+    ("Microsoft Office", "Microsoft Office"),
     ("Safari/", "Safari"),
     ("AppleWebKit/", "Apple Mail"),
     ("Trident/", "Internet Explorer"),
@@ -112,6 +116,22 @@ pub fn name(user_agent: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn office_programs_load_pictures_in_files() {
+        for user_agent in [
+            "Mozilla/4.0 (compatible; ms-office; MSOffice 16)",
+            "Microsoft Office Word 2014",
+            "Microsoft Office/16.0 (Windows NT 10.0; Microsoft Word 16.0.17328; Pro)",
+        ] {
+            assert_eq!(automatic(user_agent), None, "{user_agent}");
+            assert!(
+                name(user_agent).starts_with("Microsoft Office"),
+                "{}",
+                name(user_agent)
+            );
+        }
+    }
 
     #[test]
     fn browsers_have_names() {

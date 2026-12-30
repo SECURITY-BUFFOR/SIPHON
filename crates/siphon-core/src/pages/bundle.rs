@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Write};
 
 use serde::{Deserialize, Serialize};
+use siphon_db::emails::Attachment;
 use siphon_protocol::rules::{About, Handling, Rule, Test, Then};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
@@ -58,6 +59,7 @@ pub struct Email {
     pub html: String,
     /// Empty when it is made from the HTML.
     pub text: String,
+    pub attachments: Vec<Attachment>,
     pub files: Files,
     /// What was changed while it was read. It is not written.
     pub report: Report,
@@ -111,6 +113,8 @@ struct EmailEntry {
     html: String,
     #[serde(default)]
     text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<Attachment>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -195,6 +199,7 @@ pub fn write(b: &Bundle) -> Result<Vec<u8>, ApiError> {
             subject: email.subject.clone(),
             html,
             text,
+            attachments: email.attachments.clone(),
         }
     });
     let mut pages = Vec::new();
@@ -469,6 +474,7 @@ fn read_email(all: &Unpacked, entry: EmailEntry, room: &mut usize) -> Result<Ema
         subject: made.subject,
         html: made.html,
         text: made.text,
+        attachments: entry.attachments,
         files: made.files,
         report: made.report,
     })

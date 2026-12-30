@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::access::{CompanyAccess, CompanyRole};
 use crate::audit::{self, Event, Subject};
-use crate::emails::{self, Values};
+use crate::emails::{self, Links, Values};
 use crate::engagements::{self, Engagement, State};
 use crate::input::Input;
 use crate::letter::{self, Letter, Prepared};
@@ -90,8 +90,8 @@ pub async fn send(
     let what = Outgoing {
         sender,
         scenario,
-        link: web_addresses::test_link(ctx, address).await?,
-        picture: None,
+        links: Links::of(web_addresses::test_link(ctx, address).await?),
+        picture: false,
         event: Event::AddressTestEmail,
         subject: address.subject(),
     };
@@ -102,10 +102,10 @@ pub async fn send(
 pub(crate) struct Outgoing {
     pub sender: Sender,
     pub scenario: Scenario,
-    /// The test link.
-    pub link: String,
-    /// The address of the invisible picture, if there shall be one.
-    pub picture: Option<String>,
+    /// Where the test link leads, and what belongs to it.
+    pub links: Links,
+    /// Whether it has the invisible picture.
+    pub picture: bool,
     /// For the audit log.
     pub event: Event,
     pub subject: Subject,
@@ -141,14 +141,14 @@ pub(crate) async fn deliver(
         to: letter::mailbox(&user.name(), own)?,
         mark: e.mark.as_ref(),
         headers: sender.headers(),
-        picture: what.picture.as_deref(),
+        picture: what.picture,
     };
     let (from, to) = (letter.from.email.clone(), letter.to.email.clone());
     let own = own.to_string();
     let prepared = Prepared::of(ctx, email, &access.company).await?;
     let values = Values {
         person,
-        link: &what.link,
+        links: &what.links,
     };
     let message = prepared.compose(&values, letter)?.formatted();
 

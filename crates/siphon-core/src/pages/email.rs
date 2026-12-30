@@ -305,8 +305,9 @@ fn html_of(text: &str) -> String {
 
 // ---- problems ----
 
-/// Everything that stops somebody from saving this email.
-pub fn check(subject: &str, html: &str, text: &str) -> Vec<Problem> {
+/// Everything that stops somebody from saving this email. `files` says whether some come with it:
+/// they have the link in them.
+pub fn check(subject: &str, html: &str, text: &str, files: bool) -> Vec<Problem> {
     let mut found = Vec::new();
     let mut about = |part, line, text| found.push(Problem { part, line, text });
     if subject.trim().is_empty() {
@@ -317,18 +318,20 @@ pub fn check(subject: &str, html: &str, text: &str) -> Vec<Problem> {
     }
     let lines = Lines::of(html);
     let wrong = wrong_in_html(html, 0);
-    if !inspect::names(&read(html), html).contains(&text::LINK) {
+    let leads = |name: &str| [text::LINK, text::QR_CODE].contains(&name);
+    let shown = inspect::names(&read(html), html);
+    if !files && !shown.into_iter().any(leads) {
         let text = "There is no link to the pages. Put {{ link }} into the address of a link, as \
-                    in <a href=\"{{ link }}\">.";
+                    in <a href=\"{{ link }}\">, or {{ qrcode }} into the text for a QR code.";
         about(Part::Html, 0, text.into());
     }
     for (at, text) in wrong.into_iter().take(PROBLEMS_MAX) {
         about(Part::Html, lines.line(at), text);
     }
     if !text.trim().is_empty() {
-        if !names(text).any(|name| name == text::LINK) {
+        if !files && !names(text).any(leads) {
             let text = "There is no link to the pages. Put {{ link }} in, or leave the text \
-                        empty: then it is made from the HTML.";
+                        empty: then it is made from the HTML. {{ qrcode }} becomes the link, too.";
             about(Part::Text, 0, text.into());
         }
         for text in wrong_in_text(text, false) {
@@ -355,7 +358,9 @@ fn wrong_in_text(text: &str, subject: bool) -> Vec<String> {
         "company.logo" | "company.colour" => {
             Some(format!("“{name}” cannot stand in text without HTML."))
         }
-        text::LINK if subject => Some("“link” cannot stand in the subject.".into()),
+        text::LINK | text::QR_CODE if subject => {
+            Some(format!("“{name}” cannot stand in the subject."))
+        }
         name if known(name, Kind::Email) => None,
         name => Some(unknown(name, Kind::Email)),
     });
@@ -642,6 +647,17 @@ impl Writer {
                     || matches!(address::read(&address, ""), Address::Elsewhere(_));
                 if web {
                     self.link = Some((address.trim().into(), self.out.len()));
+                }
+            }
+            "img" if attribute(e, "src").is_some_and(|src| inspect::is_code(&src)) => {
+                // Without pictures the link has to do.
+                let link = format!("{{{{ {} }}}}", text::LINK);
+                if self
+                    .link
+                    .as_ref()
+                    .is_none_or(|(address, _)| *address != link)
+                {
+                    self.put(&link);
                 }
             }
             // A picture says something only as a link.

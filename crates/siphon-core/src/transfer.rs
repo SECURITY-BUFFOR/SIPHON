@@ -69,6 +69,7 @@ pub async fn export(
             subject: email.subject,
             html: email.html,
             text: email.text,
+            attachments: email.attachments,
             files: read(Owner::Email(id)).await?,
             report: Report::default(),
         });
@@ -174,6 +175,7 @@ async fn keep(
                 subject: email.subject,
                 html: email.html,
                 text: email.text,
+                attachments: email.attachments,
             };
             new.email = Some((content, files));
         }

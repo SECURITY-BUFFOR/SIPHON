@@ -21,6 +21,9 @@ pub const COMPANY: [&str; 4] = [
 ];
 /// The address of the first page. Only emails have it.
 pub const LINK: &str = "link";
+/// A picture with a QR code that leads there as well. In a text it is the address itself. Only
+/// emails and the files that come with them have it.
+pub const QR_CODE: &str = "qrcode";
 /// Before the name of another column of a list, as in `extra.office`. Only for emails.
 pub const EXTRA: &str = "extra.";
 /// Where the message of a rule goes when a page asks again.

@@ -1,7 +1,8 @@
 //! Links: server and agent must read the same person out of the same address.
 
 use serde_json::Value;
-use siphon_protocol::link::{self, Token};
+use siphon_protocol::link::{self, Attached, Token};
+use uuid::Uuid;
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!("fixtures/link-v1.json")).unwrap()
@@ -123,4 +124,35 @@ fn a_token_is_found_wherever_it_stands() {
     ] {
         assert!(!found(without.as_bytes()), "{without}");
     }
+}
+
+#[test]
+fn files_have_addresses_of_their_own() {
+    let id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    let text = "01234567-89ab-cdef-0123-456789abcdef";
+    for (what, slug) in [
+        (Attached::Picture(id), format!("{text}.png")),
+        (Attached::Link(id), format!("{text}.html")),
+        (Attached::Code(id), format!("{text}.code.html")),
+    ] {
+        assert_eq!(what.slug(), slug);
+        assert_eq!(Attached::parse(&slug), Some(what));
+        let link = link::parse_path(&format!("/{}/{slug}", token())).unwrap();
+        assert_eq!(link.slug, Some(slug));
+    }
+    for bad in [
+        text.to_string(),
+        format!("{text}.gif"),
+        format!("{text}.png.html"),
+        format!("{}.png", text.to_uppercase()),
+        format!("{}.png", text.replace('-', "")),
+        ".png".into(),
+        link::CODE.into(),
+        link::PICTURE.into(),
+    ] {
+        assert_eq!(Attached::parse(&bad), None, "{bad}");
+    }
+    // The picture of a QR code leads to a place of its own, too.
+    let code = link::parse_path(&format!("/{}/code.html", token())).unwrap();
+    assert_eq!(code.slug.as_deref(), Some(link::CODE));
 }

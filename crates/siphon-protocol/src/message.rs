@@ -20,7 +20,11 @@ use crate::state::{Digest, SignedState, Version};
 /// 5: passwords of which only the ends and the length are collected.
 /// 6: any answer for people without a link.
 /// 7: rules about the department and the position of people.
-pub const PROTOCOL: u16 = 7;
+/// 8: QR codes, and files that come with an email.
+pub const PROTOCOL: u16 = 8;
+
+/// Agents from this number on tell who scanned a QR code or opened a file.
+pub const PROTOCOL_ATTACHMENTS: u16 = 8;
 
 /// Agents from this number on know rules about people.
 pub const PROTOCOL_PEOPLE: u16 = 7;
@@ -180,6 +184,13 @@ pub enum EventKind {
     AskedAgain,
     /// Somebody got to the end for the first time.
     Finished,
+    /// A QR code was scanned, in the email or in a file. The page that it leads to is noted by
+    /// itself.
+    Scanned,
+    /// The picture in a file that came with the email was loaded.
+    AttachmentOpened,
+    /// Somebody used the link in such a file.
+    AttachmentFollowed,
 }
 
 /// Something a person did.
@@ -195,6 +206,7 @@ pub struct Event {
     pub test: bool,
     pub kind: EventKind,
     /// The campaign's own id where no page is meant: for the email, and for an end somewhere else.
+    /// For a file that came with the email, the id of that file.
     pub stage: Uuid,
     pub at: DateTime<Utc>,
     /// [`Details`] as JSON, sealed for the engagement with `id` as context.

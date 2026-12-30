@@ -6,6 +6,7 @@
 
 use rand::RngCore;
 use sha2::{Digest as _, Sha256};
+use uuid::Uuid;
 
 use crate::bytes::hex_type;
 
@@ -19,6 +20,37 @@ const MAX_SLUG: usize = 64;
 pub const PICTURE: &str = "picture.gif";
 /// In place of a stage: where a page tells that somebody is active.
 pub const ACTIVITY: &str = "activity.txt";
+/// In place of a stage: where the QR code in an email leads.
+pub const CODE: &str = "code.html";
+
+/// In place of a stage: what a file that came with an email asks for. Each file has an id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attached {
+    /// The invisible picture in it.
+    Picture(Uuid),
+    /// Where its link leads.
+    Link(Uuid),
+    /// Where its QR code leads.
+    Code(Uuid),
+}
+
+impl Attached {
+    pub fn slug(self) -> String {
+        match self {
+            Self::Picture(id) => format!("{id}.png"),
+            Self::Link(id) => format!("{id}.html"),
+            Self::Code(id) => format!("{id}.{CODE}"),
+        }
+    }
+
+    pub fn parse(slug: &str) -> Option<Self> {
+        let (id, _) = slug.split_once('.')?;
+        let id = Uuid::try_parse(id).ok()?;
+        // Every address has exactly one text.
+        let all = [Self::Picture(id), Self::Link(id), Self::Code(id)];
+        all.into_iter().find(|a| a.slug() == slug)
+    }
+}
 
 /// The secret part of a link.
 #[derive(Clone, PartialEq, Eq)]
@@ -136,7 +168,8 @@ pub fn url(https: bool, host: &str, port: u16, token: &Token, slug: &str) -> Str
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub token: Token,
-    /// The stage, [`PICTURE`] or [`ACTIVITY`]; without one the person continues where they were.
+    /// The stage, [`PICTURE`], [`ACTIVITY`], [`CODE`] or one of [`Attached`]; without one the
+    /// person continues where they were.
     pub slug: Option<String>,
 }
 
@@ -155,7 +188,10 @@ pub fn parse_path(path: &str) -> Option<Link> {
         None | Some((_, "")) => (path.trim_end_matches('/'), None),
         Some((token, slug)) => (token, Some(slug)),
     };
-    if !slug.is_none_or(|s| is_slug(s) || [PICTURE, ACTIVITY].contains(&s)) {
+    let is_known = |s: &str| {
+        is_slug(s) || [PICTURE, ACTIVITY, CODE].contains(&s) || Attached::parse(s).is_some()
+    };
+    if !slug.is_none_or(is_known) {
         return None;
     }
     Some(Link {

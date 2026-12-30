@@ -8,6 +8,7 @@ use super::participants::test_token;
 use super::{Campaign, subject};
 use crate::access::{CompanyAccess, CompanyRole};
 use crate::audit::Event;
+use crate::emails::Links;
 use crate::engagements::Engagement;
 use crate::test_email::{self, Outgoing};
 use crate::web_addresses::{self, WebAddress};
@@ -16,8 +17,8 @@ use crate::{ApiError, AppContext, scenarios, senders};
 /// So many events of the test link are shown.
 const EVENTS: i64 = 20;
 
-/// The test link, and what stands in place of its last part.
-async fn links(ctx: &AppContext, c: &Campaign) -> Result<(String, String), ApiError> {
+/// The test link, and what belongs to it.
+async fn links(ctx: &AppContext, c: &Campaign) -> Result<Links, ApiError> {
     let row = match c.settings.web_address_id {
         Some(id) => siphon_db::web_addresses::by_id(&ctx.db.pool, id).await?,
         None => None,
@@ -31,8 +32,7 @@ async fn links(ctx: &AppContext, c: &Campaign) -> Result<(String, String), ApiEr
     let WebAddress {
         https, host, port, ..
     } = &address;
-    let to = |slug: &str| link::url(*https, host, *port, &token, slug);
-    Ok((to(first), to(link::PICTURE)))
+    Ok(Links::of(link::url(*https, host, *port, &token, first)))
 }
 
 /// The link for trying it out, and what happened with it last.
@@ -42,7 +42,7 @@ pub async fn test(
     c: &Campaign,
 ) -> Result<Value, ApiError> {
     access.require(CompanyRole::Operator)?;
-    let (link, _) = links(ctx, c).await?;
+    let link = links(ctx, c).await?.page;
     let pages = scenarios::stages(ctx, c.scenario_id).await?.into_iter();
     let pages: Vec<_> = pages.map(|s| (s.id, s.slug, s.name)).collect();
     let events = siphon_db::agent_events::latest_tests(&ctx.db.pool, c.id, EVENTS).await?;
@@ -67,13 +67,13 @@ pub async fn test_email(
     let no_sender = || ApiError::bad_request("Choose from where it is sent first.");
     let sender = c.settings.sender_id.ok_or_else(no_sender)?;
     let sender = senders::by_id(ctx, sender).await?;
-    let (link, picture) = links(ctx, c).await?;
+    let links = links(ctx, c).await?;
     let copy = scenarios::get(ctx, &access.caller, c.scenario_id).await?.0;
     let what = Outgoing {
         sender,
         scenario: copy,
-        link,
-        picture: c.settings.picture.then_some(picture),
+        links,
+        picture: c.settings.picture,
         event: Event::CampaignTestEmail,
         subject: subject(c),
     };

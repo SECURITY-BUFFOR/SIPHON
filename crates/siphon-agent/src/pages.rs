@@ -13,7 +13,7 @@ use futures_util::stream;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::body::Incoming;
-use siphon_protocol::link::{self, Link};
+use siphon_protocol::link::{self, Attached, Link};
 use siphon_protocol::message::{Details, EventKind};
 use siphon_protocol::rules::{self, Next, Step};
 use siphon_protocol::state::{Campaign, Neutral, Person, Site, Stage};
@@ -62,6 +62,9 @@ const SIGNAL: &str = "<script>(function(){\
 /// One transparent dot.
 const DOT: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x01D\0;";
 
+/// The same for files: Word and Excel know this kind best.
+const PNG_DOT: &[u8] = include_bytes!("dot.png");
+
 type Answer = Response<Pieces>;
 
 /// Where a request comes from and on which port it arrived.
@@ -105,11 +108,11 @@ pub async fn answer(
     }
     shared.strangers.guest(visitor.ip, Instant::now());
     let answering = seat.answering();
-    let answer = match (guest.link.slug.as_deref(), guest.lets_in) {
-        // Emails are read anywhere, and it shows nothing.
-        (Some(link::PICTURE), _) => guest.picture(shared, visitor, &request).await,
+    let answer = match (guest.asks_for(), guest.lets_in) {
+        // Emails and the files in them are read anywhere, and it shows nothing.
+        (Asked::Picture(picture), _) => guest.picture(shared, visitor, &request, picture).await,
         (_, Some(true)) => guest.answer(shared, visitor, request).await,
-        (Some(link::ACTIVITY), Some(false)) => Ok(neutral(shared, visitor, &request)),
+        (Asked::Signal, Some(false)) => Ok(neutral(shared, visitor, &request)),
         // What somebody types there is not even read.
         (_, Some(false)) => guest.refuse(shared, visitor, &request).await,
         (_, None) => return page(StatusCode::SERVICE_UNAVAILABLE, LATER),
@@ -266,6 +269,21 @@ fn find<B>(shared: &Shared, visitor: Visitor, request: &Request<B>) -> Option<Gu
     })
 }
 
+/// What a link is about, apart from the pages.
+enum Asked {
+    Picture(Dot),
+    /// Somebody is active on a page.
+    Signal,
+    Page,
+}
+
+/// A picture that nobody sees, with what it tells.
+struct Dot {
+    data: &'static [u8],
+    kind: &'static str,
+    tells: (EventKind, Uuid),
+}
+
 /// Where somebody is: the page to which their last form led them.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
@@ -283,6 +301,37 @@ impl Guest {
                 let slug = &self.page(number)?.stage.slug;
                 see_other(&format!("/{}/{slug}", self.link.token))
             }
+        }
+    }
+
+    fn asks_for(&self) -> Asked {
+        let slug = self.link.slug.as_deref().unwrap_or_default();
+        match (slug, Attached::parse(slug)) {
+            (link::ACTIVITY, _) => Asked::Signal,
+            (link::PICTURE, _) => Asked::Picture(Dot {
+                data: DOT,
+                kind: "image/gif",
+                tells: (EventKind::Opened, self.campaign.id),
+            }),
+            (_, Some(Attached::Picture(id))) => Asked::Picture(Dot {
+                data: PNG_DOT,
+                kind: "image/png",
+                tells: (EventKind::AttachmentOpened, id),
+            }),
+            _ => Asked::Page,
+        }
+    }
+
+    /// What somebody did to get here, if it was not the link in the email.
+    fn way(&self) -> Option<(EventKind, Uuid)> {
+        let slug = self.link.slug.as_deref()?;
+        if slug == link::CODE {
+            return Some((EventKind::Scanned, self.campaign.id));
+        }
+        match Attached::parse(slug)? {
+            Attached::Link(id) => Some((EventKind::AttachmentFollowed, id)),
+            Attached::Code(id) => Some((EventKind::Scanned, id)),
+            Attached::Picture(_) => None,
         }
     }
 
@@ -372,6 +421,11 @@ impl Guest {
             let mut answer = page(StatusCode::NO_CONTENT, "");
             answer.headers_mut().remove(header::CONTENT_TYPE);
             return Ok(answer);
+        }
+        if let Some(way) = self.way()
+            && self.is_visit(&method)
+        {
+            self.note(shared, &[way], None, details.clone()).await?;
         }
         let asked = self.number_of(|s| Some(s.slug.as_str()) == slug);
         if finished && self.campaign.close_links && !self.person.test {
@@ -482,23 +536,23 @@ impl Guest {
         }
     }
 
-    /// The invisible picture in an email.
+    /// The invisible picture in an email or a file.
     async fn picture<B>(
         &self,
         shared: &Arc<Shared>,
         visitor: Visitor,
         request: &Request<B>,
+        picture: Dot,
     ) -> Result<Answer> {
         if request.method() == Method::POST {
             return Ok(neutral(shared, visitor, request));
         }
         if request.method() == Method::GET {
-            let what = (EventKind::Opened, self.campaign.id);
             let details = details(visitor, request);
-            self.note(shared, &[what], None, details).await?;
+            self.note(shared, &[picture.tells], None, details).await?;
         }
-        let mut answer = page(StatusCode::OK, DOT);
-        let kind = HeaderValue::from_static("image/gif");
+        let mut answer = page(StatusCode::OK, picture.data);
+        let kind = HeaderValue::from_static(picture.kind);
         answer.headers_mut().insert(header::CONTENT_TYPE, kind);
         Ok(answer)
     }
@@ -513,9 +567,10 @@ impl Guest {
         if request.method() != Method::HEAD {
             let slug = self.link.slug.as_deref();
             let asked = self.number_of(|s| Some(s.slug.as_str()) == slug);
-            let what = (EventKind::Refused, self.page(asked.unwrap_or(0))?.stage.id);
+            let refused = (EventKind::Refused, self.page(asked.unwrap_or(0))?.stage.id);
+            let what: Vec<_> = self.way().into_iter().chain([refused]).collect();
             let details = details(visitor, request);
-            self.note(shared, &[what], None, details).await?;
+            self.note(shared, &what, None, details).await?;
         }
         Ok(neutral(shared, visitor, request))
     }

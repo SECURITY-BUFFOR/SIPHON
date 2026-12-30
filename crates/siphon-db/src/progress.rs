@@ -6,6 +6,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::DbResult;
+use crate::emails::Attachment;
 use crate::reports::Source;
 use crate::results::{LEFT, portion};
 
@@ -29,6 +30,12 @@ pub struct WentRow {
     /// By programs.
     pub visits: i64,
     pub pictures: i64,
+    pub files: i64,
+    /// They scanned the QR code in the email.
+    pub scanned: bool,
+    /// The attachments that they opened, and those whose link they used.
+    pub files_opened: Vec<Uuid>,
+    pub files_followed: Vec<Uuid>,
     pub last: Option<DateTime<Utc>>,
     pub reported: Option<DateTime<Utc>>,
 }
@@ -41,7 +48,10 @@ pub async fn went(pool: &PgPool, campaign: Uuid, only: Option<Uuid>) -> DbResult
              COALESCE(e.passed_on, false) AS passed_on, \
              COALESCE(e.not_let_in, false) AS not_let_in, \
              COALESCE(e.seen, '{}') AS seen, COALESCE(e.sent, '{}') AS sent, \
-             COALESCE(e.visits, 0) AS visits, COALESCE(e.pictures, 0) AS pictures, e.last, \
+             COALESCE(e.visits, 0) AS visits, COALESCE(e.pictures, 0) AS pictures, \
+             COALESCE(e.files, 0) AS files, COALESCE(e.scanned, false) AS scanned, \
+             COALESCE(e.files_opened, '{}') AS files_opened, \
+             COALESCE(e.files_followed, '{}') AS files_followed, e.last, \
              r.at AS reported \
          FROM participations p \
          LEFT JOIN ( \
@@ -51,12 +61,20 @@ pub async fn went(pool: &PgPool, campaign: Uuid, only: Option<Uuid>) -> DbResult
                  bool_or(human AND kind = 'refused') AS not_let_in, \
                  array_agg(DISTINCT stage_id) FILTER (WHERE human AND on_page) AS seen, \
                  array_agg(DISTINCT stage_id) FILTER (WHERE kind = 'submitted') AS sent, \
-                 count(*) FILTER (WHERE NOT human AND kind <> 'opened') AS visits, \
+                 count(*) FILTER (WHERE NOT human AND kind IN ('visited', 'refused')) AS visits, \
                  count(*) FILTER (WHERE NOT human AND kind = 'opened') AS pictures, \
+                 count(*) FILTER (WHERE NOT human AND of_file) AS files, \
+                 bool_or(human AND kind = 'scanned') AS scanned, \
+                 array_agg(DISTINCT stage_id) FILTER (WHERE human AND of_file) AS files_opened, \
+                 array_agg(DISTINCT stage_id) \
+                     FILTER (WHERE human AND of_file AND kind <> 'attachment_opened') \
+                     AS files_followed, \
                  max(at) FILTER (WHERE human) AS last \
              FROM (SELECT person_id, kind, stage_id, mark, at, \
                      mark IS NULL OR mark = 'passed_on' AS human, \
-                     kind IN ('visited', 'active', 'submitted') AS on_page \
+                     kind IN ('visited', 'active', 'submitted') AS on_page, \
+                     kind IN ('attachment_opened', 'attachment_followed') \
+                         OR kind = 'scanned' AND stage_id <> campaign_id AS of_file \
                  FROM agent_events \
                  WHERE campaign_id = $1 AND NOT test AND opened_at IS NOT NULL \
                      AND problem IS NULL AND ($2::uuid IS NULL OR person_id = $2)) v \
@@ -123,6 +141,33 @@ pub async fn pages(pool: &PgPool, campaign: Uuid) -> DbResult<Vec<KnownPage>> {
                  jsonb_array_elements(v.content -> 'stages') WITH ORDINALITY x (t, place) \
              WHERE v.campaign_id = $1 \
          ) p ORDER BY number DESC NULLS FIRST, place",
+    )
+    .bind(campaign)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The email of a campaign, as it is or was.
+#[derive(Clone, Debug, FromRow)]
+pub struct KnownEmail {
+    pub html: String,
+    #[sqlx(json)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// The one of now, and after it those from before, the newest first.
+pub async fn emails(pool: &PgPool, campaign: Uuid) -> DbResult<Vec<KnownEmail>> {
+    Ok(sqlx::query_as(
+        "SELECT html, attachments FROM ( \
+             SELECT e.html, e.attachments, NULL::integer AS number \
+             FROM scenario_emails e JOIN scenarios s ON s.id = e.scenario_id \
+             WHERE s.campaign_id = $1 \
+             UNION ALL \
+             SELECT content -> 'email' ->> 'html', \
+                 COALESCE(content -> 'email' -> 'attachments', '[]'), number \
+             FROM campaign_versions \
+             WHERE campaign_id = $1 AND content -> 'email' ->> 'html' IS NOT NULL \
+         ) e ORDER BY number DESC NULLS FIRST",
     )
     .bind(campaign)
     .fetch_all(pool)

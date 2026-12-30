@@ -41,7 +41,8 @@ pub async fn tested_after(pool: &PgPool, campaign: Uuid, time: DateTime<Utc>) ->
     // Clocks of agents can be wrong.
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM agent_events WHERE campaign_id = $1 AND test \
-         AND kind IN ('opened', 'visited') AND received >= $2)",
+         AND kind IN ('opened', 'visited', 'scanned', 'attachment_opened', 'attachment_followed') \
+         AND received >= $2)",
     )
     .bind(campaign)
     .bind(time)

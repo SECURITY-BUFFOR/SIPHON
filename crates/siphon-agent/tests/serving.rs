@@ -19,7 +19,7 @@ use serde_json::json;
 use siphon_agent::store::Store;
 use siphon_agent::{Agent, Options, enroll};
 use siphon_core::reach::{self, Problem};
-use siphon_protocol::link::Token;
+use siphon_protocol::link::{Attached, Token};
 use siphon_protocol::message::{AgentMessage, Details, Event, EventKind, Report, ServerMessage};
 use siphon_protocol::rules::{ANSWERS_MAX, About, Handling, Known, REPEATS_MAX, Rule, Test, Then};
 use siphon_protocol::seal::{self, PrivateKey};
@@ -2018,6 +2018,91 @@ async fn the_picture_and_the_signal_say_nothing_else() {
         StatusCode::NOT_FOUND
     );
     assert_eq!(w.events().len(), 4);
+}
+
+/// The kinds of everything that happened, each with what it was about.
+fn about(w: &World) -> Vec<(EventKind, Uuid)> {
+    let events = w.events().into_iter();
+    events.map(|(e, _)| (e.kind, e.stage)).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_qr_code_leads_to_where_somebody_is() {
+    use EventKind::*;
+    let mut w = World::new().await;
+    let campaign = w.campaign().id;
+    let start = w.campaign().stages[0].id;
+    let login = format!("/{}/login", w.token);
+    let (status, to) = w.get(&w.token, "/code.html").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(to, format!("/{}/start", w.token));
+    w.send(&w.token, "/start", &[("answer", "yes")]).await;
+    assert_eq!(w.get(&w.token, "/code.html").await.1, login);
+    // Nobody scans it with a form.
+    assert_eq!(w.send(&w.token, "/code.html", &[]).await.1, login);
+    let noted = [(Scanned, campaign), (Submitted, start), (Scanned, campaign)];
+    assert_eq!(about(&w), noted);
+
+    // A phone is not in the office: the server learns why nobody saw the page.
+    w.only_from(&["192.0.2.0/24"]);
+    w.apply().await;
+    let (status, page) = w.get(&w.token, "/code.html").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let stranger = Token::random();
+    assert_eq!(w.get(&stranger, "/code.html").await, (status, page));
+    assert_eq!(
+        about(&w)[3..],
+        [(Scanned, campaign), (Refused, start)],
+        "{:?}",
+        about(&w)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_tells_that_it_was_opened_and_followed() {
+    use EventKind::*;
+    let mut w = World::new().await;
+    let start = w.campaign().stages[0].id;
+    let id = Uuid::new_v4();
+    let picture = format!("/{}", Attached::Picture(id).slug());
+    let link = format!("/{}", Attached::Link(id).slug());
+    let client = browser(w.port);
+    let answer = client.get(w.url(&w.token, &picture)).send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.headers()["content-type"], "image/png");
+    assert_eq!(answer.headers()["cache-control"], "no-store");
+    assert!(answer.bytes().await.unwrap().starts_with(b"\x89PNG\r\n"));
+    // Whether there is something is all that a program learns from the head.
+    let head = client.head(w.url(&w.token, &picture)).send().await.unwrap();
+    assert_eq!(head.status(), StatusCode::OK);
+    let (status, to) = w.get(&w.token, &link).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(to, format!("/{}/start", w.token));
+    let code = format!("/{}", Attached::Code(id).slug());
+    assert_eq!(w.get(&w.token, &code).await.1, to);
+    let noted = [
+        (AttachmentOpened, id),
+        (AttachmentFollowed, id),
+        (Scanned, id),
+    ];
+    assert_eq!(about(&w), noted);
+
+    // Files are opened anywhere, as emails are, and the pages stay closed.
+    w.only_from(&["192.0.2.0/24"]);
+    w.apply().await;
+    assert_eq!(w.get(&w.token, &picture).await.0, StatusCode::OK);
+    assert_eq!(w.get(&w.token, &link).await.0, StatusCode::NOT_FOUND);
+    let noted = [
+        (AttachmentOpened, id),
+        (AttachmentFollowed, id),
+        (Refused, start),
+    ];
+    assert_eq!(about(&w)[3..], noted);
+    for slug in [&picture, &link] {
+        let stranger = w.get(&Token::random(), slug).await;
+        assert_eq!(stranger, w.get(&Token::random(), "/start").await);
+    }
+    assert_eq!(w.events().len(), 6);
 }
 
 #[tokio::test(flavor = "multi_thread")]

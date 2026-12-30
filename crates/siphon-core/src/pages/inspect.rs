@@ -201,6 +201,8 @@ pub struct Reading {
     loading: Vec<(String, Range<usize>)>,
     /// The addresses of links, and whether they begin with something else than `{{ link }}`.
     links: Vec<(bool, Range<usize>)>,
+    /// The addresses of pictures that are a QR code and nothing else.
+    codes: Vec<((), Range<usize>)>,
     /// Start tags with placeholders, and the values in them that have quotation marks.
     tags: Vec<((), Range<usize>)>,
     quoted: Vec<((), Range<usize>)>,
@@ -301,6 +303,9 @@ impl Reading {
                 let name = value.trim_start().strip_prefix("{{");
                 let whole = name.is_some_and(|name| name.trim_start().starts_with(text::LINK));
                 self.links.push((!whole, place.clone()));
+            }
+            if tag == "img" && name == "src" && is_code(&value) {
+                self.codes.push(((), place.clone()));
             }
             let load = address::loads(tag, &name, &rel);
             match (load, address::read(&value, "")) {
@@ -821,13 +826,41 @@ fn around<'a, T>(list: &'a [(T, Range<usize>)], place: &Range<usize>) -> Option<
     (place.end <= of.end).then_some(what)
 }
 
+/// Whether the address of a picture stands for the QR code of a person.
+pub fn is_code(address: &str) -> bool {
+    let name = address.trim().strip_prefix("{{");
+    let name = name.and_then(|name| name.strip_suffix("}}"));
+    name.is_some_and(|name| name.trim() == text::QR_CODE)
+}
+
+/// Where a QR code stands in the text, and not as the address of a picture.
+pub fn codes_in_text(html: &str) -> Vec<Range<usize>> {
+    let all = text::placeholders(html).into_iter();
+    let codes: Vec<_> = all.filter(|(_, name)| *name == text::QR_CODE).collect();
+    if codes.is_empty() {
+        return Vec::new();
+    }
+    let r = read(html);
+    let places = codes.into_iter().map(|(place, _)| place);
+    places
+        .filter(|place| {
+            around(&r.tags, place).is_none()
+                && around(&r.raw_places, place).is_none()
+                && around(&r.comments, place).is_none()
+        })
+        .collect()
+}
+
 pub fn known(name: &str, kind: Kind) -> bool {
     let extra = |name: &str| extra_name(name).is_some_and(|plain| plain == name);
     text::PERSON.contains(&name)
         || text::COMPANY.contains(&name)
         || match kind {
             Kind::Page => name == text::MESSAGE,
-            Kind::Email => name == text::LINK || name.strip_prefix(text::EXTRA).is_some_and(extra),
+            Kind::Email => {
+                [text::LINK, text::QR_CODE].contains(&name)
+                    || name.strip_prefix(text::EXTRA).is_some_and(extra)
+            }
         }
 }
 
@@ -887,6 +920,16 @@ pub fn wrong_placeholders(r: &Reading, html: &str, kind: Kind) -> Vec<(usize, St
             wrong.push((place.start, text));
             continue;
         }
+        if kind == Kind::Email && name == text::QR_CODE {
+            let is_right = around(&r.codes, &place).is_some()
+                || (bare.is_none() && around(&r.tags, &place).is_none());
+            if !is_right {
+                let text = "“qrcode” is a picture. It works in text and as the whole address of \
+                            a picture, as in <img src=\"{{ qrcode }}\">.";
+                wrong.push((place.start, text.into()));
+            }
+            continue;
+        }
         let company = text::COMPANY.contains(&name);
         let text = match bare {
             Some(bare) if known(name, kind) && !company => format!(
@@ -905,7 +948,7 @@ pub fn wrong_placeholders(r: &Reading, html: &str, kind: Kind) -> Vec<(usize, St
 pub fn unknown(name: &str, kind: Kind) -> String {
     let more = match kind {
         Kind::Page => "",
-        Kind::Email => ", and link, and extra.… for any other column of a list",
+        Kind::Email => ", and link and qrcode, and extra.… for any other column of a list",
     };
     format!(
         "The placeholder “{name}” is not known. There are {} and {}{more}.",

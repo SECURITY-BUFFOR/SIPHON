@@ -8,7 +8,6 @@ use chrono::{DateTime, TimeDelta, Utc};
 use lettre::Address;
 use serde_json::json;
 use siphon_db::sending::{self as db, Next, Seen, Settled};
-use siphon_protocol::link;
 use siphon_protocol::text;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -18,7 +17,7 @@ use crate::audit::Event;
 use crate::campaigns::Campaign;
 use crate::campaigns::participants::Participant;
 use crate::companies::Company;
-use crate::emails::{self, Values};
+use crate::emails::{self, Links, Values};
 use crate::engagements::{self, Engagement};
 use crate::letter::{self, Letter, Prepared};
 use crate::scenarios::{self, aside};
@@ -438,9 +437,8 @@ async fn compose(
     who: Participant,
 ) -> Result<Outgoing, ApiError> {
     let origin = c.link_origin.as_deref().unwrap_or_default();
-    let to = |place: &str| format!("{origin}/{}/{place}", who.token());
-    let link = to(&ready.slug);
-    let picture = c.settings.picture.then(|| to(link::PICTURE));
+    let links = Links::of(format!("{origin}/{}/{}", who.token(), ready.slug));
+    let picture = c.settings.picture;
     let person = &who.person;
     let name = person.value("full_name").unwrap_or_default();
     let (from, to) = (sender.mailbox()?, letter::mailbox(&name, &person.email)?);
@@ -455,11 +453,11 @@ async fn compose(
             to,
             mark: mark.as_ref(),
             headers: &headers,
-            picture: picture.as_deref(),
+            picture,
         };
         let values = Values {
             person: values,
-            link: &link,
+            links: &links,
         };
         let message = prepared.compose(&values, letter)?.formatted();
         Ok(Outgoing {

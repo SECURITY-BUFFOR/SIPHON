@@ -55,7 +55,10 @@ async fn the_numbers_agree_with_what_people_did() {
     assert_eq!(steps(&v), is(&expected));
     assert_eq!(v["to_decide"], 1);
     assert_eq!(v["finished"], 1);
-    assert_eq!(v["automatic"], json!({"visits": 2, "pictures": 1}));
+    assert_eq!(
+        v["automatic"],
+        json!({"visits": 2, "pictures": 1, "files": 0})
+    );
     assert_eq!(v["not_let_in"], 0);
     assert_eq!(v["passed_on"], 0);
     assert_eq!(v["reported"], 0);
@@ -101,6 +104,102 @@ async fn without_the_picture_nobody_guesses_who_opened_the_email() {
     s.w.sql("UPDATE campaigns SET picture = false").await;
     let titles: Vec<String> = steps(&s.numbers().await).into_iter().map(|s| s.0).collect();
     assert_eq!(titles[..2], ["Sent", "Clicked"]);
+}
+
+#[tokio::test]
+async fn files_and_qr_codes_have_numbers_of_their_own() {
+    let mut s = Sent::new().await;
+    // Without them nobody is asked to understand a nought.
+    let v = s.numbers().await;
+    assert_eq!(
+        (&v["scanned"], &v["attachments"]),
+        (&Value::Null, &json!([]))
+    );
+    let (invoice, list) = (Uuid::new_v4(), Uuid::new_v4());
+    s.w.sql(&format!(
+        "UPDATE scenario_emails SET html = html || '<img src=\"{{{{ qrcode }}}}\">', attachments = \
+         '[{{\"id\": \"{invoice}\", \"kind\": \"docx\", \"name\": \"Invoice.docx\"}}, \
+           {{\"id\": \"{list}\", \"kind\": \"pdf\", \"name\": \"List.pdf\"}}]'"
+    ))
+    .await;
+    let v = s.numbers().await;
+    assert_eq!(v["scanned"], 0);
+
+    let phone = |did: Did| Did {
+        ip: "203.0.113.77".into(),
+        program: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 \
+                  (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
+            .into(),
+        ..did
+    };
+    let campaign = s.w.campaign_id();
+    s.arrives(&[
+        // Somebody at their desk, and then with their phone.
+        s.did("visited", 0, s.questions, 900),
+        phone(s.did("scanned", 0, campaign, 1000)),
+        phone(s.did("visited", 0, s.questions, 1001)),
+        s.did("attachment_opened", 1, invoice, 1100),
+        s.did("attachment_opened", 1, invoice, 1200),
+        s.did("attachment_followed", 1, invoice, 1210),
+        s.did("visited", 1, s.questions, 1211),
+        // The picture was not loaded, and still the file was open.
+        s.did("opened", 2, campaign, 1290),
+        phone(s.did("scanned", 2, list, 1300)),
+        phone(s.did("refused", 2, s.questions, 1301)),
+        // A gateway opens everything that comes with an email.
+        s.did("attachment_opened", 3, invoice, 4),
+    ])
+    .await;
+    let v = s.numbers().await;
+    // Whoever scanned the code in a file has it open, and scanned one.
+    assert_eq!(v["scanned"], 2);
+    assert_eq!(v["opened_a_file"], 2);
+    assert_eq!(
+        v["attachments"],
+        json!([
+            {"id": invoice, "name": "Invoice.docx", "opened": 1, "followed": 1},
+            {"id": list, "name": "List.pdf", "opened": 1, "followed": 1},
+        ])
+    );
+    assert_eq!(
+        v["automatic"],
+        json!({"visits": 0, "pictures": 0, "files": 1})
+    );
+    assert_eq!((&v["passed_on"], &v["not_let_in"]), (&json!(0), &json!(1)));
+    // Whoever has a file open has the email open.
+    assert_eq!(steps(&v)[1..3], is(&[("Opened", 3), ("Clicked", 2)]));
+
+    for (step, expected) in [("scanned", 2), ("opened_a_file", 2)] {
+        assert_eq!(s.found(&format!("step={step}")).await.len(), expected);
+    }
+    let texts = |v: &Value| -> Vec<String> {
+        let all = v["timeline"].as_array().unwrap().iter();
+        all.map(|t| text(&t["text"])).collect()
+    };
+    let one = s.person(1).await;
+    assert_eq!(
+        texts(&one)[1..4],
+        [
+            "Attachment “Invoice.docx” opened",
+            "Attachment “Invoice.docx” opened",
+            "Link in the attachment “Invoice.docx” used",
+        ]
+    );
+    let first = s.person(0).await;
+    assert_eq!(texts(&first)[2], "QR code scanned");
+    let third = s.person(2).await;
+    assert_eq!(
+        texts(&third)[2],
+        "QR code in the attachment “List.pdf” scanned"
+    );
+    // What people did with a file counts, whatever became of it.
+    s.w.sql("UPDATE scenario_emails SET attachments = '[]'")
+        .await;
+    let v = s.numbers().await;
+    assert_eq!(
+        v["attachments"],
+        json!([{"id": null, "name": "an attachment that is gone", "opened": 2, "followed": 2}])
+    );
 }
 
 #[tokio::test]

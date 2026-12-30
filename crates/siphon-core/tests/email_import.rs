@@ -48,7 +48,7 @@ fn says(changed: &[String], parts: &[&str]) -> bool {
 
 /// What is wrong, as "part line: text".
 fn wrong(subject: &str, html: &str, text: &str) -> Vec<String> {
-    let found = email::check(subject, html, text).into_iter();
+    let found = email::check(subject, html, text, false).into_iter();
     found
         .map(|p| format!("{:?} {}: {}", p.part, p.line, p.text))
         .collect()
@@ -498,7 +498,7 @@ fn large_and_strange_emails_do_not_take_long() {
     let _ = email::point_links(&many);
     let _ = email::as_text(&many);
     let _ = email::links(&many);
-    let _ = email::check("Hi", &many, &"{{".repeat(200_000));
+    let _ = email::check("Hi", &many, &"{{".repeat(200_000), false);
     let deep = format!(
         "Subject: x\r\nContent-Type: multipart/mixed; boundary=\"a\"\r\n\r\n{}",
         "--a\r\nContent-Type: multipart/mixed; boundary=\"a\"\r\n\r\n".repeat(20_000)
@@ -511,7 +511,7 @@ fn large_and_strange_emails_do_not_take_long() {
 fn linked_styles_are_named_because_no_mail_program_reads_them() {
     let problems = |head: &str| {
         let html = format!("{head}\n<a href=\"{{{{ link }}}}\">Open</a>");
-        email::check("Rules", &html, "")
+        email::check("Rules", &html, "", false)
     };
     let found = problems("<p>x</p>\n<link rel=\"StyleSheet\" href=\"a.css\">");
     assert_eq!(found.len(), 1, "{found:?}");
@@ -718,7 +718,7 @@ fn comments_in_comments_do_not_take_long() {
     let many = "<!--[if mso]><b title=\"x\">x</b><![endif]-->".repeat(20_000);
     let mixed = "<!--[if mso]><noscript>".repeat(20_000);
     for html in [format!("{open}x-->"), open, many, mixed] {
-        let _ = email::check("Hi", &html, "");
+        let _ = email::check("Hi", &html, "", false);
         let _ = email::links(&html);
         let _ = sent(&html);
     }

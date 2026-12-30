@@ -13,7 +13,7 @@ use crate::headers::{self, Header};
 use crate::page_files::{self, Owner};
 use crate::pages::{self, Attached, Brand};
 use crate::scenarios::{aside, brand};
-use crate::{ApiError, AppContext};
+use crate::{ApiError, AppContext, code};
 
 /// Who writes to whom.
 pub struct Letter<'a> {
@@ -23,8 +23,8 @@ pub struct Letter<'a> {
     pub mark: Option<&'a Header>,
     /// Those of the sender.
     pub headers: &'a [Header],
-    /// The address of the invisible picture that tells when the email is opened.
-    pub picture: Option<&'a str>,
+    /// Whether it has the invisible picture that tells when it is opened.
+    pub picture: bool,
 }
 
 /// An email that only lacks what is different for everybody. It is made once.
@@ -32,6 +32,8 @@ pub struct Prepared {
     content: EmailContent,
     html: String,
     pictures: Vec<SinglePart>,
+    /// It has a QR code, which is different for everybody.
+    has_code: bool,
     brand: Brand,
 }
 
@@ -61,6 +63,7 @@ impl Prepared {
             let pictures = attached.into_iter().map(picture);
             Ok(Self {
                 pictures: pictures.collect::<Result<_, _>>()?,
+                has_code: emails::has_code(&html),
                 content,
                 html,
                 brand,
@@ -71,18 +74,27 @@ impl Prepared {
 
     /// The whole email as one person gets it.
     pub fn compose(&self, values: &Values<'_>, letter: Letter<'_>) -> Result<Message, ApiError> {
-        let done = emails::fill(&self.content, &self.html, &self.brand, values);
-        let html = SinglePart::html(match letter.picture {
-            Some(address) => with_picture(done.html, address),
-            None => done.html,
+        let code = self.has_code.then(|| Attached {
+            id: format!("code@{}", random_hex(8)),
+            name: "qrcode.png".into(),
+            content_type: "image/png".into(),
+            data: code::png(&values.links.code()),
         });
+        let shown = code.as_ref().map(|c| format!("cid:{}", c.id));
+        let shown = shown.unwrap_or_default();
+        let done = emails::fill(&self.content, &self.html, &self.brand, values, &shown);
+        let html = SinglePart::html(match letter.picture {
+            true => with_picture(done.html, &values.links.picture()),
+            false => done.html,
+        });
+        let code = code.map(picture).transpose()?;
+        let pictures: Vec<SinglePart> = self.pictures.iter().cloned().chain(code).collect();
         let both = MultiPart::alternative().singlepart(SinglePart::plain(done.text));
-        let body = if self.pictures.is_empty() {
+        let body = if pictures.is_empty() {
             both.singlepart(html)
         } else {
             let whole = MultiPart::related().singlepart(html);
-            let pictures = self.pictures.iter().cloned();
-            both.multipart(pictures.fold(whole, MultiPart::singlepart))
+            both.multipart(pictures.into_iter().fold(whole, MultiPart::singlepart))
         };
         // The library would name this computer in it.
         let id = format!("<{}@{}>", random_hex(16), letter.from.email.domain());

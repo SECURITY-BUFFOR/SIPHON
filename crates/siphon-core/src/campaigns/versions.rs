@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use siphon_db::campaigns as db;
-use siphon_db::emails::EmailContent;
+use siphon_db::emails::{Attachment, EmailContent};
 use uuid::Uuid;
 
 use super::Campaign;
@@ -62,6 +62,8 @@ struct KeptEmail {
     subject: String,
     html: String,
     text: String,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
     files: Vec<KeptFile>,
 }
 
@@ -111,6 +113,7 @@ pub async fn email_preview(
         html: email.html,
         text: email.text,
         report: None,
+        attachments: email.attachments,
     };
     emails::for_sample(content, files, brand).await
 }

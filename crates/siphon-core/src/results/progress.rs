@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use siphon_db::Cipher;
 use siphon_db::progress::{self as db, GaveRow, WentRow};
 use siphon_protocol::rules::Handling;
+use siphon_protocol::text;
 use uuid::Uuid;
 
 use super::departments::{self, departments};
@@ -77,7 +78,14 @@ pub(crate) struct Pages {
     all: Vec<KnownPage>,
     /// Agents note the end at another website under the id of the campaign.
     end: Uuid,
+    /// The attachments of its email with their names, also those from before.
+    files: Vec<(Uuid, String)>,
+    /// There is or was a QR code in the email.
+    has_code: bool,
 }
+
+/// What became of an attachment that nobody knows any more.
+const GONE: &str = "an attachment that is gone";
 
 impl Pages {
     pub async fn of(ctx: &AppContext, c: &Campaign) -> Result<Self, ApiError> {
@@ -125,10 +133,29 @@ impl Pages {
                 there: !row.before,
             });
         }
+        let mut files: Vec<(Uuid, String)> = Vec::new();
+        let mut has_code = false;
+        for email in db::emails(&ctx.db.pool, c.id).await? {
+            let mut names = text::placeholders(&email.html).into_iter();
+            has_code |= names.any(|(_, name)| name == text::QR_CODE);
+            for a in email.attachments {
+                if !files.iter().any(|(id, _)| *id == a.id) {
+                    files.push((a.id, a.name));
+                }
+            }
+        }
         Ok(Self {
             all: pages,
             end: c.id,
+            files,
+            has_code,
         })
+    }
+
+    /// The name of an attachment.
+    pub fn file(&self, id: Uuid) -> &str {
+        let file = self.files.iter().find(|(known, _)| *known == id);
+        file.map_or(GONE, |(_, name)| name)
     }
 
     pub fn name(&self, id: Uuid) -> &str {
@@ -174,8 +201,18 @@ impl Pages {
         pages.filter(|(_, questions): &(_, Vec<&str>)| !questions.is_empty())
     }
 
-    fn json(&self, id: Uuid) -> Value {
-        json!({"id": id, "name": self.name(id)})
+    /// The page or the attachment with which something of this kind happened.
+    pub fn of_event(&self, kind: &str, id: Uuid) -> &str {
+        match kind {
+            // The code in the email itself has the id of the campaign.
+            "scanned" if id == self.end => "",
+            "scanned" | "attachment_opened" | "attachment_followed" => self.file(id),
+            _ => self.name(id),
+        }
+    }
+
+    fn json(&self, kind: &str, id: Uuid) -> Value {
+        json!({"id": id, "name": self.of_event(kind, id)})
     }
 }
 
@@ -275,13 +312,18 @@ impl Went {
         let w = &self.row;
         match step {
             // An email whose link was opened arrived, whatever the mail server said.
-            Step::Sent => w.sending == "sent" || w.opened || w.clicked || w.not_let_in,
-            Step::Opened => w.opened || w.clicked,
+            Step::Sent => w.sending == "sent" || self.did(Step::Opened) || w.not_let_in,
+            Step::Opened => w.opened || w.clicked || w.scanned || self.opened_a_file(),
             Step::Clicked => w.clicked,
             Step::Answered(page) => w.sent.contains(&page),
             Step::Password => !self.gave.is_empty(),
             Step::Real => self.verdict() == Some(Verdict::Real),
         }
+    }
+
+    /// An attachment. Not all programs load the picture in it, so its link counts as well.
+    pub fn opened_a_file(&self) -> bool {
+        !self.row.files_opened.is_empty()
     }
 
     /// One real password is enough.
@@ -424,6 +466,39 @@ pub(crate) fn page_counts(all: &[Went], pages: &Pages) -> Vec<PageCount> {
     shown.collect()
 }
 
+#[derive(Serialize)]
+pub(crate) struct FileCount {
+    /// `None` for all together that nobody knows any more.
+    pub id: Option<Uuid>,
+    pub name: String,
+    pub opened: usize,
+    /// Those who used the link or the QR code in it.
+    pub followed: usize,
+}
+
+/// The attachments. Whoever has a link can make up as many ids as they like, so what is not known
+/// is counted together.
+pub(crate) fn file_counts(all: &[Went], pages: &Pages) -> Vec<FileCount> {
+    let count = |id: Option<Uuid>, name: &str| {
+        let is_it = |f: &Uuid| match id {
+            Some(id) => *f == id,
+            None => !pages.files.iter().any(|(known, _)| known == f),
+        };
+        let people = |of: fn(&WentRow) -> &Vec<Uuid>| {
+            all.iter().filter(|w| of(&w.row).iter().any(is_it)).count()
+        };
+        FileCount {
+            id,
+            name: name.into(),
+            opened: people(|w| &w.files_opened),
+            followed: people(|w| &w.files_followed),
+        }
+    };
+    let known = pages.files.iter().map(|(id, name)| count(Some(*id), name));
+    let gone = Some(count(None, GONE)).filter(|c| c.opened > 0);
+    known.chain(gone).collect()
+}
+
 fn numbers(all: &[Went], c: &Campaign, pages: &Pages, names: &HashMap<Uuid, String>) -> Value {
     let count = |of: &dyn Fn(&Went) -> bool| all.iter().filter(|w| of(w)).count();
     let steps = Step::all(c, pages)
@@ -437,9 +512,14 @@ fn numbers(all: &[Went], c: &Campaign, pages: &Pages, names: &HashMap<Uuid, Stri
         "reported": count(&|w| w.row.reported.is_some()),
         "passed_on": count(&|w| w.row.passed_on),
         "not_let_in": count(&|w| w.row.not_let_in),
+        // Only of an email that has or had one.
+        "scanned": Some(count(&|w| w.row.scanned)).filter(|n| pages.has_code || *n > 0),
+        "opened_a_file": count(&Went::opened_a_file),
+        "attachments": file_counts(all, pages),
         "automatic": {
             "visits": all.iter().map(|w| w.row.visits).sum::<i64>(),
             "pictures": all.iter().map(|w| w.row.pictures).sum::<i64>(),
+            "files": all.iter().map(|w| w.row.files).sum::<i64>(),
         },
         "pages": page_counts(all, pages),
         "departments": departments(all),
@@ -530,6 +610,8 @@ fn test_for(step: &str, steps: &[Step]) -> Option<Test> {
         "reported" => Box::new(|w| w.row.reported.is_some()),
         "passed_on" => Box::new(|w| w.row.passed_on),
         "not_let_in" => Box::new(|w| w.row.not_let_in),
+        "scanned" => Box::new(|w| w.row.scanned),
+        "opened_a_file" => Box::new(Went::opened_a_file),
         _ => return None,
     })
 }
@@ -579,7 +661,8 @@ pub(crate) fn sent_line(sending: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-fn line(kind: &str, page: &str) -> String {
+/// `page` is what [`Pages::of_event`] says, and `of_email` whether it was no file.
+fn line(kind: &str, page: &str, of_email: bool) -> String {
     match kind {
         "opened" => "Email opened".into(),
         "visited" => format!("“{page}” opened"),
@@ -588,6 +671,10 @@ fn line(kind: &str, page: &str) -> String {
         "active" => format!("Moved or typed on “{page}”"),
         "asked_again" => format!("“{page}” asked again"),
         "finished" => "Reached the end".into(),
+        "scanned" if of_email => "QR code scanned".into(),
+        "scanned" => format!("QR code in the attachment “{page}” scanned"),
+        "attachment_opened" => format!("Attachment “{page}” opened"),
+        "attachment_followed" => format!("Link in the attachment “{page}” used"),
         other => other.into(),
     }
 }
@@ -608,7 +695,7 @@ fn typed(f: &db::FormRow, cipher: &Cipher, pages: &Pages) -> Result<Value, ApiEr
     });
     Ok(json!({
         "at": f.at,
-        "stage": pages.json(f.stage),
+        "stage": pages.json("submitted", f.stage),
         "answers": shown.collect::<Vec<_>>(),
     }))
 }
@@ -653,9 +740,9 @@ pub(crate) async fn whole(
                 "kind": h.kind,
                 "text": match h.kind == "visited" && h.stage == c.id {
                     true => "Link opened again after the end".into(),
-                    false => line(&h.kind, pages.name(h.stage)),
+                    false => line(&h.kind, pages.of_event(&h.kind, h.stage), h.stage == c.id),
                 },
-                "stage": pages.json(h.stage),
+                "stage": pages.json(&h.kind, h.stage),
                 "ip": origin.as_ref().map(|o| &o.ip),
                 "country": origin.as_ref().and_then(|o| o.country.as_ref()),
                 "program": origin.as_ref().map(|o| programs::name(&o.user_agent)),
