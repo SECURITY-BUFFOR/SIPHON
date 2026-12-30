@@ -459,7 +459,7 @@ fn office_files_need_no_more_than_a_name() {
         }
         (a.qrcode, a.logo) = (false, false);
         assert_eq!(
-            attachments::check(&[a.clone()], &Files::new()),
+            attachments::check(&[a.clone()], Some(&Files::new())),
             [],
             "{kind:?}"
         );
@@ -622,7 +622,7 @@ fn an_invitation_is_on_a_working_day() {
 
 /// What is wrong with one attachment.
 fn wrong_with(a: Attachment) -> Vec<String> {
-    let found = attachments::check(&[a], &Files::new()).into_iter();
+    let found = attachments::check(&[a], Some(&Files::new())).into_iter();
     found
         .map(|p| {
             assert_eq!(
@@ -697,7 +697,7 @@ fn an_email_has_a_few_attachments() {
             ..attachment(Docx)
         })
         .collect();
-    let check = |all: &[Attachment]| attachments::check(all, &Files::new());
+    let check = |all: &[Attachment]| attachments::check(all, Some(&Files::new()));
     assert_eq!(check(&all[..5]), []);
     let found = check(&all);
     assert_eq!(found.len(), 1, "{found:?}");
@@ -802,7 +802,7 @@ fn own(name: &str, data: Vec<u8>) -> (Attachment, Files) {
 
 fn made_of(name: &str, data: Vec<u8>) -> Made {
     let (a, files) = own(name, data);
-    assert_eq!(attachments::check(&[a.clone()], &files), []);
+    assert_eq!(attachments::check(&[a.clone()], Some(&files)), []);
     made_for(&a, &files, &acme())
 }
 
@@ -1233,7 +1233,7 @@ fn files_that_do_more_are_refused() {
 #[test]
 fn a_file_that_is_gone_or_changed_is_a_problem() {
     let (a, files) = own("7.docx", word_with("<w:p/>", &[]));
-    let check = |files: &Files| attachments::check(&[a.clone()], files);
+    let check = |files: &Files| attachments::check(&[a.clone()], Some(files));
     assert_eq!(check(&files), []);
     assert!(check(&Files::new())[0].text.contains("Upload it again"));
     let broken = [(a.file.clone(), file("7.docx", b"PK".to_vec()))].into();

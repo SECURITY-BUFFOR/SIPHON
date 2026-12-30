@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use siphon_core::{ApiError, AppContext, emails};
 
 use super::scenarios::{query, reach, read_new_file, read_upload};
-use super::support::{created, file_response, no_content, object, parse_id};
+use super::support::{created, download, file_response, no_content, object, parse_id};
 use crate::error::ApiResult;
 use crate::extract::{ApiJson, AuthUser};
 
@@ -79,6 +79,18 @@ pub async fn preview(
 ) -> ApiResult<Json<Value>> {
     let (s, place) = reach(&ctx, &auth, &id).await?;
     Ok(Json(emails::preview(&ctx, &place, &s).await?))
+}
+
+/// A file that comes with the email, as a made-up person would get it.
+pub async fn sample(
+    State(ctx): State<AppContext>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<Value>,
+) -> ApiResult<Response> {
+    let (s, place) = reach(&ctx, &auth, &id).await?;
+    let made = emails::sample_file(&ctx, &place, &s, object(body)?).await?;
+    Ok(download(&made.name, made.data))
 }
 
 pub async fn files(

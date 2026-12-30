@@ -200,12 +200,20 @@ const FILE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; sandbox";
 /// The content of a stored file. With `show` the browser may display it (images checked at the
 /// upload), otherwise it only downloads it, as plain bytes.
 pub fn file_response(file: &StoredFile, data: Vec<u8>, show: bool) -> Response {
-    let (content_type, disposition) = if show {
-        (file.content_type.as_str(), "inline")
+    if show {
+        answer(&file.name, &file.content_type, "inline", data)
     } else {
-        ("application/octet-stream", "attachment")
-    };
-    let name = urlencoding::encode(&file.name);
+        download(&file.name, data)
+    }
+}
+
+/// A file that a browser only downloads.
+pub fn download(name: &str, data: Vec<u8>) -> Response {
+    answer(name, "application/octet-stream", "attachment", data)
+}
+
+fn answer(name: &str, content_type: &str, disposition: &str, data: Vec<u8>) -> Response {
+    let name = urlencoding::encode(name);
     (
         [
             (header::CONTENT_TYPE, content_type.to_string()),

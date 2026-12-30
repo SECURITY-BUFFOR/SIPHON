@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use siphon_protocol::rules::Handling;
 
+use crate::attachments;
+
 pub(crate) mod address;
 pub mod bundle;
 mod clean;
@@ -33,7 +35,7 @@ pub const FILE_MAX: usize = 2 * MB;
 pub const FILES_MAX: usize = 200;
 /// All files of a page together, in bytes.
 pub const FILES_SIZE_MAX: usize = 10 * MB;
-/// All pictures of an email together, in bytes. Mail servers often refuse emails over 10 MB.
+/// All files of an email together, in bytes. Mail servers often refuse emails over 10 MB.
 pub const EMAIL_FILES_SIZE_MAX: usize = 5 * MB;
 /// A page with everything in it, in bytes.
 pub const FINISHED_MAX: usize = 10 * MB;
@@ -63,6 +65,15 @@ impl Kind {
         match self {
             Self::Page => "page",
             Self::Email => "email",
+        }
+    }
+
+    /// One file with this path, in bytes. Those that somebody made for an attachment are larger
+    /// than pictures.
+    pub fn file_max(self, path: &str) -> usize {
+        match self {
+            Self::Email if attachments::is_own(path) => EMAIL_FILES_SIZE_MAX,
+            _ => FILE_MAX,
         }
     }
 

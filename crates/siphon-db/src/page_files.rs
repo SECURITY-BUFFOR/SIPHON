@@ -141,6 +141,26 @@ pub(crate) async fn remove(tx: &mut PgConnection, of: Owner) -> DbResult<Vec<Str
     forget(tx, &files).await
 }
 
+/// The same for the files with these paths.
+pub(crate) async fn remove_paths(
+    tx: &mut PgConnection,
+    of: Owner,
+    paths: &[String],
+) -> DbResult<Vec<String>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (table, column) = of.files();
+    let sql =
+        format!("DELETE FROM {table} WHERE {column} = $1 AND path = ANY($2) RETURNING file_id");
+    let files: Vec<Uuid> = sqlx::query_scalar(&sql)
+        .bind(of.id())
+        .bind(paths)
+        .fetch_all(&mut *tx)
+        .await?;
+    forget(tx, &files).await
+}
+
 /// The same for one file.
 async fn remove_one(tx: &mut PgConnection, of: Owner, id: Uuid) -> DbResult<Vec<String>> {
     let (table, column) = of.files();

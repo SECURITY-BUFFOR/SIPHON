@@ -532,6 +532,17 @@ impl Client {
         bytes
     }
 
+    /// POST with a JSON body, for answers that are files.
+    pub async fn post_for_file(
+        &mut self,
+        path: &str,
+        body: Value,
+    ) -> (StatusCode, Vec<u8>, HeaderMap) {
+        let json = [("content-type", "application/json")];
+        let body = body.to_string().into_bytes();
+        self.send(Method::POST, path, body, &json).await
+    }
+
     pub async fn delete(&mut self, path: &str) -> (StatusCode, Value) {
         let (s, v, _) = self.call(Method::DELETE, path, None, &[]).await;
         (s, v)

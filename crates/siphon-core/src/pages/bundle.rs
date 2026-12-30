@@ -448,7 +448,7 @@ fn beside(
     // Before anything of them is copied.
     let sizes = paths
         .iter()
-        .map(|path| (path.to_string(), all[*path].len()));
+        .map(|path| (path[folder.len()..].to_string(), all[*path].len()));
     fit(sizes, kind)?;
     let size = paths.iter().map(|path| all[*path].len()).sum();
     *room = room.checked_sub(size).ok_or_else(too_large)?;

@@ -8,7 +8,6 @@ use chrono::{DateTime, TimeDelta, Utc};
 use lettre::Address;
 use serde_json::json;
 use siphon_db::sending::{self as db, Next, Seen, Settled};
-use siphon_protocol::text;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -247,13 +246,6 @@ impl Worker {
         let Some(first) = pages.into_iter().next() else {
             return Ok(Err("The campaign has no page any more.".into()));
         };
-        let parts = [
-            &email.content.subject,
-            &email.content.html,
-            &email.content.text,
-        ];
-        let names = parts.into_iter().flat_map(|part| text::placeholders(part));
-        let names = names.map(|(_, name)| name.to_string()).collect();
         let company = siphon_db::companies::get(pool, e.company_id).await?;
         let company = Company::try_from(company.ok_or_else(gone)?)?;
         let prepared = match Prepared::of(ctx, email, &company).await {
@@ -270,8 +262,8 @@ impl Worker {
         let ready = Ready {
             updated,
             since: Instant::now(),
+            names: prepared.names(),
             prepared,
-            names,
             slug: first.slug,
         };
         self.failing.remove(&c.id);
@@ -445,6 +437,7 @@ async fn compose(
     let known = |name: &String| (name.clone(), person.value(name).unwrap_or_default());
     let values: BTreeMap<String, String> = ready.names.iter().map(known).collect();
     let prepared = ready.prepared.clone();
+    let zone = e.scope.time_zone;
     let (mark, headers) = (e.mark.clone(), sender.headers().to_vec());
     aside(move || {
         let addresses = (from.email.clone(), to.email.clone());
@@ -454,6 +447,7 @@ async fn compose(
             mark: mark.as_ref(),
             headers: &headers,
             picture,
+            zone,
         };
         let values = Values {
             person: values,

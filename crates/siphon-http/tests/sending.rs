@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Days, Utc};
 use http::StatusCode;
+use mail_parser::{MessageParser, MimeHeaders};
 use serde_json::{Value, json};
 use siphon_core::{AppContext, sending};
 use siphon_db::sqlx;
@@ -168,6 +169,57 @@ async fn everybody_gets_an_email_with_their_own_link() {
             .await,
         3
     );
+    w.quiet().await;
+}
+
+#[tokio::test]
+async fn everybody_gets_files_of_their_own() {
+    let mut w = World::started(2).await;
+    let id = Uuid::new_v4();
+    let html = "<p>{{ first_name }}</p><a href=\"{{ link }}\">Go</a>";
+    let (own, path) = (
+        Uuid::new_v4(),
+        format!("attachments/{}.html", Uuid::new_v4()),
+    );
+    let email = format!("{}/email", w.copy);
+    let url = format!("{email}/files?path={path}");
+    let (status, v) = w.operator.upload(&url, "file", "a", html.as_bytes()).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let version = w.operator.get(&email).await.1["version"].clone();
+    let body = json!({"version": version, "attachments": [
+        {"id": id, "kind": "html", "name": "For {{ first_name }}", "title": "{{ last_name }}"},
+        {"id": own, "kind": "own", "name": "Own", "file": path},
+    ]});
+    let (status, v) = w.operator.put(&email, body).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let _sending = sending(&w.app.ctx);
+    let arrived = w.arrive(3).await;
+    let mut opened = BTreeSet::new();
+    for a in &arrived {
+        let email = MessageParser::default().parse(a.email.as_bytes());
+        let email = email.unwrap();
+        let link = links(&email.body_html(0).unwrap())
+            .into_iter()
+            .next()
+            .unwrap();
+        let base = &link[..link.rfind('/').unwrap()];
+        let all = email.attachments();
+        // The pictures in the email have an id.
+        let files: Vec<_> = all.filter(|p| p.content_id().is_none()).collect();
+        let text = |n: usize| String::from_utf8_lossy(files[n].contents()).into_owned();
+        assert!(text(0).contains(&format!("{base}/{id}.png")), "{}", text(0));
+        assert!(
+            text(1).contains(&format!("{base}/{own}.html")),
+            "{}",
+            text(1)
+        );
+        opened.insert(base.to_string());
+        if a.to == ["anna@acme.com"] {
+            assert_eq!(files[0].attachment_name(), Some("For Anna.html"));
+            assert!(text(1).contains("<p>Anna</p>"), "{}", text(1));
+        }
+    }
+    assert_eq!(opened.len(), 3);
     w.quiet().await;
 }
 

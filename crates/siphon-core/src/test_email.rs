@@ -135,17 +135,18 @@ pub(crate) async fn deliver(
     throttle::attempt(ctx, &throttle::TEST_EMAIL, &user.id.to_string()).await?;
 
     let mut person = person(user, own);
-    emails::name_columns(&email.content, &mut person);
     let letter = Letter {
         from: sender.mailbox()?,
         to: letter::mailbox(&user.name(), own)?,
         mark: e.mark.as_ref(),
         headers: sender.headers(),
         picture: what.picture,
+        zone: e.scope.time_zone,
     };
     let (from, to) = (letter.from.email.clone(), letter.to.email.clone());
     let own = own.to_string();
     let prepared = Prepared::of(ctx, email, &access.company).await?;
+    emails::name_columns(prepared.names(), &mut person);
     let values = Values {
         person,
         links: &what.links,

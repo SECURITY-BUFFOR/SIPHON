@@ -17,7 +17,7 @@ use super::clean::clean;
 use super::hidden::hides_itself;
 use super::inspect::{read, suggested, tidy};
 use super::render::not_too_long;
-use super::{FILE_MAX, FILES_MAX, File, Files, HTML_MAX, Kind, StageField, mail, megabytes, needs};
+use super::{FILES_MAX, File, Files, HTML_MAX, Kind, StageField, mail, megabytes, needs};
 use crate::ApiError;
 
 /// A ZIP, in bytes.
@@ -176,11 +176,12 @@ pub fn sizes(files: &Files) -> impl Iterator<Item = (String, usize)> {
 pub fn fit(files: impl Iterator<Item = (String, usize)>, kind: Kind) -> Result<(), ApiError> {
     let (mut count, mut all) = (0, 0);
     for (path, size) in files {
-        if size > FILE_MAX {
+        let max = kind.file_max(&path);
+        if size > max {
             return Err(ApiError::bad_request(format!(
                 "{path} has {}. A file can have up to {}: make it smaller.",
                 megabytes(size),
-                megabytes(FILE_MAX)
+                megabytes(max)
             )));
         }
         count += 1;
@@ -194,7 +195,7 @@ pub fn fit(files: impl Iterator<Item = (String, usize)>, kind: Kind) -> Result<(
     }
     if all > kind.files_size_max() {
         return Err(ApiError::bad_request(format!(
-            "The files of this {} have {} together. They can have up to {}: make images smaller.",
+            "The files of this {} have {} together. They can have up to {}: make them smaller.",
             kind.name(),
             megabytes(all),
             megabytes(kind.files_size_max())

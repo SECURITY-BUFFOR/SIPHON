@@ -8,6 +8,7 @@ use chrono_tz::Tz;
 use siphon_db::emails::{Attachment, AttachmentKind};
 use siphon_protocol::link::Attached;
 use siphon_protocol::text;
+use uuid::Uuid;
 
 use crate::ApiError;
 use crate::emails::Values;
@@ -118,14 +119,67 @@ fn file_name(name: &str, ending: &str) -> String {
     }
 }
 
-/// An attachment as it is stored: its name has its ending.
+/// An attachment as it is stored: its name has its ending, and it has only what its kind needs.
 pub(crate) fn tidy(mut a: Attachment) -> Attachment {
     a.name = a.name.trim().to_string();
+    if a.kind == AttachmentKind::Own {
+        a.logo = false;
+        for text in [&mut a.title, &mut a.text, &mut a.button] {
+            text.clear();
+        }
+    } else {
+        a.file.clear();
+    }
+    if a.kind != AttachmentKind::Ics {
+        a.time.clear();
+        (a.days, a.minutes) = (0, 0);
+    }
     let end = format!(".{}", ending(&a));
     if !a.name.is_empty() && end != "." && !a.name.to_lowercase().ends_with(&end) {
         a.name += &end;
     }
     a
+}
+
+/// Where a file is stored that somebody made for an attachment, with an id as its name.
+const FOLDER: &str = "attachments/";
+
+/// Whether a file of an email is one that somebody made for an attachment.
+pub(crate) fn is_own(path: &str) -> bool {
+    let name = path.strip_prefix(FOLDER);
+    let name = name.and_then(|name| name.rsplit_once('.'));
+    name.is_some_and(|(id, _)| id.parse::<Uuid>().is_ok())
+}
+
+/// The files that somebody made for these.
+pub(crate) fn own_files(all: &[Attachment]) -> BTreeSet<&str> {
+    let own = all.iter().filter(|a| a.kind == AttachmentKind::Own);
+    own.map(|a| a.file.as_str()).collect()
+}
+
+/// What an attachment tells about whoever has it.
+pub(crate) fn tells(a: &Attachment, files: &Files) -> Option<Tells> {
+    if a.kind == AttachmentKind::Own {
+        let own = own::of_file(&a.file, files.get(&a.file)).ok()?;
+        return Some(own.tells());
+    }
+    let has_link = !a.button.trim().is_empty()
+        || text::placeholders(&a.text)
+            .iter()
+            .any(|(_, name)| *name == text::LINK);
+    Some(Tells {
+        opened: !matches!(a.kind, AttachmentKind::Pdf | AttachmentKind::Ics),
+        // An invitation always has it.
+        link: has_link || a.kind == AttachmentKind::Ics,
+        code: a.qrcode,
+    })
+}
+
+/// Notes which files of their own have a QR code.
+pub(crate) fn note_codes(all: &mut [Attachment], files: &Files) {
+    for a in all.iter_mut().filter(|a| a.kind == AttachmentKind::Own) {
+        a.qrcode = tells(a, files).is_some_and(|tells| tells.code);
+    }
 }
 
 // ---- making them ----
@@ -223,8 +277,9 @@ pub(crate) fn placeholders(all: &[Attachment]) -> BTreeSet<String> {
 
 // ---- problems ----
 
-/// Everything that stops somebody from saving an email with these files.
-pub fn check(all: &[Attachment], files: &Files) -> Vec<Problem> {
+/// Everything that stops somebody from saving an email with these attachments. Without the `files`
+/// of the email, nothing is said about what is in them.
+pub fn check(all: &[Attachment], files: Option<&Files>) -> Vec<Problem> {
     let mut found = Vec::new();
     let mut about = |a: Option<&Attachment>, text: String| {
         found.push(Problem {
@@ -293,7 +348,7 @@ fn wrong_in_text(part: &str, text: &str, max: usize) -> Option<String> {
     })
 }
 
-fn wrong_in(a: &Attachment, files: &Files) -> Vec<String> {
+fn wrong_in(a: &Attachment, files: Option<&Files>) -> Vec<String> {
     let mut wrong = Vec::new();
     if a.name.trim().is_empty() {
         wrong.push("Enter a name for the file.".into());
@@ -302,7 +357,9 @@ fn wrong_in(a: &Attachment, files: &Files) -> Vec<String> {
     if a.kind == AttachmentKind::Own {
         if a.file.is_empty() {
             wrong.push("Upload the file.".into());
-        } else if let Err(e) = own::of_file(&a.file, files.get(&a.file)) {
+        } else if let Some(files) = files
+            && let Err(e) = own::of_file(&a.file, files.get(&a.file))
+        {
             wrong.push(e.message());
         }
         return wrong;

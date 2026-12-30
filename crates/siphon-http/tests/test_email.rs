@@ -190,6 +190,74 @@ async fn a_test_email_arrives_whole() {
 }
 
 #[tokio::test]
+async fn attachments_are_made_for_whoever_gets_them() {
+    let mut w = World::new().await;
+    let (rules, visit, own) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let path = format!("attachments/{own}.svg");
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><text>{{ extra.desk }}</text>\
+               <a href=\"{{ link }}\"><text>Go</text></a></svg>";
+    let upload = format!("{}/email/files?path={path}", w.scenario);
+    let (status, v) = w
+        .operator
+        .upload(&upload, "file", "a", svg.as_bytes())
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    w.write(json!({"attachments": [
+        {"id": rules, "kind": "html", "name": "Żaneta {{ first_name }}", "title": "Rules",
+         "text": "For {{ last_name }}", "button": "Open", "qrcode": true},
+        {"id": visit, "kind": "ics", "name": "invite", "title": "Audit", "text": "",
+         "days": 1, "time": "10:00", "minutes": 30},
+        {"id": own, "kind": "own", "name": "Plan", "file": path},
+    ]}))
+    .await;
+
+    let arrived = w.sent().await;
+    let email = read(&arrived);
+    let whole = email.content_type().unwrap();
+    assert_eq!(whole.subtype(), Some("mixed"));
+    // What people read is as before.
+    assert!(email.body_html(0).unwrap().contains("Hello"));
+    assert!(email.body_text(0).unwrap().contains("Hello"));
+    let files: Vec<(&str, &str, String)> = email
+        .attachments()
+        .filter_map(|p| {
+            let kind = p.content_type()?.subtype()?;
+            let name = p.attachment_name()?;
+            let is_inside = p.content_id().is_some();
+            let text = String::from_utf8_lossy(p.contents()).into_owned();
+            (!is_inside).then_some((name, kind, text))
+        })
+        .collect();
+    let names: Vec<_> = files.iter().map(|(name, kind, _)| (*name, *kind)).collect();
+    assert_eq!(
+        names,
+        [
+            ("Żaneta Jan _b_.html", "html"),
+            ("invite.ics", "calendar"),
+            ("Plan.svg", "svg+xml")
+        ]
+    );
+    let (_, test) = w.operator.get(&format!("{}/test", w.address)).await;
+    let link = test["link"].as_str().unwrap();
+    let base = &link[..link.rfind('/').unwrap()];
+    let (html, ics, svg) = (&files[0].2, &files[1].2, &files[2].2);
+    assert!(html.contains("For Nowak"), "{html}");
+    for end in ["html", "png"] {
+        let address = format!("{base}/{rules}.{end}");
+        assert!(html.contains(&address), "{address}: {html}");
+    }
+    let unfolded = ics.replace("\r\n ", "");
+    assert!(unfolded.contains(&format!("{base}/{visit}.html")), "{ics}");
+    // Ten in the morning where the engagement is, by whoever sends it.
+    let begins = ["T080000Z", "T090000Z"].map(|time| ics.contains(time));
+    assert!(begins.contains(&true), "{ics}");
+    assert!(unfolded.contains("mailto:desk@acme-support.com"), "{ics}");
+    assert!(svg.contains("<text>desk</text>"), "{svg}");
+    assert!(svg.contains(&format!("{base}/{own}.html")), "{svg}");
+    assert!(svg.contains(&format!("{base}/{own}.png")), "{svg}");
+}
+
+#[tokio::test]
 async fn the_logo_of_the_company_is_inside() {
     let mut w = World::new().await;
     let logo = STANDARD

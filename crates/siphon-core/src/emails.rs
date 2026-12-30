@@ -1,15 +1,18 @@
 //! The email of a scenario: what people get before they see its pages.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use chrono::Utc;
+use chrono_tz::Tz;
 use serde_json::{Map, Value, json};
-use siphon_db::emails::{EmailContent, EmailRow};
+use siphon_db::emails::{Attachment, EmailContent, EmailRow, FilesOfEmail};
 use siphon_protocol::link::{self, Attached};
 use siphon_protocol::text;
 use uuid::Uuid;
 
+use crate::attachments::{self, Made, Reader, Ready};
 use crate::audit::{self, Event, Subject};
 use crate::blocks::{self, Around};
 use crate::files::{self, StoredFile};
@@ -27,6 +30,9 @@ pub type Email = EmailRow;
 const TEXT_MAX: usize = 200 * 1024;
 /// Where the link leads as long as there is no campaign.
 const SAMPLE_LINK: &str = "https://www.example.com/a1b2c3d4";
+
+/// Who writes as long as nobody has chosen a sender.
+const SAMPLE_SENDER: &str = "sender@example.com";
 
 /// Where everything leads that one person gets.
 #[derive(Clone, Debug)]
@@ -78,8 +84,11 @@ async fn existing(ctx: &AppContext, s: &Scenario) -> Result<Email, ApiError> {
     email.ok_or_else(|| ApiError::new(404, "This scenario has no email yet.", "not_found"))
 }
 
-fn problems(c: &EmailContent) -> Vec<Problem> {
-    email::check(&c.subject, &c.html, &c.text, !c.attachments.is_empty())
+/// Without the files nothing is said about what is in them.
+fn problems(c: &EmailContent, files: Option<&Files>) -> Vec<Problem> {
+    let mut found = email::check(&c.subject, &c.html, &c.text, !c.attachments.is_empty());
+    found.extend(attachments::check(&c.attachments, files));
+    found
 }
 
 pub(crate) fn not_too_long(text: &str) -> Result<(), ApiError> {
@@ -93,7 +102,7 @@ pub(crate) fn not_too_long(text: &str) -> Result<(), ApiError> {
 
 /// What stops a scenario with this email from being used.
 pub(crate) fn missing(email: &Email) -> Option<String> {
-    let count = problems(&email.content).len();
+    let count = problems(&email.content, None).len();
     let s = if count == 1 { "" } else { "s" };
     (count > 0).then(|| format!("The email has {count} problem{s}. Open it to see more."))
 }
@@ -115,6 +124,7 @@ async fn to_json(ctx: &AppContext, email: &Email) -> Result<Value, ApiError> {
     shown["html"] = json!(email.content.html);
     shown["text"] = json!(email.content.text);
     shown["report"] = json!(email.content.report);
+    shown["attachments"] = json!(email.content.attachments);
     shown["files"] = json!(page_files::list(ctx, Owner::Email(email.id)).await?);
     Ok(shown)
 }
@@ -166,6 +176,10 @@ fn read_content(old: &EmailContent, input: &mut Input) -> EmailContent {
             *to = new;
         }
     }
+    let message = "This must be a list of attachments.";
+    if let Some(new) = input.json::<Vec<Attachment>>("attachments", message) {
+        c.attachments = new.into_iter().map(attachments::tidy).collect();
+    }
     c
 }
 
@@ -198,7 +212,7 @@ async fn record(ctx: &AppContext, event: Event, place: &Place, s: &Scenario, mut
     audit::record(ctx, event, actor, Some(subject), details).await;
 }
 
-/// `{version, subject, html, text}`. Without a version it is the first email of the scenario, and
+/// `{version, subject, html, text, attachments}`. Without a version it is the first email of the scenario, and
 /// what is not given is made up.
 pub async fn save(
     ctx: &AppContext,
@@ -226,14 +240,16 @@ pub async fn save(
         Some(old) => page_files::read_all(ctx, Owner::Email(old.id)).await?,
         None => pages::Files::new(),
     };
-    let (checked, brand) = (new.clone(), place.brand(ctx).await?);
-    let found = aside(move || -> Result<_, ApiError> {
-        let found = problems(&checked);
+    let brand = place.brand(ctx).await?;
+    let (new, found) = aside(move || -> Result<_, ApiError> {
+        let mut new = new;
+        let found = problems(&new, Some(&files));
         if found.is_empty() {
             // It must be possible to finish it, too.
-            pages::render(&checked.html, &files, &brand, View::Email)?;
+            pages::render(&new.html, &files, &brand, View::Email)?;
+            attachments::note_codes(&mut new.attachments, &files);
         }
-        Ok(found)
+        Ok((new, found))
     })
     .await??;
     if !found.is_empty() {
@@ -251,8 +267,18 @@ pub async fn save(
     let pool = &ctx.db.pool;
     let row = match &old {
         Some(old) => {
-            let saved = siphon_db::emails::save(pool, old.id, old.version, &new, None).await?;
-            saved.map(|(row, _)| row)
+            let needed = attachments::own_files(&new.attachments);
+            let before = attachments::own_files(&old.content.attachments);
+            let gone: Vec<String> = before.difference(&needed).map(|p| p.to_string()).collect();
+            let files = FilesOfEmail::Without(&gone);
+            let saved = siphon_db::emails::save(pool, old.id, old.version, &new, files).await?;
+            match saved {
+                Some((row, keys)) => {
+                    files::remove_content(ctx, &keys).await;
+                    Some(row)
+                }
+                None => None,
+            }
         }
         None => siphon_db::emails::insert(pool, s.id, &new, &[]).await?,
     };
@@ -264,6 +290,7 @@ pub async fn save(
                 ("subject", before.subject == new.subject),
                 ("html", before.html == new.html),
                 ("text", before.text == new.text),
+                ("attachments", before.attachments == new.attachments),
             ];
             let changed = parts.iter().filter(|(_, same)| !same);
             let changed: Vec<&str> = changed.map(|(name, _)| *name).collect();
@@ -299,16 +326,33 @@ pub async fn import(
         html: made.html,
         text: made.text,
         report: Some(json!(made.report)),
-        // The file replaces what people read, and not what comes with it.
         attachments: Vec::new(),
     };
-    if let Some(old) = old.as_ref().filter(|_| new.subject.is_empty()) {
-        new.subject.clone_from(&old.content.subject);
+    let mut all = made.files;
+    if let Some(old) = &old {
+        if new.subject.is_empty() {
+            new.subject.clone_from(&old.content.subject);
+        }
+        // The file replaces what people read, and not what comes with it.
+        new.attachments.clone_from(&old.content.attachments);
+        let own = attachments::own_files(&new.attachments);
+        if !own.is_empty() {
+            let mut files = page_files::read_all(ctx, Owner::Email(old.id)).await?;
+            files.retain(|path, _| own.contains(path.as_str()));
+            all.extend(files);
+            let sizes = all
+                .iter()
+                .map(|(path, file)| (path.clone(), file.data.len()));
+            pages::import::fit(sizes, Kind::Email)?;
+        }
     }
-    let stored = page_files::store(ctx, place, &made.files).await?;
+    let stored = page_files::store(ctx, place, &all).await?;
     let pool = &ctx.db.pool;
     let saved = match &old {
-        Some(old) => siphon_db::emails::save(pool, old.id, old.version, &new, Some(&stored)).await,
+        Some(old) => {
+            let files = FilesOfEmail::Replaced(&stored);
+            siphon_db::emails::save(pool, old.id, old.version, &new, files).await
+        }
         None => siphon_db::emails::insert(pool, s.id, &new, &stored)
             .await
             .map(|row| Some((row?, Vec::new()))),
@@ -327,7 +371,7 @@ pub async fn import(
     to_json(ctx, &row).await
 }
 
-/// An email while somebody writes it: `{subject, html, text, view}`. Nothing is saved. With the
+/// An email while somebody writes it: `{subject, html, text, attachments, view}`. Nothing is saved. With the
 /// view "design" the answer has the email as the editor shows it.
 pub async fn view(
     ctx: &AppContext,
@@ -352,11 +396,15 @@ pub async fn view(
             _ => None,
         };
         let needs = pages::needs_of_email(&new.html, &files);
+        let tells = new.attachments.iter();
+        let tells = tells.filter_map(|a| Some((a.id, attachments::tells(a, &files)?)));
+        let tells: BTreeMap<Uuid, _> = tells.collect();
         Ok(json!({
             "html": shown,
             "links": email::links(&new.html),
             "plain": email::as_text(&new.html),
-            "problems": problems(&new),
+            "problems": problems(&new, Some(&files)),
+            "tells": tells,
             "missing": needs.missing,
             "elsewhere": needs.elsewhere,
             "colour": brand.colour,
@@ -422,13 +470,21 @@ pub(crate) fn fill(
     }
 }
 
+/// The names of the placeholders in an email, without those in its files.
+pub(crate) fn names(c: &EmailContent) -> BTreeSet<String> {
+    let parts = [&c.subject, &c.html, &c.text].into_iter();
+    let names = parts.flat_map(|part| text::placeholders(part));
+    let mut names: BTreeSet<String> = names.map(|(_, name)| name.to_string()).collect();
+    names.extend(attachments::placeholders(&c.attachments));
+    names
+}
+
 /// Other columns of a list show their name as long as there is no list.
-pub(crate) fn name_columns(c: &EmailContent, person: &mut BTreeMap<String, String>) {
-    for part in [&c.subject, &c.html, &c.text] {
-        for (_, name) in text::placeholders(part) {
-            if let Some(column) = name.strip_prefix(text::EXTRA) {
-                person.insert(name.into(), column.replace('_', " "));
-            }
+pub(crate) fn name_columns(names: BTreeSet<String>, person: &mut BTreeMap<String, String>) {
+    for name in names {
+        if let Some(column) = name.strip_prefix(text::EXTRA) {
+            let column = column.replace('_', " ");
+            person.insert(name, column);
         }
     }
 }
@@ -448,7 +504,7 @@ pub(crate) async fn for_sample(
 ) -> Result<Value, ApiError> {
     aside(move || {
         let mut person = sample();
-        name_columns(&c, &mut person);
+        name_columns(names(&c), &mut person);
         let links = Links::sample();
         let values = Values {
             person,
@@ -464,6 +520,46 @@ pub(crate) async fn for_sample(
             "html": done.html,
             "text": done.text,
         }))
+    })
+    .await?
+}
+
+/// `{attachment}`: the file as a made-up person would get it. Nothing is saved.
+pub async fn sample_file(
+    ctx: &AppContext,
+    place: &Place,
+    s: &Scenario,
+    body: Map<String, Value>,
+) -> Result<Made, ApiError> {
+    const WHICH: &str = "This must be an attachment.";
+    let email = existing(ctx, s).await?;
+    let mut input = Input::new(body);
+    let a = input.json::<Attachment>("attachment", WHICH);
+    input.finish()?;
+    let a = attachments::tidy(a.ok_or_else(|| ApiError::field("attachment", WHICH))?);
+    let files = page_files::read_all(ctx, Owner::Email(email.id)).await?;
+    let brand = place.brand(ctx).await?;
+    let zone = place.company().map_or(Tz::UTC, |company| company.time_zone);
+    aside(move || {
+        let wrong = attachments::check(std::slice::from_ref(&a), Some(&files));
+        if let Some(problem) = wrong.into_iter().next() {
+            return Err(ApiError::bad_request(problem.text));
+        }
+        let ready = Ready::of(a, &files, &brand)?;
+        let mut person = sample();
+        name_columns(ready.names(), &mut person);
+        let links = Links::sample();
+        let reader = Reader {
+            values: &Values {
+                person,
+                links: &links,
+            },
+            brand: &brand,
+            from: (brand.name.clone(), SAMPLE_SENDER.into()),
+            now: Utc::now(),
+            zone,
+        };
+        ready.make(&reader)
     })
     .await?
 }

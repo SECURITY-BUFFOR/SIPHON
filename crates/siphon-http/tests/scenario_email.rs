@@ -365,3 +365,243 @@ async fn members_read_and_only_operators_change_it() {
     let log = admin.get("/api/v1/utils/auditlog").await.1.to_string();
     assert!(log.contains("scenario.email.updated"), "{log}");
 }
+
+// ---- attachments ----
+
+fn word(name: &str) -> Value {
+    json!({"id": Uuid::new_v4(), "kind": "docx", "name": name, "title": "Rules",
+           "text": "Hi {{ first_name }}", "button": "Read them"})
+}
+
+/// A file of Word with this in its text, and a picture of this size.
+fn docx(text: &str, size: usize) -> Vec<u8> {
+    use std::io::Write;
+    const RELATED: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let types = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+        <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+        <Default Extension=\"png\" ContentType=\"image/png\"/>\
+        <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>";
+    let needs = format!(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+         <Relationship Id=\"rId1\" Type=\"{RELATED}/officeDocument\" Target=\"word/document.xml\"/>\
+         </Relationships>"
+    );
+    let document = format!(
+        "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+         <w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>"
+    );
+    for (name, data) in [
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", needs.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/media/image1.png", &vec![7; size]),
+    ] {
+        zip.start_file(name, stored).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// The text of a part of a file of Word.
+fn part(data: &[u8], name: &str) -> String {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut text).unwrap();
+    text
+}
+
+impl World {
+    async fn give(&mut self, path: &str, data: &[u8]) -> (StatusCode, Value) {
+        let url = format!("{}/files?path={path}", self.email());
+        self.operator.upload(&url, "file", "a", data).await
+    }
+}
+
+#[tokio::test]
+async fn attachments_belong_to_the_email() {
+    let mut w = World::new(false).await;
+    assert_eq!(w.written().await["attachments"], json!([]));
+    let mut rules = word("Rules for {{ first_name }}");
+    // Only what this kind of file has is kept.
+    rules["time"] = json!("25:61");
+    rules["file"] = json!("attachments/else.docx");
+    let (status, v) = w.put(json!({"version": 1, "attachments": [rules]})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!((&v["version"], &v["html"]), (&json!(2), &json!(HTML)));
+    let saved = &v["attachments"][0];
+    assert_eq!(
+        saved,
+        &json!({"id": rules["id"], "kind": "docx", "name": "Rules for {{ first_name }}.docx",
+                "title": "Rules", "text": "Hi {{ first_name }}", "button": "Read them",
+                "qrcode": false, "logo": false, "file": "", "days": 0, "time": "", "minutes": 0})
+    );
+    assert_eq!(w.operator.get(&w.email()).await.1["attachments"][0], *saved);
+    // Nothing changed.
+    let same = json!({"version": 2, "attachments": [saved]});
+    assert_eq!(w.put(same).await.1["version"], 2);
+    // Whoever changes something else does not have to know about them.
+    let (_, v) = w.put(json!({"version": 2, "subject": "News"})).await;
+    assert_eq!((&v["version"], &v["attachments"][0]), (&json!(3), saved));
+    // An email out of a file takes the place of what people read, and of nothing else.
+    let (status, v) = w.import("a.eml", &eml("Hi"), Some(&json!(3))).await;
+    assert_eq!(
+        (status, &v["attachments"][0]),
+        (StatusCode::OK, saved),
+        "{v}"
+    );
+    let (_, v) = w
+        .put(json!({"version": 4, "html": HTML, "attachments": []}))
+        .await;
+    assert_eq!(v["attachments"], json!([]));
+
+    let mut admin = w.app.admin().await;
+    let (_, log) = admin
+        .get("/api/v1/utils/auditlog?type=scenario.email.updated")
+        .await;
+    let changed: Vec<&Value> = log["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["data"]["changed"])
+        .collect();
+    assert_eq!(
+        json!(changed),
+        json!([["html", "attachments"], ["subject"], ["attachments"]])
+    );
+}
+
+#[tokio::test]
+async fn attachments_with_problems_are_not_saved() {
+    let mut w = World::new(false).await;
+    w.written().await;
+    let mut bad = word("{{ nope }}");
+    let (status, v) = w.put(json!({"version": 1, "attachments": [bad]})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let problem = &v["problems"][0];
+    assert_eq!(
+        (&problem["part"], &problem["attachment"]),
+        (&json!("attachment"), &bad["id"]),
+        "{v}"
+    );
+    assert!(text(&problem["text"]).contains("nope"), "{v}");
+    let (_, seen) = w
+        .operator
+        .post(
+            &format!("{}/view", w.email()),
+            json!({"attachments": [bad]}),
+        )
+        .await;
+    assert_eq!(seen["problems"], v["problems"]);
+    bad["kind"] = json!("exe");
+    let (status, v) = w.put(json!({"version": 1, "attachments": [bad]})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(v["attachments"].is_array(), "{v}");
+    assert_eq!(w.operator.get(&w.email()).await.1["version"], 1);
+    // An email whose only link is in a file leads there, too.
+    let alone = json!({"version": 1, "html": "<p>Hi</p>", "attachments": [word("a")]});
+    assert_eq!(w.put(alone).await.0, StatusCode::OK);
+    let gone = json!({"version": 2, "attachments": []});
+    assert_eq!(w.put(gone).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn files_of_their_own_come_with_the_email() {
+    let mut w = World::new(false).await;
+    w.written().await;
+    let path = |ending: &str| format!("attachments/{}.{ending}", Uuid::new_v4());
+    for (ending, data, about) in [
+        ("exe", &b"MZ"[..], "Word"),
+        ("docm", &docx("x", 1), "macros"),
+        ("docx", b"MZ", "no Word file"),
+        ("html", b"<form></form>", "form"),
+        ("pdf", b"%PDF", "PDF"),
+    ] {
+        let (status, v) = w.give(&path(ending), data).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{ending}: {v}");
+        assert!(text(&v["file"][0]).contains(about), "{ending}: {v}");
+    }
+    assert_eq!(w.app.files_on_disk(), 0);
+
+    // Files of Office are larger than pictures may be.
+    let (own, large) = (
+        path("docx"),
+        docx("Hi {{ first_name }} {{ qrcode }}", 3 << 20),
+    );
+    let (status, v) = w.give("img/a.png", &large).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let (status, v) = w.give(&own, &large).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let (status, v) = w.give(&path("docx"), &docx("x", 6 << 20)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert!(text(&v["file"][0]).contains("5 MB"), "{v}");
+
+    let id = Uuid::new_v4();
+    let a = json!({"id": id, "kind": "own", "name": "Rules", "file": own});
+    let (_, seen) = w
+        .operator
+        .post(
+            &format!("{}/view", w.email()),
+            json!({"attachments": [a, word("b")]}),
+        )
+        .await;
+    assert_eq!(seen["problems"], json!([]));
+    assert_eq!(
+        seen["tells"][id.to_string()],
+        json!({"opened": true, "link": false, "code": true})
+    );
+    assert_eq!(seen["tells"].as_object().unwrap().len(), 2);
+    let (status, v) = w.put(json!({"version": 1, "attachments": [a]})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let saved = &v["attachments"][0];
+    assert_eq!(
+        (&saved["name"], &saved["qrcode"]),
+        (&json!("Rules.docx"), &json!(true))
+    );
+    // It stays when the email comes out of another file.
+    let (_, v) = w.import("a.eml", &eml("Hi"), Some(&json!(2))).await;
+    assert_eq!(v["attachments"][0], *saved, "{v}");
+    let paths = v["files"].as_array().unwrap().iter().map(|f| &f["path"]);
+    assert_eq!(paths.filter(|p| **p == json!(own)).count(), 1);
+    assert_eq!(w.app.files_on_disk(), 2);
+    // One that nothing needs any more goes with its attachment.
+    let (status, v) = w
+        .put(json!({"version": 3, "html": HTML, "attachments": []}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["files"].as_array().unwrap().len(), 1);
+    assert_eq!(w.app.files_on_disk(), 1);
+    let again = json!({"version": 4, "attachments": [a]});
+    let (_, v) = w.put(again).await;
+    assert!(v.to_string().contains("Upload it again"), "{v}");
+}
+
+#[tokio::test]
+async fn everybody_can_look_at_a_sample_of_an_attachment() {
+    let mut w = World::new(false).await;
+    w.written().await;
+    let mut viewer = w.app.member(w.company, &["viewer"]).await;
+    let url = format!("{}/sample", w.email());
+    let mut a = word("Rules for {{ first_name }}");
+    a["text"] = json!("Hi {{ first_name }} from {{ extra.office }}, {{ company.name }}");
+    let body = json!({"attachment": a});
+    let (status, data, headers) = viewer.post_for_file(&url, body).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&data));
+    let named = headers["content-disposition"].to_str().unwrap();
+    assert!(named.starts_with("attachment;"), "{named}");
+    assert!(named.contains("Rules%20for%20Anna.docx"), "{named}");
+    let document = part(&data, "word/document.xml");
+    assert!(document.contains("Hi Anna from office, Acme"), "{document}");
+    let link = part(&data, "word/_rels/document.xml.rels");
+    assert!(link.contains("https://www.example.com/a1b2c3d4/"), "{link}");
+    a["text"] = json!("{{ nope }}");
+    let (status, v) = viewer.post(&url, json!({"attachment": a})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(text(&v["detail"]).contains("nope"), "{v}");
+    let other = w.app.company("Other").await;
+    let mut other = w.app.member(other, &["operator"]).await;
+    let body = json!({"attachment": word("a")});
+    assert_eq!(other.post(&url, body).await.0, StatusCode::NOT_FOUND);
+}

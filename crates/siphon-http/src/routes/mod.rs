@@ -38,7 +38,7 @@ use siphon_core::AppContext;
 use siphon_core::countries::FILE_MAX as COUNTRIES_MAX;
 use siphon_core::engagements::AUTHORIZATION_MAX_BYTES;
 use siphon_core::pages::bundle::BUNDLE_MAX;
-use siphon_core::pages::{FILE_MAX, HTML_MAX, ZIP_MAX};
+use siphon_core::pages::{EMAIL_FILES_SIZE_MAX, FILE_MAX, HTML_MAX, ZIP_MAX};
 use siphon_core::people::FILE_MAX as LIST_MAX;
 use siphon_core::reports::files::UPLOAD_MAX as REPORTS_MAX_BYTES;
 use tower_http::services::ServeDir;
@@ -438,6 +438,7 @@ fn scenario_routes() -> Router<AppContext> {
     let page = DefaultBodyLimit::max(6 * HTML_MAX + MB);
     let import = DefaultBodyLimit::max(ZIP_MAX + MB);
     let file = DefaultBodyLimit::max(FILE_MAX + MB);
+    let of_email = DefaultBodyLimit::max(2 * EMAIL_FILES_SIZE_MAX);
     let whole = DefaultBodyLimit::max(BUNDLE_MAX + 2 * MB);
     Router::new()
         .route("/api/v1/library", get(library::list).post(library::create))
@@ -514,9 +515,10 @@ fn scenario_routes() -> Router<AppContext> {
             post(emails::point_links).layer(page),
         )
         .route("/api/v1/scenarios/{id}/email/preview", get(emails::preview))
+        .route("/api/v1/scenarios/{id}/email/sample", post(emails::sample))
         .route(
             "/api/v1/scenarios/{id}/email/files",
-            get(emails::files).post(emails::put_file).layer(file),
+            get(emails::files).post(emails::put_file).layer(of_email),
         )
         .route(
             "/api/v1/scenarios/{id}/email/files/{file_id}",

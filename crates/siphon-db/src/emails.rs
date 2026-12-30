@@ -137,14 +137,23 @@ pub async fn insert(
     Ok(Some(row))
 }
 
-/// Saves over exactly this version. `files` replace those that were there, whose storage keys
-/// come back. `None` when there is another version by now.
+/// What becomes of the files of an email.
+#[derive(Clone, Copy, Debug)]
+pub enum FilesOfEmail<'a> {
+    /// These take the place of all others.
+    Replaced(&'a [(String, Uuid)]),
+    /// All stay but those with these paths.
+    Without(&'a [String]),
+}
+
+/// Saves over exactly this version. The storage keys of files that are gone come back. `None` when
+/// there is another version by now.
 pub async fn save(
     pool: &PgPool,
     id: Uuid,
     version: i32,
     c: &EmailContent,
-    files: Option<&[(String, Uuid)]>,
+    files: FilesOfEmail<'_>,
 ) -> DbResult<Option<(EmailRow, Vec<String>)>> {
     let mut tx = pool.begin().await?;
     let of = Owner::Email(id);
@@ -163,11 +172,14 @@ pub async fn save(
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else { return Ok(None) };
-    let mut keys = Vec::new();
-    if let Some(files) = files {
-        keys = page_files::remove(&mut tx, of).await?;
-        page_files::add(&mut tx, of, files).await?;
-    }
+    let keys = match files {
+        FilesOfEmail::Replaced(files) => {
+            let keys = page_files::remove(&mut tx, of).await?;
+            page_files::add(&mut tx, of, files).await?;
+            keys
+        }
+        FilesOfEmail::Without(paths) => page_files::remove_paths(&mut tx, of, paths).await?,
+    };
     tx.commit().await?;
     Ok(Some((row, keys)))
 }

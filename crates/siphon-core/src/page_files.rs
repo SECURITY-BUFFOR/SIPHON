@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 pub use siphon_db::page_files::{InPlaceOf, Owner};
 
+use crate::attachments;
 use crate::files::{self, StoredFile};
 use crate::input::Input;
 use crate::pages::{self, FILE_MAX, FILES_MAX, File, Files, Kind, View, megabytes};
@@ -35,7 +36,7 @@ fn too_many() -> String {
 
 fn too_large(kind: Kind) -> String {
     format!(
-        "The files of this {} can have up to {} together. Make images smaller.",
+        "The files of this {} can have up to {} together. Make them smaller.",
         kind.name(),
         megabytes(kind.files_size_max())
     )
@@ -215,12 +216,15 @@ pub(crate) async fn put(
     if new.data.is_empty() && !may_be_empty.contains(&pages::import::content_type(&path, &[])) {
         return Err(ApiError::field("file", "This file is empty."));
     }
-    if new.data.len() > FILE_MAX {
-        let max = megabytes(FILE_MAX);
-        return Err(ApiError::field(
-            "file",
-            format!("A file can have up to {max}."),
-        ));
+    let max = kind.file_max(&path);
+    if new.data.len() > max {
+        let text = format!("A file can have up to {}.", megabytes(max));
+        return Err(ApiError::field("file", text));
+    }
+    if kind == Kind::Email && attachments::is_own(&path) {
+        let (name, data) = (path.clone(), new.data.clone());
+        let looked = aside(move || attachments::look_into(&name, &data)).await?;
+        looked.map_err(|e| ApiError::field("file", e.message()))?;
     }
     let one: Files = [(path.clone(), pages::file(&path, new.data))].into();
     let brand = place.brand(ctx).await?;
