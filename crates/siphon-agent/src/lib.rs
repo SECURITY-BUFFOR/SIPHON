@@ -6,6 +6,7 @@ pub mod connect;
 pub mod current;
 pub mod enroll;
 mod pages;
+mod places;
 pub mod serve;
 pub mod server;
 pub mod store;
@@ -16,19 +17,20 @@ pub mod uninstall;
 pub mod user;
 
 use std::collections::BTreeSet;
+use std::mem;
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use siphon_protocol::identity::VerifyingKey;
 use siphon_protocol::message::{Report, SiteReport};
 use siphon_protocol::state::{Digest, SignedState, Version};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -52,8 +54,9 @@ pub struct Options {
     pub retry: RangeInclusive<Duration>,
     /// How long a browser may take to say what it wants.
     pub header_time: Duration,
-    /// How many connections there can be on all ports together. More people wait until somebody is
-    /// finished. One address gets at most half of them.
+    /// How many connections there can be on all ports together, and half as many from one address.
+    /// Then those on which nobody asks for anything make room. If there are none, more people wait
+    /// until somebody is finished.
     pub connections: usize,
 }
 
@@ -96,6 +99,14 @@ fn note<T>(place: &watch::Sender<Option<String>>, what: &str, done: &Result<T>) 
     })
 }
 
+/// What people did, on its way to the disk, each with whoever waits for it.
+#[derive(Default)]
+struct Waiting {
+    events: Vec<(Vec<NewEvent>, oneshot::Sender<Result<()>>)>,
+    /// Whether somebody is writing, who comes back for the rest.
+    writing: bool,
+}
+
 /// What all parts of a running agent know.
 pub struct Shared {
     pub(crate) store: Store,
@@ -111,6 +122,7 @@ pub struct Shared {
     unsaved_problem: watch::Sender<Option<String>>,
     /// Whether the folder can have something that the state does not need any more.
     untidy: AtomicBool,
+    waiting: Mutex<Waiting>,
     /// Why results cannot be stored.
     storage_problem: watch::Sender<Option<String>>,
     /// Why pages or lists of people cannot be stored.
@@ -139,6 +151,7 @@ impl Shared {
             unsaved: Mutex::default(),
             unsaved_problem: watch::Sender::default(),
             untidy: AtomicBool::new(true),
+            waiting: Mutex::default(),
             storage_problem: watch::Sender::default(),
             pages_problem: watch::Sender::default(),
             conditions: watch::Sender::default(),
@@ -159,16 +172,65 @@ impl Shared {
         self.news.send_replace(());
     }
 
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Keeps what a person did, and sends it as soon as there is a connection. Returns when it is
-    /// safely on the disk.
-    pub(crate) fn add_events(&self, events: &[NewEvent]) -> Result<()> {
-        let added = self.store.add_events(events);
-        if note(&self.storage_problem, "Results cannot be stored", &added) {
+    /// safely on the disk. While one change gets there, what others do gathers for the next one.
+    pub(crate) async fn keep(self: &Arc<Self>, events: Vec<NewEvent>) -> Result<()> {
+        let (tell, told) = oneshot::channel();
+        let first = {
+            let mut waiting = self.waiting();
+            waiting.events.push((events, tell));
+            !mem::replace(&mut waiting.writing, true)
+        };
+        if first {
+            let shared = self.clone();
+            // This goes on also when the browser of the first one is gone.
+            tokio::task::spawn_blocking(move || shared.write());
+        }
+        told.await.context("The agent failed unexpectedly")?
+    }
+
+    /// Writes until nobody waits any more.
+    fn write(&self) {
+        struct Ended<'a>(&'a Shared);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    self.0.waiting().writing = false;
+                }
+            }
+        }
+        let _ended = Ended(self);
+        loop {
+            let mut waiting = self.waiting();
+            if waiting.events.is_empty() {
+                waiting.writing = false;
+                return;
+            }
+            let all = mem::take(&mut waiting.events);
+            drop(waiting);
+            let (events, who): (Vec<_>, Vec<_>) = all.into_iter().unzip();
+            for (tell, added) in who.into_iter().zip(self.add_all(&events)) {
+                // Nobody is there any more if the browser is gone.
+                let _ = tell.send(added);
+            }
+        }
+    }
+
+    fn add_all(&self, all: &[Vec<NewEvent>]) -> Vec<Result<()>> {
+        let added = self.store.add_all(all);
+        let failed = added.iter().find_map(|a| a.as_ref().err());
+        let failed = failed.map_or(Ok(()), |e| Err(anyhow!("{e:#}")));
+        if note(&self.storage_problem, "Results cannot be stored", &failed) {
             self.changed();
         }
-        added?;
-        self.events.send_replace(());
-        Ok(())
+        if added.iter().any(Result::is_ok) {
+            self.events.send_replace(());
+        }
+        added.into_iter().map(|a| a.map(|_| ())).collect()
     }
 
     /// Deletes what the server has now. When that was the last, nothing of it stays in the files.
@@ -417,9 +479,10 @@ impl Agent {
         self.shared.current()
     }
 
-    /// See [`Shared::add_events`].
+    /// See [`Shared::keep`].
     pub fn add_events(&self, events: &[NewEvent]) -> Result<()> {
-        self.shared.add_events(events)
+        let added = self.shared.add_all(&[events.to_vec()]).pop();
+        added.context("Nothing was written")?
     }
 
     pub fn store(&self) -> &Store {

@@ -21,10 +21,11 @@ use siphon_protocol::{seal, text};
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use crate::Shared;
 use crate::current::{Content, Current, Page, Shown};
+use crate::places::Seat;
 use crate::store::{NewEvent, Reached};
 use crate::template::{Pieces, Template};
-use crate::{Shared, blocking};
 
 const BODY_MAX: usize = 256 * 1024;
 /// A form must arrive in this time.
@@ -90,13 +91,20 @@ fn page(status: StatusCode, body: impl Into<Pieces>) -> Answer {
     answer
 }
 
-pub async fn answer(shared: &Arc<Shared>, visitor: Visitor, request: Request<Incoming>) -> Answer {
+pub async fn answer(
+    shared: &Arc<Shared>,
+    seat: &Arc<Seat>,
+    visitor: Visitor,
+    request: Request<Incoming>,
+) -> Answer {
     let Some(guest) = find(shared, visitor, &request) else {
         return neutral(shared, visitor, &request);
     };
     if !shared.visits.allow(guest.campaign.id, guest.person.id) {
         return page(StatusCode::TOO_MANY_REQUESTS, LATER);
     }
+    shared.strangers.guest(visitor.ip, Instant::now());
+    let answering = seat.answering();
     let answer = match (guest.link.slug.as_deref(), guest.lets_in) {
         // Emails are read anywhere, and it shows nothing.
         (Some(link::PICTURE), _) => guest.picture(shared, visitor, &request).await,
@@ -106,14 +114,13 @@ pub async fn answer(shared: &Arc<Shared>, visitor: Visitor, request: Request<Inc
         (_, Some(false)) => guest.refuse(shared, visitor, &request).await,
         (_, None) => return page(StatusCode::SERVICE_UNAVAILABLE, LATER),
     };
-    match answer {
-        Ok(answer) => answer,
-        Err(e) => {
-            // Nothing that was typed is in such an error.
-            tracing::error!("a request failed: {e:#}");
-            page(StatusCode::SERVICE_UNAVAILABLE, LATER)
-        }
-    }
+    let mut answer = answer.unwrap_or_else(|e| {
+        // Nothing that was typed is in such an error.
+        tracing::error!("a request failed: {e:#}");
+        page(StatusCode::SERVICE_UNAVAILABLE, LATER)
+    });
+    answer.body_mut().keep(answering);
+    answer
 }
 
 /// What everybody gets who may not see the pages.
@@ -353,8 +360,7 @@ impl Guest {
         visitor: Visitor,
         request: Request<Incoming>,
     ) -> Result<Answer> {
-        let (store, campaign, person) = (shared.clone(), self.campaign.id, self.person.id);
-        let reached = blocking(move || store.store.reached(campaign, person)).await?;
+        let reached = shared.store.reached(self.campaign.id, self.person.id);
         let here = reached.map_or(Place::Page(0), |r| self.place(r.stage));
         let finished = reached.is_some_and(|r| r.finished);
         let details = details(visitor, &request);
@@ -541,8 +547,7 @@ impl Guest {
             });
             details.fields.clear();
         }
-        let shared = shared.clone();
-        blocking(move || shared.add_events(&events)).await
+        shared.keep(events).await
     }
 }
 

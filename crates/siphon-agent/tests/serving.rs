@@ -1241,6 +1241,95 @@ async fn one_address_cannot_take_all_connections() {
     eventually("free again", free).await;
 }
 
+/// How many changes the agent's database wrote to the disk one after another since it was tidied up.
+fn commits(w: &World) -> usize {
+    let log = std::fs::read(w.folder.path().join("agent.db-wal")).unwrap();
+    let number = |at: usize| u32::from_be_bytes(log[at..at + 4].try_into().unwrap());
+    let (page, salt) = (number(8) as usize, number(16));
+    let frames = (32..log.len()).step_by(24 + page);
+    // The last part of a change says how large the database is after it.
+    let ends = frames.filter(|at| number(at + 8) == salt && number(at + 4) != 0);
+    ends.count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_disk_does_not_make_people_wait_in_line() {
+    let people: Vec<Token> = (0..200).map(|_| Token::random()).collect();
+    let w = World::with(&people).await;
+    // As long as another program writes, nothing gets to the disk.
+    let mut other = rusqlite::Connection::open(w.folder.path().join("agent.db")).unwrap();
+    let writing = other.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate);
+    let writing = writing.unwrap();
+    let mut visits = tokio::task::JoinSet::new();
+    for token in &people {
+        let request = browser(w.port).get(w.url(token, "/start"));
+        visits.spawn(async move { request.send().await.unwrap().status() });
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        visits.try_join_next().is_none(),
+        "answered before it was safe"
+    );
+    let before = commits(&w);
+    drop(writing);
+    let answers = visits.join_all().await;
+    assert!(answers.iter().all(|s| *s == StatusCode::OK), "{answers:?}");
+    assert_eq!(w.events().len(), 200);
+    let commits = commits(&w) - before;
+    assert!(commits < 20, "{commits} changes for 200 people");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_asks_for_nothing_makes_room() {
+    let mut w = World::new().await;
+    w.options.connections = 4;
+    w.options.header_time = Duration::from_secs(30);
+    w.restart().await;
+    let quiet = |last: u8| {
+        let from = SocketAddr::from(([127, 0, 0, last], 0));
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(from).unwrap();
+        socket.connect(here(w.port))
+    };
+    let from = |last: u8| {
+        let ip = IpAddr::from([127, 0, 0, last]);
+        let client = Client::builder().resolve(HOST, here(w.port));
+        let client = client.local_address(ip).no_proxy().build().unwrap();
+        let answer = client.get(w.url(&w.token, "/start")).send();
+        async move { tokio::time::timeout(Duration::from_secs(5), answer).await }
+    };
+    // Somebody whose form is on its way, and connections on which nobody says anything.
+    let mut form = quiet(1).await.unwrap();
+    let head = format!(
+        "POST /{}/start HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\nContent-Length: 8\r\n\r\n",
+        w.token
+    );
+    tokio::io::AsyncWriteExt::write_all(&mut form, head.as_bytes())
+        .await
+        .unwrap();
+    let mut idle = vec![quiet(1).await.unwrap()];
+    for _ in 0..3 {
+        // The share of this address is taken: its own have to go.
+        let answer = from(1).await.expect("no room").unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        idle.push(quiet(1).await.unwrap());
+    }
+    for last in [2, 2, 3, 3, 4, 4] {
+        idle.push(quiet(last).await.unwrap());
+    }
+    let answer = from(5).await.expect("no room").unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    // Whoever was doing something could finish it.
+    tokio::io::AsyncWriteExt::write_all(&mut form, b"answer=1")
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    tokio::io::AsyncReadExt::read_to_string(&mut form, &mut answer)
+        .await
+        .unwrap();
+    assert!(answer.starts_with("HTTP/1.1 303"), "{answer}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_tries_out_links_is_slowed_down() {
     let mut w = World::new().await;

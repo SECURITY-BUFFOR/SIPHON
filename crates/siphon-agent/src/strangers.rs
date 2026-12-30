@@ -20,6 +20,8 @@ const SOURCES_MAX: usize = 10_000;
 struct Source {
     start: Instant,
     requests: u32,
+    /// Requests of people with a link.
+    guests: u32,
     /// Different ones, as far as they are needed.
     wrong: Vec<TokenHash>,
 }
@@ -55,6 +57,7 @@ impl Counts {
         let new = || Source {
             start: now,
             requests: 0,
+            guests: 0,
             wrong: Vec::new(),
         };
         let found = self.sources.entry(from).or_insert_with(new);
@@ -70,12 +73,20 @@ impl Strangers {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Counts a request with a valid link. Its browser may ask for something without one as well,
+    /// such as an icon.
+    pub fn guest(&self, from: IpAddr, now: Instant) {
+        let mut counts = self.counts();
+        let source = counts.source(from, now);
+        source.guests = source.guests.saturating_add(1);
+    }
+
     /// Counts a request without a valid link. Returns whether it gets an answer.
     pub fn allow(&self, from: IpAddr, now: Instant) -> bool {
         let mut counts = self.counts();
         let source = counts.source(from, now);
         source.requests = source.requests.saturating_add(1);
-        source.requests <= REQUESTS_PER_MINUTE
+        source.requests <= REQUESTS_PER_MINUTE.saturating_add(source.guests)
     }
 
     /// Counts a link that nobody was given. Returns whether somebody has just been noticed who is
@@ -128,6 +139,22 @@ mod tests {
         assert!(allow("2001:db8:0:2::1", start));
         assert!(allow("192.0.2.2", start));
         assert!(allow("192.0.2.1", start + MINUTE));
+    }
+
+    /// Browsers ask for an icon without the link, and an office has one address for everybody.
+    #[test]
+    fn who_has_a_link_makes_room_for_their_browser() {
+        let strangers = Strangers::default();
+        let (office, start) = (ip("192.0.2.1"), Instant::now());
+        for n in 0..500 {
+            strangers.guest(office, start);
+            assert!(strangers.allow(office, start), "{n}");
+        }
+        for _ in 0..REQUESTS_PER_MINUTE {
+            assert!(strangers.allow(office, start));
+        }
+        assert!(!strangers.allow(office, start));
+        assert!(strangers.allow(office, start + MINUTE));
     }
 
     #[test]

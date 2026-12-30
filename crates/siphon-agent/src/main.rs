@@ -13,6 +13,10 @@ use tracing::Level;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
+/// The libraries for HTTP/2 and TLS warn about every connection of an attacker or a scanner: that
+/// would fill the log.
+const LOGGED: &str = "info,h2=error,rustls=error";
+
 #[derive(Parser)]
 #[command(
     name = "siphon-agent",
@@ -121,7 +125,7 @@ async fn carry_out(cli: &Cli) -> Result<ExitCode> {
 }
 
 async fn run(folder: &Path) -> Result<()> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(LOGGED));
     let harmless =
         filter_fn(|about| *about.level() != Level::TRACE || !logs_messages(about.target()));
     tracing_subscriber::registry()

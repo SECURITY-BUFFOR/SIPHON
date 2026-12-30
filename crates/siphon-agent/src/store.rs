@@ -5,7 +5,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -129,7 +129,11 @@ pub struct NewEvent {
 
 pub struct Store {
     db: Mutex<Connection>,
+    /// The table `progress` by campaign and person: whoever opens a page does not wait for the disk.
+    progress: RwLock<Progress>,
 }
+
+type Progress = HashMap<(Uuid, Uuid), Reached>;
 
 /// While this exists, no other program runs an agent in the folder.
 pub struct RunLock(#[allow(dead_code)] File);
@@ -239,12 +243,43 @@ fn delete_others(
     Ok(())
 }
 
-fn add_event(change: &Transaction<'_>, new: &NewEvent) -> Result<u64> {
-    let number: i64 = change.query_row(
-        "UPDATE numbers SET last = last + 1 RETURNING last",
-        [],
-        |r| r.get(0),
-    )?;
+fn read_progress(db: &Connection) -> Result<Progress> {
+    let mut query = db.prepare("SELECT campaign, person, stage, finished FROM progress")?;
+    let rows = query.query_map([], |r| {
+        let reached = Reached {
+            stage: uuid(r, 2)?,
+            finished: r.get(3)?,
+        };
+        Ok(((uuid(r, 0)?, uuid(r, 1)?), reached))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// See [`Store::add_all`]. An error means that nothing was kept.
+fn add_all(db: &mut Connection, all: &[Vec<NewEvent>]) -> Result<Vec<Result<u64>>> {
+    let mut change = db.transaction()?;
+    let mut done = Vec::with_capacity(all.len());
+    for events in all {
+        let part = change.savepoint()?;
+        let added = events.iter().try_fold(0, |_, e| add_event(&part, e));
+        match added {
+            Ok(_) => part.commit()?,
+            Err(_) => drop(part),
+        }
+        // A full disk can undo everything, not only this part.
+        if change.is_autocommit() {
+            return Err(added.err().unwrap_or_else(|| anyhow!("the change is gone")));
+        }
+        done.push(added);
+    }
+    change.commit()?;
+    Ok(done)
+}
+
+fn add_event(change: &Connection, new: &NewEvent) -> Result<u64> {
+    let number: i64 = change
+        .prepare_cached("UPDATE numbers SET last = last + 1 RETURNING last")?
+        .query_row([], |r| r.get(0))?;
     let event = Event {
         number: unsigned(number),
         id: new.id,
@@ -257,26 +292,28 @@ fn add_event(change: &Transaction<'_>, new: &NewEvent) -> Result<u64> {
         at: new.at,
         sealed: new.sealed.clone(),
     };
-    change.execute(
-        "INSERT INTO events (number, id, engagement, event) VALUES (?1, ?2, ?3, ?4)",
-        params![
+    change
+        .prepare_cached(
+            "INSERT INTO events (number, id, engagement, event) VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .execute(params![
             number,
             event.id.as_bytes(),
             event.engagement.as_bytes(),
             serde_json::to_string(&event)?,
-        ],
-    )?;
+        ])?;
     if let Some(to) = new.reaches {
-        change.execute(
-            "INSERT INTO progress (campaign, person, stage, finished) VALUES (?1, ?2, ?3, ?4) \
-         ON CONFLICT DO UPDATE SET stage = ?3, finished = max(finished, ?4)",
-            params![
+        change
+            .prepare_cached(
+                "INSERT INTO progress (campaign, person, stage, finished) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT DO UPDATE SET stage = ?3, finished = max(finished, ?4)",
+            )?
+            .execute(params![
                 new.campaign.as_bytes(),
                 new.person.as_bytes(),
                 to.stage.as_bytes(),
                 to.finished,
-            ],
-        )?;
+            ])?;
     }
     Ok(event.number)
 }
@@ -308,7 +345,9 @@ impl Store {
             change.pragma_update(None, "user_version", VERSION)?;
         }
         change.commit()?;
-        Ok(Self { db: Mutex::new(db) })
+        let progress = RwLock::new(read_progress(&db)?);
+        let db = Mutex::new(db);
+        Ok(Self { db, progress })
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {
@@ -460,6 +499,12 @@ impl Store {
             state.sites.iter().any(|s| is(&s.id, key))
         })?;
         change.commit()?;
+        let mut progress = self
+            .progress
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        progress.retain(|(campaign, _), _| state.campaigns.iter().any(|c| c.id == *campaign));
+        drop(progress);
         // Until then the old pages of the database are still in its main file.
         let busy: bool = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
             r.get::<_, bool>(0)
@@ -568,33 +613,40 @@ impl Store {
     // ---- events ----
 
     /// Where the last form of a person led them, if they sent one.
-    pub fn reached(&self, campaign: Uuid, person: Uuid) -> Result<Option<Reached>> {
-        Ok(self
-            .db()
-            .query_row(
-                "SELECT stage, finished FROM progress WHERE campaign = ?1 AND person = ?2",
-                [campaign.as_bytes(), person.as_bytes()],
-                |r| {
-                    Ok(Reached {
-                        stage: uuid(r, 0)?,
-                        finished: r.get(1)?,
-                    })
-                },
-            )
-            .optional()?)
+    pub fn reached(&self, campaign: Uuid, person: Uuid) -> Option<Reached> {
+        let progress = self.progress.read().unwrap_or_else(PoisonError::into_inner);
+        progress.get(&(campaign, person)).copied()
     }
 
     /// Returns the last number when all of them are safely on the disk, together with the progress.
     /// Either all are or none is.
     pub fn add_events(&self, new: &[NewEvent]) -> Result<u64> {
+        let done = self.add_all(&[new.to_vec()]).pop();
+        done.context("Nothing was written")?
+    }
+
+    /// The same for the events of many people with one change on the disk, which is what takes
+    /// time. What cannot be kept harms none of the others.
+    pub fn add_all(&self, all: &[Vec<NewEvent>]) -> Vec<Result<u64>> {
         let mut db = self.db();
-        let change = db.transaction()?;
-        let mut last = 0;
-        for event in new {
-            last = add_event(&change, event)?;
+        let done = match add_all(&mut db, all) {
+            Ok(done) => done,
+            Err(e) => return all.iter().map(|_| Err(anyhow!("{e:#}"))).collect(),
+        };
+        let mut progress = self
+            .progress
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let kept = all.iter().zip(&done).filter(|(_, done)| done.is_ok());
+        for event in kept.flat_map(|(events, _)| events) {
+            let Some(to) = event.reaches else { continue };
+            let now = progress.entry((event.campaign, event.person)).or_insert(to);
+            *now = Reached {
+                stage: to.stage,
+                finished: now.finished || to.finished,
+            };
         }
-        change.commit()?;
-        Ok(last)
+        done
     }
 
     /// The first events that the server has not confirmed, at most `limit`.
@@ -888,8 +940,8 @@ mod tests {
         store.tidy(&state).unwrap();
         let site = state.sites[0].id;
         assert_eq!(store.old_links().unwrap(), [(site, [ended].into())].into());
-        assert_eq!(store.reached(first, person).unwrap(), None);
-        assert!(store.reached(second, person).unwrap().unwrap().finished);
+        assert_eq!(store.reached(first, person), None);
+        assert!(store.reached(second, person).unwrap().finished);
         assert!(!holds(folder.path(), "Rumpelstiltskin"));
         assert!(holds(folder.path(), "Rapunzel") && holds(folder.path(), PAGE));
 
@@ -919,10 +971,7 @@ mod tests {
                 stage,
                 finished: true,
             };
-            assert_eq!(
-                store.reached(new.campaign, new.person).unwrap(),
-                Some(expected)
-            );
+            assert_eq!(store.reached(new.campaign, new.person), Some(expected));
         }
     }
 
@@ -937,6 +986,36 @@ mod tests {
             (0, 0)
         );
         assert_eq!(store.add_events(&[event(), event()]).unwrap(), 2);
+    }
+
+    /// Many people wait for the same change on the disk, but only for their own events.
+    #[test]
+    fn what_cannot_be_kept_harms_nobody_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path()).unwrap();
+        let (twice, mut good) = (event(), event());
+        let stage = Uuid::new_v4();
+        let to = Reached {
+            stage,
+            finished: false,
+        };
+        good.reaches = Some(to);
+        let mut bad = event();
+        bad.reaches = Some(to);
+        let all = [
+            vec![event()],
+            vec![bad.clone(), twice.clone(), twice],
+            vec![good.clone(), event()],
+        ];
+        let done = store.add_all(&all).into_iter().map(|d| d.ok());
+        assert_eq!(done.collect::<Vec<_>>(), [Some(1), None, Some(3)]);
+        let numbers = store.undelivered(10).unwrap();
+        let numbers: Vec<u64> = numbers.iter().map(|e| e.number).collect();
+        assert_eq!(numbers, [1, 2, 3]);
+        for store in [&store, &Store::open(folder.path()).unwrap()] {
+            assert_eq!(store.reached(good.campaign, good.person), Some(to));
+            assert_eq!(store.reached(bad.campaign, bad.person), None);
+        }
     }
 
     #[test]
@@ -959,7 +1038,7 @@ mod tests {
                 stage: ids[2],
                 finished: false,
             };
-            assert_eq!(store.reached(ids[0], ids[1]).unwrap(), Some(expected));
+            assert_eq!(store.reached(ids[0], ids[1]), Some(expected));
             assert_eq!(store.old_links().unwrap(), OldLinks::new());
         }
     }
