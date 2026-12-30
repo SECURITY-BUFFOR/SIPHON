@@ -1,0 +1,69 @@
+# Changelog
+
+What changes for the people who use SIPHON and run its server. Versions follow
+[semantic versioning](https://semver.org/). `deploy/update.sh` installs a new one, see
+[Updates](https://siphon.securitybuffor.com/docs/setup/updates/).
+
+## [Unreleased]
+
+## [0.10.0] - 2026-12-30
+
+**Update your agents, too**, best before the next large campaign: what holds out a rush is in the agent. See
+[Update an agent](https://siphon.securitybuffor.com/docs/agents/updates/).
+
+### Added
+- Managers. Accounts with this permission create companies and see only those where they have a role. The role Manager in a
+  company is for its settings and for who works on it.
+- An example file for the import of people. Lists can be saved as CSV and imported again.
+- Images for amd64 and arm64 at `ghcr.io/security-buffor/siphon`, and `siphon-agent` for agents in containers.
+
+### Changed
+- Administrator mode is switched in the bar at the top.
+
+### Fixed
+- Agents hold out when thousands of people come at once. Before, many of them waited for a long time or got no page.
+- Connections on which nobody asks for anything no longer keep others out.
+- A whole office behind one address no longer runs into the limit for a single address.
+- Scanners no longer fill the agent's log.
+
+## [0.9.2] - 2026-12-30
+
+### Added
+- Administrators see an alert when a new version is out, with the command for the update. SIPHON asks GitHub once a day and sends
+  nothing about the server; `UPDATE_CHECK=false` in `deploy/app.env` switches it off.
+- Under an address that is not set up, the HTTPS proxy shows a page that says so. Before, browsers showed a connection error.
+
+### Fixed
+- `deploy/update.sh` restarts the proxy, too. Before, it kept its old files.
+
+## [0.9.1] - 2026-12-29
+
+### Changed
+- Rules about departments and positions have a list with a filter, made for thousands of them.
+- Only scenarios of a company have such rules. Copies for the library come without them, and SIPHON lists them before it saves.
+
+## [0.9.0] - 2026-12-28
+
+Campaigns with rules about departments or positions need agents of this version or newer.
+
+### Added
+- Rules can ask for the department or position of a person.
+- The plugin for AXIOM brings the scenarios of a campaign, too. The design for the report draws their flow graph and has places for
+  screenshots.
+- A design in English for reports about campaigns, on the page **AXIOM**.
+- Operators can remove a signed authorization that was uploaded by mistake. A campaign that is under way keeps its last one.
+- The installer checks Docker before it asks anything, and offers to install Docker's own packages.
+
+### Changed
+- The plugin for AXIOM is ready to run as downloaded: unpack it, name it in AXIOM's `app.env` and restart.
+
+## [0.8.0] - 2026-12-26
+
+First public version: authorized phishing campaigns, from the first email to the report.
+
+[Unreleased]: https://github.com/SECURITY-BUFFOR/SIPHON/compare/v0.10.0...main
+[0.10.0]: https://github.com/SECURITY-BUFFOR/SIPHON/releases/tag/v0.10.0
+[0.9.2]: https://github.com/SECURITY-BUFFOR/SIPHON/commit/1f27aea
+[0.9.1]: https://github.com/SECURITY-BUFFOR/SIPHON/commit/b8ebb82
+[0.9.0]: https://github.com/SECURITY-BUFFOR/SIPHON/commit/eafa198
+[0.8.0]: https://github.com/SECURITY-BUFFOR/SIPHON/commit/2826881

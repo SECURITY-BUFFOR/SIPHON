@@ -1,0 +1,21 @@
+name: Idea
+description: Something that SIPHON could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What do you want to get done?
+      description: Describe the situation, not only the button. Leave out names, emails and passwords of real people.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today?
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could SIPHON help?
+    validations:
+      required: true

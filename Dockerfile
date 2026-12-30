@@ -44,6 +44,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # ---------- The agent as a container (--target agent) ----------
 FROM debian:bookworm-slim AS agent
+ARG SIPHON_VERSION=dev
+LABEL org.opencontainers.image.title="SIPHON agent" \
+      org.opencontainers.image.description="The agent of SIPHON, which serves the pages of a campaign" \
+      org.opencontainers.image.version="${SIPHON_VERSION}" \
+      org.opencontainers.image.source="https://github.com/SECURITY-BUFFOR/SIPHON" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
 RUN --mount=type=bind,from=agents,source=/agents,target=/agents \
     install -m 755 "/agents/siphon-agent-$(uname -m)" /usr/local/bin/siphon-agent \
     && useradd --system --user-group --no-create-home --home-dir /var/lib/siphon-agent --shell /usr/sbin/nologin siphon-agent \
@@ -60,6 +66,7 @@ ARG SIPHON_VERSION=dev
 LABEL org.opencontainers.image.title="SIPHON" \
       org.opencontainers.image.description="Authorized social engineering campaigns" \
       org.opencontainers.image.version="${SIPHON_VERSION}" \
+      org.opencontainers.image.source="https://github.com/SECURITY-BUFFOR/SIPHON" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

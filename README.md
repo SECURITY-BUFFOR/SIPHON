@@ -7,6 +7,8 @@
   <a href="https://siphon.securitybuffor.com/docs/first-campaign/">Your first campaign</a>
 </p>
 
+<p align="center"><a href="https://github.com/SECURITY-BUFFOR/SIPHON/actions/workflows/ci.yml"><img src="https://github.com/SECURITY-BUFFOR/SIPHON/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a></p>
+
 SIPHON runs authorized phishing campaigns against a company's own staff and shows the company who gave away what. It is made
 for security consultants and internal security teams. You host it yourself, and all data stays on your server.
 
@@ -97,6 +99,7 @@ with an HTTPS proxy in front. The
 updates and backups.
 
 Administrators see an alert when a new version is out. `deploy/update.sh` makes a backup and installs it.
+[CHANGELOG.md](CHANGELOG.md) says what is new.
 
 ## How it works
 
@@ -125,7 +128,10 @@ scripts/e2e.sh                                                    # the web app 
 scripts/install-test.sh                                           # installs, updates and restores in containers
 ```
 
-[Development](https://siphon.securitybuffor.com/docs/development/) says where everything is.
+[Development](https://siphon.securitybuffor.com/docs/development/) says where everything is, and
+[CONTRIBUTING.md](CONTRIBUTING.md) how to report problems and suggest changes.
+
+Found a vulnerability? Please report it privately, as [SECURITY.md](SECURITY.md) says.
 
 ## Licence
 
