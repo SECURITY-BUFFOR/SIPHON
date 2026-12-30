@@ -924,6 +924,93 @@ async fn a_file_leaves_a_company_like_a_copy_for_the_library() {
 }
 
 #[tokio::test]
+async fn attachments_go_with_a_scenario() {
+    let mut w = World::new().await;
+    let own = w.scenario().await;
+    let email = format!("{own}/email");
+    let path = format!("attachments/{}.svg", Uuid::new_v4());
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><text>Acme</text></svg>";
+    let url = format!("{email}/files?path={path}");
+    let (status, v) = w.who.upload(&url, "file", "a", svg).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let (rules, plan) = (Uuid::new_v4(), Uuid::new_v4());
+    let all = json!([
+        {"id": rules, "kind": "docx", "name": "Acme rules", "title": "Rules of Acme",
+         "text": "Acme wants\nall of Acme", "button": "Ask Acme"},
+        {"id": plan, "kind": "own", "name": "Plan", "file": path},
+    ]);
+    let version = w.get(&email).await["version"].clone();
+    let body = json!({"version": version, "attachments": all});
+    let (status, v) = w.who.put(&email, body).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    // What names the client in them is on the list. The file has the name that people know.
+    let shown = w.get(&format!("{own}/mentions")).await;
+    let of = |list: &Value| {
+        let list = list.as_array().unwrap().iter();
+        let list = list.map(|m| json!([m["part"], m["path"], m["count"], m["replaceable"]]));
+        list.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        json!(of(&shown["mentions"])),
+        json!([
+            ["attachment", "Acme rules.docx", 5, true],
+            ["file", "Plan.svg", 1, false],
+        ])
+    );
+    assert!(shown["unread"].to_string().contains("Plan.svg"), "{shown}");
+    assert!(!shown.to_string().contains("attachments/"), "{shown}");
+
+    let mut body = w.looked_at(&own).await;
+    body["replace_name"] = json!(true);
+    let entry = w.copy(&own, body).await;
+    let copy = w.get(&format!("{entry}/email")).await;
+    let first = &copy["attachments"][0];
+    assert_eq!(first["name"], "{{ company.name }} rules.docx");
+    let expected = "{{ company.name }} wants\nall of {{ company.name }}";
+    assert_eq!(first["text"], expected);
+    assert_eq!(copy["attachments"][1]["file"], path);
+    let files = copy["files"].to_string();
+    assert!(files.contains(&path), "{files}");
+
+    // Through a file it comes back whole, and can be saved as it is.
+    let data = w.who.download(&format!("{entry}/export")).await;
+    let (status, v) = w.read("library", &data).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let again = format!("{}/email", scenario_url(&v));
+    let back = w.get(&again).await;
+    assert_eq!(back["attachments"][0]["text"], expected);
+    assert_ne!(back["attachments"][0]["id"], first["id"]);
+    let body = json!({"version": 1, "subject": "New", "attachments": back["attachments"]});
+    let (status, v) = w.who.put(&again, body).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    // A stranger does not get anything in this way that could not be uploaded.
+    let changed = |from: &str, to: &str| {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&data)).unwrap();
+        let mut new = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for number in 0..zip.len() {
+            let mut entry = zip.by_index(number).unwrap();
+            let mut content = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut content).unwrap_or_default();
+            let options = zip::write::SimpleFileOptions::default();
+            new.start_file(&*entry.name().unwrap(), options).unwrap();
+            let content = content.replace(from, to);
+            std::io::Write::write_all(&mut new, content.as_bytes()).unwrap();
+        }
+        new.finish().unwrap().into_inner()
+    };
+    for (from, to, about) in [
+        ("<text>Acme", "<script>x()</script><text>Acme", "script"),
+        ("Ask {{ company.name }}", "{{ nope }}", "nope"),
+    ] {
+        let (status, v) = w.read("library", &changed(from, to)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{about}: {v}");
+        assert!(text(&v["detail"]).contains(about), "{v}");
+    }
+}
+
+#[tokio::test]
 async fn rules_about_people_stay_with_the_company() {
     let mut w = World::new().await;
     let own = w.scenario().await;

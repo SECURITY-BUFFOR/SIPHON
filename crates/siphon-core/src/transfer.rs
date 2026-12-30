@@ -14,7 +14,7 @@ use crate::page_files::{self, Owner};
 use crate::pages::bundle::{self, BUNDLE_MAX, Bundle};
 use crate::pages::{self, Files, Report, View};
 use crate::scenarios::{self, Place, Scenario, aside};
-use crate::{ApiError, AppContext, emails, mentions};
+use crate::{ApiError, AppContext, attachments, emails, mentions};
 
 /// A file for somebody to save.
 pub struct Saved {
@@ -140,8 +140,21 @@ pub async fn import(ctx: &AppContext, place: &Place, data: Vec<u8>) -> Result<Sc
         let mut read = bundle::read(&data)?;
         let about = about(&mut read)?;
         // It must be possible to finish everything, too.
-        if let Some(email) = &read.email {
+        if let Some(email) = &mut read.email {
             emails::not_too_long(&email.text)?;
+            let all = std::mem::take(&mut email.attachments).into_iter();
+            email.attachments = all.map(attachments::tidy).collect();
+            let wrong = attachments::check(&email.attachments, Some(&email.files));
+            if let Some(problem) = wrong.into_iter().next() {
+                let name = email
+                    .attachments
+                    .iter()
+                    .find(|a| Some(a.id) == problem.attachment);
+                let name = name.map_or("", |a| a.name.as_str());
+                let text = format!("The attachment “{name}” cannot be used. {}", problem.text);
+                return Err(ApiError::bad_request(text));
+            }
+            attachments::note_codes(&mut email.attachments, &email.files);
             pages::render(&email.html, &email.files, &brand, View::Email)?;
         }
         for page in &read.pages {

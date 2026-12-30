@@ -157,6 +157,34 @@ pub(crate) fn own_files(all: &[Attachment]) -> BTreeSet<&str> {
     own.map(|a| a.file.as_str()).collect()
 }
 
+/// Leaves out files that somebody made for an attachment that was never saved.
+pub(crate) fn drop_unused(all: &[Attachment], files: &mut Files) {
+    let own = own_files(all);
+    files.retain(|path, _| !is_own(path) || own.contains(path.as_str()));
+}
+
+/// Gives attachments and their files other ids.
+pub(crate) fn with_ids(
+    all: &mut [Attachment],
+    files: &mut Files,
+    ids: impl IntoIterator<Item = Uuid>,
+) {
+    let (own, rest): (Files, Files) = std::mem::take(files)
+        .into_iter()
+        .partition(|(path, _)| is_own(path));
+    *files = rest;
+    for (a, id) in all.iter_mut().zip(ids) {
+        a.id = id;
+        if a.kind == AttachmentKind::Own {
+            let new = format!("{FOLDER}{id}.{}", ending(a));
+            if let Some(file) = own.get(&a.file) {
+                files.insert(new.clone(), file.clone());
+            }
+            a.file = new;
+        }
+    }
+}
+
 /// What an attachment tells about whoever has it.
 pub(crate) fn tells(a: &Attachment, files: &Files) -> Option<Tells> {
     if a.kind == AttachmentKind::Own {

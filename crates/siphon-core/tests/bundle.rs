@@ -165,6 +165,51 @@ fn rules_about_people_go_along() {
 }
 
 #[test]
+fn attachments_go_along() {
+    let mut old = scenario();
+    let email = old.email.as_mut().unwrap();
+    let (id, own, left) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (path, unused) = (
+        format!("attachments/{own}.svg"),
+        format!("attachments/{left}.svg"),
+    );
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec();
+    for path in [&path, &unused] {
+        email.files.insert(path.clone(), file(path, svg.clone()));
+    }
+    let all = json!([
+        {"id": id, "kind": "ics", "name": "invite.ics", "title": "Audit", "days": 2,
+         "time": "10:00", "minutes": 30},
+        {"id": own, "kind": "own", "name": "Plan.svg", "file": path},
+    ]);
+    email.attachments = serde_json::from_value(all).unwrap();
+    let data = write(&old).unwrap();
+    assert_eq!(write(&old).unwrap(), data);
+    // An older SIPHON would leave them out without a word.
+    assert_eq!(version(&data), 3);
+    let whole = zipped(&entries(&data));
+    for id in [id, own, left].map(|id| id.to_string()) {
+        let packed = entries(&whole).into_iter();
+        let mut found = packed.filter(|(name, data)| {
+            name.contains(&id) || String::from_utf8_lossy(data).contains(&id)
+        });
+        assert!(found.next().is_none(), "{id}");
+    }
+    let new = read(&data).unwrap().email.unwrap();
+    let old = old.email.unwrap();
+    assert_eq!(new.attachments.len(), 2);
+    let mut invite = new.attachments[0].clone();
+    assert_ne!(invite.id, id);
+    invite.id = id;
+    assert_eq!(invite, old.attachments[0]);
+    let plan = &new.attachments[1];
+    assert_eq!(plan.file, format!("attachments/{}.svg", plan.id));
+    assert_eq!(new.files[&plan.file].data, svg);
+    // The picture and the drawing, but not what nobody used.
+    assert_eq!(new.files.len(), 2);
+}
+
+#[test]
 fn what_is_written_can_be_read() {
     let old = scenario();
     let data = write(&old).unwrap();
@@ -316,7 +361,7 @@ fn a_wrong_file_is_refused_with_its_reason() {
         (changed(same, &[("scenario.json", b"{")]), "scenario.json"),
         (changed(same, &[("scenario.json", b"[]")]), "scenario.json"),
         (
-            changed(|j| j["siphon_scenario"] = json!(3), &[]),
+            changed(|j| j["siphon_scenario"] = json!(4), &[]),
             "newer SIPHON",
         ),
         (

@@ -18,7 +18,7 @@ use crate::page_files::{self, Owner};
 use crate::pages::mentions::{Names, without};
 use crate::pages::{self, Files, Kind};
 use crate::scenarios::{self, Place, Scenario};
-use crate::{ApiError, AppContext, library, mentions};
+use crate::{ApiError, AppContext, attachments, library, mentions};
 
 /// For pages of the source: which service of the company they imitate in the copy.
 pub(crate) type Services = HashMap<Uuid, Option<Uuid>>;
@@ -111,6 +111,11 @@ pub(crate) async fn content(
             let of_text = |text: &str| without(text, &names.in_text(text));
             email.subject = of_text(&email.subject);
             email.text = of_text(&email.text);
+            for a in &mut email.attachments {
+                for part in [&mut a.name, &mut a.title, &mut a.text, &mut a.button] {
+                    *part = of_text(part);
+                }
+            }
             let html = std::mem::take(&mut email.html);
             email.html = without_names(names, html, Kind::Email).await?;
         }
@@ -159,7 +164,9 @@ pub(crate) async fn whole(
         ..Whole::default()
     };
     if let Some((id, email)) = content.email {
-        let files = stored.copy(ctx, to, Owner::Email(id)).await?;
+        let mut files = page_files::read_all(ctx, Owner::Email(id)).await?;
+        attachments::drop_unused(&email.attachments, &mut files);
+        let files = stored.keep(ctx, to, &files).await?;
         whole.email = Some((email, files));
     }
     for (id, mut page) in content.stages {

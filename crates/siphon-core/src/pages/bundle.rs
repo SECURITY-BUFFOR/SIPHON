@@ -18,6 +18,7 @@ use super::{
     all_or_none, email, file, megabytes,
 };
 use crate::ApiError;
+use crate::attachments::{self, ATTACHMENTS_MAX};
 use crate::services::KINDS;
 
 /// Everything in the file, in bytes, packed or not.
@@ -36,9 +37,11 @@ const INDEX: &str = "scenario.json";
 const INDEX_MAX: usize = 4 * 1024 * 1024;
 /// How it is written now. Any change that an older SIPHON would read wrongly needs another number.
 ///
-/// 2: rules about departments and positions. Without any it is still the first version.
-const VERSION: u64 = 2;
-const VERSION_BEFORE: u64 = 1;
+/// 2: rules about departments and positions. 3: attachments. Without any of these it is still the
+/// first version.
+const VERSION: u64 = 3;
+const VERSION_PEOPLE: u64 = 2;
+const VERSION_FIRST: u64 = 1;
 /// Longest name of a page, in characters.
 const NAME_MAX: usize = 200;
 
@@ -187,7 +190,16 @@ impl<'a> Entries<'a> {
 /// The scenario as a file. The same scenario always gives the same bytes.
 pub fn write(b: &Bundle) -> Result<Vec<u8>, ApiError> {
     let mut entries = Entries::default();
-    let email = b.email.as_ref().map(|email| {
+    let mut email = b.email.clone();
+    if let Some(Email {
+        attachments, files, ..
+    }) = &mut email
+    {
+        // Their own ids would say from where they come.
+        attachments::with_ids(attachments, files, (1..).map(Uuid::from_u128));
+    }
+    let has_attachments = email.as_ref().is_some_and(|e| !e.attachments.is_empty());
+    let email = email.as_ref().map(|email| {
         let name = free_name("email.html", &email.files);
         let html = entries.add("email", &name, email.html.as_bytes());
         let text = (!email.text.is_empty()).then(|| {
@@ -221,10 +233,11 @@ pub fn write(b: &Bundle) -> Result<Vec<u8>, ApiError> {
     let mut rules = b.pages.iter().flat_map(|page| &page.rules);
     let about_people = rules.any(|rule| rule.person().is_some());
     let index = Index {
-        siphon_scenario: if about_people {
-            VERSION
-        } else {
-            VERSION_BEFORE
+        // The oldest version that knows everything in it.
+        siphon_scenario: match (has_attachments, about_people) {
+            (true, _) => VERSION,
+            (false, true) => VERSION_PEOPLE,
+            (false, false) => VERSION_FIRST,
         },
         name: b.name.clone(),
         description: b.description.clone(),
@@ -386,7 +399,7 @@ fn read_index(data: &[u8]) -> Result<Index, ApiError> {
             "This file was saved by a newer SIPHON. Update this one, then upload it again.",
         ));
     }
-    if version.is_none_or(|version| version < VERSION_BEFORE) {
+    if version.is_none_or(|version| version < VERSION_FIRST) {
         return Err(wrong(format!("{INDEX} does not say how it is written.")));
     }
     if has_zero(data) {
@@ -469,12 +482,19 @@ fn read_email(all: &Unpacked, entry: EmailEntry, room: &mut usize) -> Result<Ema
         files: beside(all, &entry.html, text, Kind::Email, room)?,
         attached: Vec::new(),
     };
-    let made = email::email_of(mail, true)?;
+    let mut made = email::email_of(mail, true)?;
+    let mut attachments = entry.attachments;
+    if attachments.len() > ATTACHMENTS_MAX {
+        let text = format!("An email can have up to {ATTACHMENTS_MAX} attachments.");
+        return Err(ApiError::bad_request(text));
+    }
+    let ids = std::iter::repeat_with(Uuid::new_v4);
+    attachments::with_ids(&mut attachments, &mut made.files, ids);
     Ok(Email {
         subject: made.subject,
         html: made.html,
         text: made.text,
-        attachments: entry.attachments,
+        attachments,
         files: made.files,
         report: made.report,
     })

@@ -14,7 +14,7 @@ use crate::pages::mentions::{Found, Names};
 use crate::pages::{File, Files};
 use crate::scenarios::{Scenario, aside};
 use crate::services::KINDS;
-use crate::{ApiError, AppContext, engagements};
+use crate::{ApiError, AppContext, attachments, engagements};
 
 /// What names a company: its name, its domains and addresses, who approves the tests and helps, from
 /// where its emails come, and its services.
@@ -205,13 +205,23 @@ pub async fn list(
         let end = about.redirect_url.as_deref().unwrap_or_default();
         list.plain(&names, None, "end", &[end]);
         if let Some(email) = siphon_db::emails::of(pool, s.id).await? {
-            let files = page_files::read_all(ctx, Owner::Email(email.id)).await?;
+            let mut files = page_files::read_all(ctx, Owner::Email(email.id)).await?;
+            attachments::drop_unused(&email.content.attachments, &mut files);
             let names = names.clone();
             let work = move || {
                 let email = &email.content;
                 list.add(None, "subject", None, names.in_text(&email.subject));
                 list.html(&names, None, &email.html);
                 list.add(None, "text", None, names.in_text(&email.text));
+                for a in &email.attachments {
+                    let parts = [&a.name, &a.title, &a.text, &a.button].into_iter();
+                    let found = parts.flat_map(|part| names.in_text(part));
+                    list.add(None, "attachment", Some(&a.name), found.collect());
+                    // The only name of it that people know.
+                    if let Some(file) = files.remove(&a.file) {
+                        files.insert(a.name.clone(), file);
+                    }
+                }
                 list.files(&names, None, &email.html, &files);
                 list
             };
