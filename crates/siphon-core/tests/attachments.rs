@@ -486,15 +486,15 @@ fn numbers_in_excel_look_as_somebody_typed_them() {
     let a = design(Xlsx, &format!("<table><tr>{cells}</tr></table>"));
     let excel = Office::of(&made(&a).data);
     let styles = excel.part("xl/styles.xml");
-    let formats: BTreeMap<&str, &str> = between(&styles, "<numFmt numFmtId=\"", "/>")
+    let formats: BTreeMap<&str, &str> = between(styles, "<numFmt numFmtId=\"", "/>")
         .into_iter()
         .map(|format| format.split_once("\" formatCode=\"").unwrap())
         .map(|(id, code)| (id, code.trim_end_matches('"')))
         .collect();
-    let looks = between(&styles, "<cellXfs", "</cellXfs>")[0];
+    let looks = between(styles, "<cellXfs", "</cellXfs>")[0];
     let looks = between(looks, "<xf numFmtId=\"", "\"");
     let sheet = excel.part("xl/worksheets/sheet1.xml");
-    let cells = between(&sheet, "<c r=", "</c>").into_iter();
+    let cells = between(sheet, "<c r=", "</c>").into_iter();
     let shown = cells.filter(|cell| cell.contains("<v>")).map(|cell| {
         let look: usize = between(cell, " s=\"", "\"")[0].parse().unwrap();
         let format = looks[look];

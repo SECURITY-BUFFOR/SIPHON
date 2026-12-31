@@ -65,6 +65,9 @@ test('a second factor is asked for once it is set up', async ({ page, newPage })
   await login(page, user.username, user.password);
   await page.goto('/users/self/security');
   await expect(page.getByText('No second factor yet')).toBeVisible();
+  // They are for the day when somebody does not have the app with them.
+  const codes = page.getByRole('button', { name: 'Backup codes' });
+  await expect(codes).toBeDisabled();
   await checkPhone(page);
   // Adding one needs a confirmed identity.
   await page.getByRole('button', { name: 'Add authenticator app' }).click();
@@ -77,6 +80,10 @@ test('a second factor is asked for once it is set up', async ({ page, newPage })
   await page.getByLabel('Code from the app').fill(totp(secret));
   await page.getByRole('button', { name: 'Activate' }).click();
   await expect(page.getByRole('cell', { name: 'Authenticator app' })).toBeVisible();
+  await codes.click();
+  await page.getByRole('button', { name: 'Saved, activate' }).click();
+  await expect(page.getByRole('cell', { name: 'Backup codes' })).toBeVisible();
+  await expect(codes).toBeDisabled();
 
   const again = await newPage();
   await again.goto('/login');

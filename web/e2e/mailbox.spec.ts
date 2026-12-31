@@ -56,6 +56,9 @@ test('a reported email in the mailbox counts without anybody entering it', async
   await card.getByRole('button', { name: 'Change' }).click();
   await dialog.locator('input[type=file]').setInputFiles(AUTHORITY);
   await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toContainText('Enter the password again, because the server changes.');
+  await dialog.getByLabel('Password').fill('wrong');
+  await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toHaveCount(0);
   await check.click();
   await expect(card.getByRole('status')).toContainText('refuses the sign-in');
