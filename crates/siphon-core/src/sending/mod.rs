@@ -8,7 +8,7 @@
 mod schedule;
 mod worker;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -44,7 +44,7 @@ const PROBLEMS: i64 = 500;
 pub async fn run(ctx: AppContext, end: CancellationToken) {
     let mut workers = JoinSet::new();
     let mut busy: HashMap<Uuid, AbortHandle> = HashMap::new();
-    let mut backups: HashSet<Uuid> = HashSet::new();
+    let mut backups: HashMap<Uuid, AbortHandle> = HashMap::new();
     while !end.is_cancelled() {
         while let Some(done) = workers.try_join_next() {
             if let Err(e) = done {
@@ -52,6 +52,8 @@ pub async fn run(ctx: AppContext, end: CancellationToken) {
             }
         }
         busy.retain(|_, worker| !worker.is_finished());
+        // One that stopped unexpectedly is made again.
+        backups.retain(|_, backup| !backup.is_finished());
         let pause = match look(&ctx, &mut backups).await {
             Ok(senders) => {
                 for sender in senders {
@@ -72,7 +74,10 @@ pub async fn run(ctx: AppContext, end: CancellationToken) {
 }
 
 /// Tidies up after servers that were interrupted. Returns the senders with an email that is due.
-async fn look(ctx: &AppContext, backups: &mut HashSet<Uuid>) -> Result<Vec<Uuid>, ApiError> {
+async fn look(
+    ctx: &AppContext,
+    backups: &mut HashMap<Uuid, AbortHandle>,
+) -> Result<Vec<Uuid>, ApiError> {
     let pool = &ctx.db.pool;
     let text = "The server was interrupted while this email was on its way.";
     let lost = db::give_up(pool, longest(ctx), &sealed(ctx, text)?).await?;
@@ -80,9 +85,9 @@ async fn look(ctx: &AppContext, backups: &mut HashSet<Uuid>) -> Result<Vec<Uuid>
         tracing::warn!("{lost} emails were on their way when a server was interrupted");
     }
     for c in db::without_backup(pool, BACKUP).await? {
-        if backups.insert(c.id) {
-            tokio::spawn(campaigns::back_up(ctx.clone(), c));
-        }
+        backups
+            .entry(c.id)
+            .or_insert_with(|| tokio::spawn(campaigns::back_up(ctx.clone(), c)).abort_handle());
     }
     Ok(db::busy(pool).await?)
 }

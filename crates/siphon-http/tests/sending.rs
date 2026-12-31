@@ -308,6 +308,32 @@ async fn nothing_goes_out_before_the_backup() {
     assert_eq!(w.now().await["backup"], "made");
 }
 
+/// The database can be away just when a backup is ready.
+#[tokio::test]
+async fn a_backup_that_cannot_be_noted_stops_nothing_for_long() {
+    let mut w = World::started(0).await;
+    // A sequence keeps its number when everything else is taken back.
+    for sql in [
+        "CREATE SEQUENCE notes",
+        "CREATE FUNCTION away() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN IF nextval('notes') = 1 THEN RAISE 'away'; END IF; RETURN NEW; END $$",
+        "UPDATE campaigns SET backup = NULL, started_at = now() - interval '1 hour'",
+        "CREATE TRIGGER away BEFORE UPDATE OF backup ON campaigns \
+         FOR EACH ROW EXECUTE FUNCTION away()",
+    ] {
+        w.sql(sql).await;
+    }
+    let folder = w.app.ctx.settings.backup_dir.clone();
+    let backups = || std::fs::read_dir(&folder).unwrap().count();
+    let before = backups();
+    let _sending = sending(&w.app.ctx);
+    w.arrive(1).await;
+    assert_eq!(w.now().await["backup"], "made");
+    assert_eq!(w.number("SELECT last_value FROM notes").await, 2);
+    // The one that is there is enough.
+    assert_eq!(backups(), before + 1);
+}
+
 #[tokio::test]
 async fn after_eight_tries_it_gives_up() {
     let mut w = World::started(1).await;

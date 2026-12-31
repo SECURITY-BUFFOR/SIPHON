@@ -1,5 +1,7 @@
 //! What happens to a campaign: it starts, is paused, goes on and ends.
 
+use std::time::Duration;
+
 use chrono::Utc;
 use rand::seq::SliceRandom;
 use serde_json::{Value, json};
@@ -113,6 +115,9 @@ pub async fn start(
     Ok(now)
 }
 
+/// How long to wait when the database does not take the result of a backup.
+const NOTE_AGAIN: Duration = Duration::from_secs(5);
+
 /// Makes the backup that knows who takes part in a campaign. Without it nobody could tell after
 /// a loss of the server to whom the links belong.
 pub(crate) async fn back_up(ctx: AppContext, c: CampaignRow) {
@@ -140,8 +145,10 @@ pub(crate) async fn back_up(ctx: AppContext, c: CampaignRow) {
             }
         },
     };
-    if let Err(e) = db::set_backup(&ctx.db.pool, c.id, result).await {
+    // The emails wait for this note, and the backup is there already.
+    while let Err(e) = db::set_backup(&ctx.db.pool, c.id, result).await {
         tracing::error!("campaign {}: the backup cannot be noted: {e}", c.id);
+        tokio::time::sleep(NOTE_AGAIN).await;
     }
 }
 
