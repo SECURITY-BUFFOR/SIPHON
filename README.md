@@ -26,6 +26,9 @@ for security consultants and internal security teams. You host it yourself, and 
 
 - **[Scenarios](https://siphon.securitybuffor.com/docs/scenarios/pages/).** An email and the pages behind its link, such as a
   questionnaire, a sign-in page and an explanation. Rules lead people on by what they answered, or by their department and position.
+- **[QR codes and attachments](https://siphon.securitybuffor.com/docs/scenarios/attachments/).** Everybody gets a code or a file of
+  their own: Word, Excel, PowerPoint, PDF, web page, drawing or calendar invitation. SIPHON shows who scanned or opened it. The
+  files only load a picture or open a link, and those with macros are refused.
 - **[Page editor](https://siphon.securitybuffor.com/docs/scenarios/editor/).** Import a saved web page or email and change it by
   clicking on it, or in its HTML, styles and scripts. Keep parts of it as blocks for other pages.
 - **[Library](https://siphon.securitybuffor.com/docs/scenarios/library/).** Keep good scenarios for all your clients, and find
@@ -59,8 +62,8 @@ for security consultants and internal security teams. You host it yourself, and 
 
 ### Results
 
-- **[How far and how fast](https://siphon.securitybuffor.com/docs/results/results/).** Who opened, clicked, answered and gave a
-  password, how soon after the email, and by department. Links that mail servers and security programs open are left out.
+- **[How far and how fast](https://siphon.securitybuffor.com/docs/results/results/).** Who opened, clicked, scanned, answered and
+  gave a password, how soon after the email, and by department. Links that mail servers and security programs open are left out.
 - **[Reported emails](https://siphon.securitybuffor.com/docs/results/reports/).** SIPHON finds them in the
   [mailbox of the client](https://siphon.securitybuffor.com/docs/campaigns/reported-emails/), over IMAP or at Microsoft 365, and
   shows how fast the first warning came. You can also enter them from `.eml`, `.msg` and CSV files, or by hand.
@@ -136,4 +139,5 @@ Found a vulnerability? Please report it privately, as [SECURITY.md](SECURITY.md)
 ## Licence
 
 SIPHON is free software under the GNU Affero General Public License v3.0 or later, see [LICENSE](LICENSE). Data of countries:
-[IP Geolocation by DB-IP](https://db-ip.com), CC BY 4.0.
+[IP Geolocation by DB-IP](https://db-ip.com), CC BY 4.0. Font in PDF attachments:
+[Liberation Sans](https://github.com/liberationfonts/liberation-fonts), SIL Open Font License 1.1.

@@ -6,6 +6,28 @@ What changes for the people who use SIPHON and run its server. Versions follow
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-31
+
+**Update your agents, too**, before the first campaign with a QR code or an attachment: older ones cannot tell who scanned or
+opened it, so such a campaign does not start with them. See
+[Update an agent](https://siphon.securitybuffor.com/docs/agents/updates/).
+
+### Added
+- QR codes in emails. The block **QR code** or `{{ qrcode }}` shows everybody a code with their own link, beside a normal link or
+  in place of it.
+- Attachments that tell whether somebody opened them: Word, Excel, PowerPoint, PDF, web pages, SVG drawings and calendar
+  invitations. Everybody gets a file of their own, with their name, their link or a QR code in it. You write the text, or bring
+  a file that you made yourself.
+- Who scanned a code and who opened or used an attachment stands in the results, in Excel and CSV files, and in AXIOM, with a
+  finding of its own. Files that mail servers and security programs open are left out.
+- SIPHON says before the start when a rule about networks or countries would keep out phones that scan a QR code.
+
+### Changed
+- The report design for AXIOM has fields for QR codes and attachments. Download the design and the plugin again to use them.
+
+### Fixed
+- In saved files, "Opened the email" no longer says that it happened on the website at the end.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added

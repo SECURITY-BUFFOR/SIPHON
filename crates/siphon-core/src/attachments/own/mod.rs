@@ -19,7 +19,7 @@ mod xml;
 /// What somebody made, as far as it is the same for everybody.
 pub enum Own {
     Office(Box<office::Template>),
-    Pdf(pdf::Template),
+    Pdf(Box<pdf::Template>),
     Page(web::Template),
     Drawing(web::Template),
 }
@@ -55,7 +55,7 @@ impl Own {
             "docx" => office::Template::read(office::App::Word, data).map(Box::new),
             "xlsx" => office::Template::read(office::App::Excel, data).map(Box::new),
             "pptx" => office::Template::read(office::App::PowerPoint, data).map(Box::new),
-            "pdf" => return pdf::Template::read(data).map(Self::Pdf),
+            "pdf" => return pdf::Template::read(data).map(Box::new).map(Self::Pdf),
             "html" | "htm" => return web::Template::page(data).map(Self::Page),
             "svg" => return web::Template::drawing(data).map(Self::Drawing),
             "docm" | "dotm" | "xlsm" | "xltm" | "xlsb" | "xlam" | "pptm" | "potm" | "ppsm" => {

@@ -107,11 +107,9 @@ impl Package {
         self.add("docProps/core.xml", core, about(sheet));
         let mut all = Relations::default();
         all.part("officeDocument", main);
-        let whole = format!(
-            "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/\
-             relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>"
-        );
-        all.list.push_str(&whole);
+        let whole = "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/\
+             relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>";
+        all.list.push_str(whole);
         let types = format!(
             "{HEAD}<Types xmlns=\"{TYPES}\"><Default Extension=\"rels\" \
              ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\

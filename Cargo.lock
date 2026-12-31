@@ -3793,7 +3793,7 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "siphon"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3815,7 +3815,7 @@ dependencies = [
 
 [[package]]
 name = "siphon-agent"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3868,7 +3868,7 @@ dependencies = [
 
 [[package]]
 name = "siphon-config"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "dotenvy",
  "serde_json",
@@ -3877,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "siphon-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3941,7 +3941,7 @@ dependencies = [
 
 [[package]]
 name = "siphon-crypto"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -3956,7 +3956,7 @@ dependencies = [
 
 [[package]]
 name = "siphon-db"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3972,7 +3972,7 @@ dependencies = [
 
 [[package]]
 name = "siphon-http"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4023,7 +4023,7 @@ dependencies = [
 
 [[package]]
 name = "siphon-protocol"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
