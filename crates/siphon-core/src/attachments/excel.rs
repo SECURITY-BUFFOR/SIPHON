@@ -1,7 +1,7 @@
 //! A file of Excel. Text, tables and boxes stand in cells, so that people can sort and copy them.
 //! Everything that has a place of its own lies above the cells.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use siphon_db::emails::PaperSize;
 use siphon_protocol::text::escaped;
@@ -32,6 +32,15 @@ fn is_number(text: &str) -> bool {
     let (whole, part) = digits.split_once('.').unwrap_or((digits, "0"));
     let all = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     all(whole) && all(part) && digits.len() <= 15 && (whole == "0" || !whole.starts_with('0'))
+}
+
+/// How many decimals a number needs so that Excel shows the last nought, too. 0 is for those that
+/// it shows as they are.
+fn decimals(number: &str) -> usize {
+    match number.split_once('.') {
+        Some((_, part)) if part.ends_with('0') => part.len(),
+        _ => 0,
+    }
 }
 
 // ---- drawings ----
@@ -82,7 +91,17 @@ struct Looks {
     fonts: Vec<String>,
     fills: Vec<String>,
     borders: Vec<String>,
+    /// So many decimals are shown somewhere.
+    decimals: BTreeSet<usize>,
     cells: Vec<String>,
+}
+
+/// Those before are the ones of Excel.
+fn format_of(decimals: usize) -> usize {
+    match decimals {
+        0 => 0,
+        decimals => 163 + decimals,
+    }
 }
 
 fn number_of(all: &mut Vec<String>, one: String) -> usize {
@@ -159,12 +178,18 @@ impl Looks {
             ],
             ..Self::default()
         };
-        looks.cell(None, &Square::default(), None);
+        looks.cell(None, &Square::default(), None, 0);
         looks
     }
 
     /// The number of a look.
-    fn cell(&mut self, look: Option<&Look>, square: &Square, stands: Option<Stands>) -> usize {
+    fn cell(
+        &mut self,
+        look: Option<&Look>,
+        square: &Square,
+        stands: Option<Stands>,
+        decimals: usize,
+    ) -> usize {
         let font = look.map_or(0, |look| number_of(&mut self.fonts, letters(look, "name")));
         let fill = square.fill.map_or(0, |colour| {
             let fill = format!(
@@ -205,10 +230,14 @@ impl Looks {
                 stands.upright
             )
         });
+        if decimals > 0 {
+            self.decimals.insert(decimals);
+        }
         let cell = format!(
-            "<xf numFmtId=\"0\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\" \
-             xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" \
-             applyAlignment=\"1\">{stands}</xf>"
+            "<xf numFmtId=\"{}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\" \
+             xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" \
+             applyBorder=\"1\" applyAlignment=\"1\">{stands}</xf>",
+            format_of(decimals)
         );
         number_of(&mut self.cells, cell)
     }
@@ -222,8 +251,16 @@ impl Looks {
             let inside: String = inside.collect();
             format!("<{tag} count=\"{}\">{inside}</{tag}>", list.len())
         };
+        let formats = self.decimals.iter().map(|decimals| {
+            let (id, noughts) = (format_of(*decimals), "0".repeat(*decimals));
+            format!("<numFmt numFmtId=\"{id}\" formatCode=\"0.{noughts}\"/>")
+        });
+        let formats = match self.decimals.is_empty() {
+            true => String::new(),
+            false => all("numFmts", "", &formats.collect::<Vec<_>>()),
+        };
         format!(
-            "{HEAD}<styleSheet xmlns=\"{EXCEL}\">{}{}{}<cellStyleXfs count=\"1\"><xf \
+            "{HEAD}<styleSheet xmlns=\"{EXCEL}\">{formats}{}{}{}<cellStyleXfs count=\"1\"><xf \
              numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>{}\
              <cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/>\
              </cellStyles></styleSheet>",
@@ -437,8 +474,8 @@ impl Words<'_> {
         }
     }
 
-    /// Its text as Excel has it, and whether that is a number.
-    fn content(&self) -> (String, bool) {
+    /// Its text as Excel has it. For a number, also how many decimals it needs.
+    fn content(&self) -> (String, Option<usize>) {
         let mut text = String::new();
         let mut runs = String::new();
         let mark = self.lines.text.mark.as_ref().filter(|_| self.lines.begins);
@@ -465,14 +502,15 @@ impl Words<'_> {
             );
         }
         if is_one && is_number(text.trim()) {
-            return (format!("<v>{}</v>", text.trim()), true);
+            let number = text.trim();
+            return (format!("<v>{number}</v>"), Some(decimals(number)));
         }
         if is_one {
             // Such a text is never a formula.
             let text = escaped(text.trim_end());
-            return (format!("<is><t{}>{text}</t></is>", kept(&text)), false);
+            return (format!("<is><t{}>{text}</t></is>", kept(&text)), None);
         }
-        (format!("<is>{runs}</is>"), false)
+        (format!("<is>{runs}</is>"), None)
     }
 
     fn look(&self) -> &Look {
@@ -598,7 +636,7 @@ fn grid(
         fill: own,
         ..Square::default()
     };
-    let plain_look = looks.cell(None, &plain, None);
+    let plain_look = looks.cell(None, &plain, None, 0);
     let count = columns.0.len() - 1;
     for (n, width) in (1..).zip(columns.sizes()) {
         // Excel counts in digits, and each of them is seven dots wide.
@@ -623,13 +661,14 @@ fn grid(
             let name = format!("{}{}", letters_of(*column), row + 1);
             match texts.get(&(row, *column)) {
                 Some((words, stands)) => {
-                    let look = looks.cell(Some(words.look()), &square, Some(*stands));
-                    let (content, is_number) = words.content();
-                    let kind = if is_number { "" } else { " t=\"inlineStr\"" };
+                    let (content, number) = words.content();
+                    let kind = number.map_or(" t=\"inlineStr\"", |_| "");
+                    let decimals = number.unwrap_or(0);
+                    let look = looks.cell(Some(words.look()), &square, Some(*stands), decimals);
                     cells += &format!("<c r=\"{name}\" s=\"{look}\"{kind}>{content}</c>");
                 }
                 None => {
-                    let look = looks.cell(None, &square, None);
+                    let look = looks.cell(None, &square, None, 0);
                     cells += &format!("<c r=\"{name}\" s=\"{look}\"/>");
                 }
             }

@@ -472,6 +472,47 @@ fn an_excel_file_has_a_table() {
     assert_eq!(sheet.matches("<v>").count(), 1, "{sheet}");
 }
 
+/// The text of what stands between these two in `xml`, every time.
+fn between<'a>(xml: &'a str, from: &str, to: &str) -> Vec<&'a str> {
+    let parts = xml.split(from).skip(1);
+    parts.map(|part| part.split(to).next().unwrap()).collect()
+}
+
+/// A price list says 12.50, and Excel would show 12.5.
+#[test]
+fn numbers_in_excel_look_as_somebody_typed_them() {
+    let typed = ["12.50", "12.5", "7", "0.0", "-3.100"];
+    let cells = typed.map(|cell| format!("<td>{cell}</td>")).concat();
+    let a = design(Xlsx, &format!("<table><tr>{cells}</tr></table>"));
+    let excel = Office::of(&made(&a).data);
+    let styles = excel.part("xl/styles.xml");
+    let formats: BTreeMap<&str, &str> = between(&styles, "<numFmt numFmtId=\"", "/>")
+        .into_iter()
+        .map(|format| format.split_once("\" formatCode=\"").unwrap())
+        .map(|(id, code)| (id, code.trim_end_matches('"')))
+        .collect();
+    let looks = between(&styles, "<cellXfs", "</cellXfs>")[0];
+    let looks = between(looks, "<xf numFmtId=\"", "\"");
+    let sheet = excel.part("xl/worksheets/sheet1.xml");
+    let cells = between(&sheet, "<c r=", "</c>").into_iter();
+    let shown = cells.filter(|cell| cell.contains("<v>")).map(|cell| {
+        let look: usize = between(cell, " s=\"", "\"")[0].parse().unwrap();
+        let format = looks[look];
+        let format = formats.get(format).copied().unwrap_or(format);
+        (between(cell, "<v>", "</v>")[0], format)
+    });
+    assert_eq!(
+        shown.collect::<Vec<_>>(),
+        [
+            ("12.50", "0.00"),
+            ("12.5", "0"),
+            ("7", "0"),
+            ("0.0", "0.0"),
+            ("-3.100", "0.000"),
+        ]
+    );
+}
+
 #[test]
 fn a_presentation_has_slides() {
     let file = made(&attachment(Pptx));
