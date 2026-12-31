@@ -334,10 +334,14 @@ async fn files_and_qr_codes_are_in_the_tables() {
         ("Went on from “Invoice.docx”", 1.0),
         ("Opened “List.pdf”", 1.0),
         ("Went on from “List.pdf”", 1.0),
-        ("Visits by programs, not counted", 1.0),
+        ("Visits by programs, not counted", 2.0),
     ] {
         assert_eq!(says(&book, name), Some(count), "{name}");
     }
+    // The table of these visits says the same.
+    let programs = book.table("Automatic visits");
+    let visits = programs.iter().map(|p| number(&p["Visits"]));
+    assert_eq!(visits.sum::<f64>(), 2.0);
     let people = book.table("People");
     let did =
         |column: &str| -> Vec<String> { people.iter().map(|p| p[column].to_string()).collect() };
@@ -366,7 +370,7 @@ async fn files_and_qr_codes_are_in_the_tables() {
     };
     for (what, times) in [
         ("Opened the email", 1),
-        ("Scanned the QR code", 1),
+        ("Scanned the QR code", 2),
         ("Opened the attachment “Invoice.docx”", 3),
         ("Used the link in the attachment “Invoice.docx”", 1),
         ("Scanned the QR code in the attachment “List.pdf”", 1),

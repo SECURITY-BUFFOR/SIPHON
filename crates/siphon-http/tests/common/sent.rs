@@ -150,7 +150,7 @@ impl Sent {
     }
 
     /// p0 scans the code in the email, p1 opens the invoice and goes on from there, p2 scans the
-    /// code in the list, but is not let in, and a program opens the invoice of p3.
+    /// code in the list, but is not let in, and a program opens the invoice of p3 and scans their code.
     pub async fn files_are_opened(&self, invoice: Uuid, list: Uuid) {
         let phone = |did: Did| Did {
             ip: "203.0.113.77".into(),
@@ -176,6 +176,8 @@ impl Sent {
             phone(self.did("refused", 2, self.questions, 1301)),
             // A gateway opens everything that comes with an email.
             self.did("attachment_opened", 3, invoice, 4),
+            // It reads the codes in it, too.
+            self.did("scanned", 3, campaign, 5),
         ])
         .await;
     }

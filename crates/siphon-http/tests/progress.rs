@@ -141,7 +141,7 @@ async fn files_and_qr_codes_have_numbers_of_their_own() {
     );
     assert_eq!(
         v["automatic"],
-        json!({"visits": 0, "pictures": 0, "files": 1})
+        json!({"visits": 1, "pictures": 0, "files": 1})
     );
     assert_eq!((&v["passed_on"], &v["not_let_in"]), (&json!(0), &json!(1)));
     // Whoever has a file open has the email open.

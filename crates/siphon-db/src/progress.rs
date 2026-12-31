@@ -61,7 +61,8 @@ pub async fn went(pool: &PgPool, campaign: Uuid, only: Option<Uuid>) -> DbResult
                  bool_or(human AND kind = 'refused') AS not_let_in, \
                  array_agg(DISTINCT stage_id) FILTER (WHERE human AND on_page) AS seen, \
                  array_agg(DISTINCT stage_id) FILTER (WHERE kind = 'submitted') AS sent, \
-                 count(*) FILTER (WHERE NOT human AND kind IN ('visited', 'refused')) AS visits, \
+                 count(*) FILTER (WHERE NOT human AND (kind IN ('visited', 'refused') \
+                     OR kind = 'scanned' AND NOT of_file)) AS visits, \
                  count(*) FILTER (WHERE NOT human AND kind = 'opened') AS pictures, \
                  count(*) FILTER (WHERE NOT human AND of_file) AS files, \
                  bool_or(human AND kind = 'scanned') AS scanned, \
