@@ -300,6 +300,12 @@ async fn the_preview_is_filled_in_for_a_made_up_person() {
         plain.contains("Hi Anna,") && plain.contains("https://"),
         "{plain}"
     );
+    assert_eq!(v["attachments"], json!([]));
+    let all = json!([word("Rules for {{ first_name }}: {{ extra.office }}")]);
+    let (_, v) = w.put(json!({"version": 2, "attachments": all})).await;
+    assert_eq!(v["version"], 3, "{v}");
+    let (_, v) = w.operator.get(&format!("{}/preview", w.email())).await;
+    assert_eq!(v["attachments"], json!(["Rules for Anna_ office.docx"]));
 }
 
 #[tokio::test]

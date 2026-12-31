@@ -1,6 +1,6 @@
 //! What a campaign needs before it can start, and what of it is there.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ use crate::agents;
 use crate::axiom::language::Language;
 use crate::certificates::Status;
 use crate::companies::Company;
-use crate::emails::Email;
+use crate::emails::{self, Email};
 use crate::engagements::{self, Engagement, State};
 use crate::flow;
 use crate::people::{self, Person};
@@ -324,21 +324,39 @@ fn called(name: &str) -> Option<String> {
     Some(named.into())
 }
 
-/// Placeholders for which there is nothing to put in.
+/// What a place is called where a placeholder stands.
+fn attachment(name: &str) -> String {
+    format!("the attachment “{name}”")
+}
+
+/// Placeholders for which there is nothing to put in. `own` has the names of those in files that
+/// somebody made.
 fn values<'a>(
     email: Option<&Email>,
+    own: &[(String, BTreeSet<String>)],
     stages: &[Stage],
     company: &Company,
     people: impl Iterator<Item = &'a (Uuid, Person)>,
 ) -> Vec<Check> {
     // Each placeholder with the first place that uses it.
     let mut used: BTreeMap<&str, String> = BTreeMap::new();
-    let of_email = email.map(|e| &e.content).into_iter();
+    let content = email.map(|e| &e.content);
+    let of_email = content.into_iter();
     let of_email = of_email.flat_map(|c| [&c.subject, &c.html, &c.text]);
     let of_email = of_email.map(|part| ("the email".to_string(), part));
+    let attachments = content.into_iter().flat_map(|c| &c.attachments);
+    let attachments = attachments.flat_map(|a| {
+        let parts = [&a.name, &a.title, &a.text, &a.button];
+        parts.map(|part| (attachment(&a.name), part))
+    });
     let of_pages = stages.iter();
     let of_pages = of_pages.map(|s| (format!("the page “{}”", s.name), &s.html));
-    for (place, part) in of_email.chain(of_pages) {
+    for (file, names) in own {
+        for name in names {
+            used.entry(name).or_insert_with(|| attachment(file));
+        }
+    }
+    for (place, part) in of_email.chain(attachments).chain(of_pages) {
         for (_, name) in text::placeholders(part) {
             used.entry(name).or_insert_with(|| place.clone());
         }
@@ -371,6 +389,16 @@ fn values<'a>(
         }
     }
     found
+}
+
+/// Phones scan QR codes, and are often in none of the networks from where pages can be opened.
+fn codes(email: Option<&Email>, e: &Engagement) -> Option<Check> {
+    let has_code = email.is_some_and(|email| emails::shows_code(&email.content));
+    (has_code && !e.visitors.is_everybody()).then(|| {
+        let text = "Only certain networks or countries can open the pages. A phone that scans the \
+                    QR code is often somewhere else, and does not get to them.";
+        Check::advice("qrcode", text)
+    })
 }
 
 /// Rules about departments and positions that fit nobody: most likely the list has no such column.
@@ -460,6 +488,7 @@ async fn address(
     c: &Campaign,
     e: &Engagement,
     stages: &[Stage],
+    email: Option<&Email>,
     now: DateTime<Utc>,
 ) -> Result<Vec<Check>, ApiError> {
     let Some((address, updated)) = address_of(ctx, c).await? else {
@@ -493,6 +522,10 @@ async fn address(
         ))
     } else if agents::ignores_people(&agent) && super::asks_about_people(stages) {
         Some(agents::too_old_for_people(name))
+    } else if agents::ignores_attachments(&agent)
+        && email.is_some_and(|email| emails::needs_newer_agent(&email.content))
+    {
+        Some(agents::too_old_for_attachments(name))
     } else {
         let problem = agents::problem_at(&agent, address.id, address.port);
         problem.map(|p| format!("The agent “{name}”: {p}"))
@@ -625,24 +658,38 @@ pub(super) async fn examine(
     found.extend(people(c, lists, &all));
     let email = siphon_db::emails::of(pool, c.scenario_id).await?;
     let stages = scenarios::stages(ctx, c.scenario_id).await?;
+    let (mut own, mut broken) = (Vec::new(), Vec::new());
+    if let Some(email) = &email {
+        for (name, names) in emails::own_files(ctx, email).await? {
+            match names {
+                Ok(names) => own.push((name, names)),
+                Err(problem) => {
+                    let text = format!("The attachment “{name}” cannot be used. {problem}");
+                    broken.push(Check::missing("email", text));
+                }
+            }
+        }
+    }
     let company = company.clone();
     let leave_out = c.settings.leave_out;
-    let (stages, checks, all) = aside(move || {
+    let (stages, email, checks, all) = aside(move || {
         let outside = all.outside.iter().filter(|_| !leave_out);
         let people = all.inside.iter().chain(outside);
-        let mut checks = values(email.as_ref(), &stages, &company, people.clone());
+        let mut checks = values(email.as_ref(), &own, &stages, &company, people.clone());
         checks.extend(ways(&stages, people));
         checks.extend(pages(email.as_ref(), &stages));
         checks.extend(passwords(&stages));
-        (stages, checks, all)
+        (stages, email, checks, all)
     })
     .await?;
     found.extend(checks);
+    found.extend(broken);
+    found.extend(codes(email.as_ref(), e));
     if let Some(reason) = ctx.agents.pages.problem(c.scenario_id) {
         let text = format!("The pages cannot be shown: {reason}");
         found.push(Check::missing("page", text));
     }
-    found.extend(address(ctx, c, e, &stages, now).await?);
+    found.extend(address(ctx, c, e, &stages, email.as_ref(), now).await?);
     found.push(sender(ctx, c).await?);
     found.push(test_email(ctx, c).await?);
     Ok((found, all))

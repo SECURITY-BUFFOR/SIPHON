@@ -7,8 +7,10 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use siphon_db::sqlx;
 use siphon_protocol::message::{
-    PROTOCOL, PROTOCOL_CAMPAIGNS, PROTOCOL_MASKED, PROTOCOL_PEOPLE, PortReport,
+    PROTOCOL, PROTOCOL_ATTACHMENTS, PROTOCOL_CAMPAIGNS, PROTOCOL_MASKED, PROTOCOL_PEOPLE,
+    PortReport,
 };
+use uuid::Uuid;
 
 mod common;
 use common::mailbox::Answer;
@@ -419,6 +421,84 @@ async fn another_sender_or_address_was_not_tested() {
     let address = w.app.address(w.engagement, w.agent, "other", 9443).await;
     w.set(json!({"address": address})).await;
     assert_eq!(test(&mut w).await, "Send yourself a test email first.");
+}
+
+const WITH_CODE: &str = "<a href=\"{{ link }}\">Go</a><img src=\"{{ qrcode }}\">";
+
+#[tokio::test]
+async fn qr_codes_and_attachments_need_a_newer_agent() {
+    let mut w = World::new().await;
+    w.connect(PROTOCOL_ATTACHMENTS - 1, Vec::new()).await;
+    assert_eq!(missing(&mut w).await, []);
+    let words = [
+        "“Agent 1”",
+        "too old",
+        "QR codes",
+        "attachments",
+        "Update it",
+    ];
+    w.email(json!({"html": WITH_CODE})).await;
+    only(&missing(&mut w).await, "agent", &words);
+    let a = json!({"id": Uuid::new_v4(), "kind": "docx", "name": "Rules", "title": "Rules"});
+    let html = "<a href=\"{{ link }}\">Go</a>";
+    w.email(json!({"html": html, "attachments": [a]})).await;
+    only(&missing(&mut w).await, "agent", &words);
+    w.connect(PROTOCOL, Vec::new()).await;
+    assert_eq!(missing(&mut w).await, []);
+}
+
+#[tokio::test]
+async fn attachments_must_have_what_they_use() {
+    let mut w = World::new().await;
+    let a = json!({"id": Uuid::new_v4(), "kind": "docx", "name": "For {{ extra.office }}"});
+    w.email(json!({"attachments": [a]})).await;
+    let words = [
+        "1 person",
+        "“office”",
+        "the attachment “For {{ extra.office }}.docx”",
+    ];
+    only(&missing(&mut w).await, "values", &words);
+
+    // What stands in a file that somebody made counts, too.
+    let path = format!("attachments/{}.html", Uuid::new_v4());
+    let url = format!("{}/email/files?path={path}", w.copy);
+    let html = b"<p>{{ extra.floor }}</p>";
+    let (status, v) = w.operator.upload(&url, "file", "a", html).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let own = json!({"id": Uuid::new_v4(), "kind": "own", "name": "Plan", "file": path});
+    w.email(json!({"attachments": [own]})).await;
+    let words = ["“floor”", "the attachment “Plan.html”"];
+    only(&missing(&mut w).await, "values", &words);
+    // Somebody deleted it.
+    w.sql("DELETE FROM email_files WHERE path LIKE 'attachments/%'")
+        .await;
+    let words = ["“Plan.html”", "Upload it again"];
+    only(&missing(&mut w).await, "email", &words);
+}
+
+#[tokio::test]
+async fn phones_come_from_other_networks() {
+    let mut w = World::new().await;
+    let url = format!("/api/v1/engagements/{}/visitors", w.engagement);
+    let rule = json!({"networks": ["10.0.0.0/8"]});
+    assert_eq!(w.operator.put(&url, rule).await.0, StatusCode::OK);
+    let codes = async |w: &mut World| -> Vec<(bool, String)> {
+        let found = missing(w).await.into_iter();
+        let codes = found.filter(|(kind, _, _)| kind == "qrcode");
+        codes.map(|(_, required, said)| (required, said)).collect()
+    };
+    assert_eq!(codes(&mut w).await, []);
+    w.email(json!({"html": WITH_CODE})).await;
+    let found = codes(&mut w).await;
+    assert_eq!(found.len(), 1);
+    assert!(!found[0].0 && found[0].1.contains("phone"), "{found:?}");
+    let a = json!({"id": Uuid::new_v4(), "kind": "pdf", "name": "Rules", "qrcode": true});
+    let html = "<a href=\"{{ link }}\">Go</a>";
+    w.email(json!({"html": html, "attachments": [a]})).await;
+    assert_eq!(codes(&mut w).await.len(), 1);
+    let everybody = json!({"networks": []});
+    assert_eq!(w.operator.put(&url, everybody).await.0, StatusCode::OK);
+    assert_eq!(codes(&mut w).await, []);
 }
 
 #[tokio::test]

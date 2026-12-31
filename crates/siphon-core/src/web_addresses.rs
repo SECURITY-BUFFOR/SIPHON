@@ -15,6 +15,7 @@ use crate::access::{CompanyAccess, CompanyRole};
 use crate::agents::{self, Agent};
 use crate::audit::{self, Event, Subject};
 use crate::certificates::{self, Certificate};
+use crate::emails::Email;
 use crate::engagements::{self, Engagement};
 use crate::input::{Input, normalize_host};
 use crate::neutral::{self, NO_SCENARIO, Neutral};
@@ -575,20 +576,31 @@ pub async fn test(
     let pages = test_pages(ctx, address).await?;
     let link = link_to(address, &pages);
     let events = siphon_db::agent_events::latest_tests(&ctx.db.pool, address.id, TEST_EVENTS);
-    let events = events_json(&events.await?, &pages);
+    let email = match address.test_scenario {
+        Some(id) => siphon_db::emails::of(&ctx.db.pool, id).await?,
+        None => None,
+    };
+    let events = events_json(&events.await?, &pages, email.as_ref());
     Ok(json!({"link": link, "events": events}))
 }
 
 /// What happened with a test link. `pages` are its pages with address and name.
-pub(crate) fn events_json(events: &[EventRow], pages: &[(Uuid, String, String)]) -> Vec<Value> {
+pub(crate) fn events_json(
+    events: &[EventRow],
+    pages: &[(Uuid, String, String)],
+    email: Option<&Email>,
+) -> Vec<Value> {
+    let attachments = email.map_or(&[][..], |email| &email.content.attachments);
     let event = |e: &EventRow| {
+        let attachment = attachments.iter().find(|a| a.id == e.stage_id);
         let page = pages.iter().find(|(id, _, _)| *id == e.stage_id);
         json!({
             "kind": e.kind,
             "stage": page.map(|(_, slug, _)| slug),
             "page": page.map(|(_, _, name)| name),
+            "attachment": attachment.map(|a| &a.name),
             // The email, or an address elsewhere, is no page.
-            "deleted": page.is_none() && e.stage_id != e.campaign_id,
+            "deleted": page.is_none() && attachment.is_none() && e.stage_id != e.campaign_id,
             "at": e.at,
         })
     };

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use siphon_core::campaigns::participants;
 use siphon_core::{agents, backup};
 use siphon_db::sqlx;
-use siphon_protocol::message::{PROTOCOL, PROTOCOL_PEOPLE};
+use siphon_protocol::message::{PROTOCOL, PROTOCOL_ATTACHMENTS, PROTOCOL_PEOPLE};
 use siphon_protocol::state::WantedState;
 use uuid::Uuid;
 
@@ -623,6 +623,31 @@ async fn a_campaign_never_loses_its_signed_file() {
     let (status, e) = w.operator.delete(&format!("{files}/{right}")).await;
     assert_eq!(status, StatusCode::OK, "{e}");
     assert_eq!(e["missing"], json!(["authorization"]));
+}
+
+#[tokio::test]
+async fn a_running_campaign_gets_no_attachment_that_its_agent_ignores() {
+    let mut w = World::started(0).await;
+    w.connect(PROTOCOL_ATTACHMENTS - 1, Vec::new()).await;
+    let url = format!("{}/email", w.copy);
+    let change = async |w: &mut World, mut body: Value| {
+        body["version"] = w.operator.get(&url).await.1["version"].clone();
+        w.operator.put(&url, body).await
+    };
+    let html = "<a href=\"{{ link }}\">Go</a><img src=\"{{ qrcode }}\">";
+    let a = json!({"id": Uuid::new_v4(), "kind": "pptx", "name": "Rules"});
+    for body in [json!({"html": html}), json!({"attachments": [a]})] {
+        // Whoever scans or opens them would only get “Not found”.
+        let (status, v) = change(&mut w, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+        let said = text(&v["detail"]);
+        assert!(said.contains("“Agent 1” is too old"), "{said}");
+    }
+    let other = json!({"subject": "Another"});
+    assert_eq!(change(&mut w, other).await.0, StatusCode::OK);
+    w.connect(PROTOCOL, Vec::new()).await;
+    let (status, v) = change(&mut w, json!({"html": html})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
 }
 
 #[tokio::test]

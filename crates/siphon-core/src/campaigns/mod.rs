@@ -362,17 +362,17 @@ pub(crate) async fn is_open(ctx: &AppContext, s: &Scenario) -> Result<bool, ApiE
     Ok(address.is_some_and(|a| !a.https))
 }
 
-/// The agent that leads people through this scenario now, when it cannot follow rules about their
-/// department and position.
+/// The agent that leads people through this scenario now, when it `ignores` something.
 pub(crate) async fn is_led_by_older(
     ctx: &AppContext,
     s: &Scenario,
+    ignores: impl Fn(&Agent) -> bool,
 ) -> Result<Option<Agent>, ApiError> {
     let Some(address) = live_at(ctx, s).await? else {
         return Ok(None);
     };
     let agent = agents::behind_address(ctx, address.agent_id).await?;
-    Ok(Some(agent).filter(agents::ignores_people))
+    Ok(Some(agent).filter(ignores))
 }
 
 // ---- changing ----

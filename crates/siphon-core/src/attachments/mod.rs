@@ -203,6 +203,12 @@ pub(crate) fn tells(a: &Attachment, files: &Files) -> Option<Tells> {
     })
 }
 
+/// The names of the placeholders in a file that somebody made, or what is wrong with it.
+pub(crate) fn names_in(a: &Attachment, files: &Files) -> Result<BTreeSet<String>, String> {
+    let own = own::of_file(&a.file, files.get(&a.file));
+    own.map(|own| own.names()).map_err(|e| e.message())
+}
+
 /// Notes which files of their own have a QR code.
 pub(crate) fn note_codes(all: &mut [Attachment], files: &Files) {
     for a in all.iter_mut().filter(|a| a.kind == AttachmentKind::Own) {
@@ -243,11 +249,11 @@ impl Ready {
     /// The file for one person.
     pub fn make(&self, to: &Reader<'_>) -> Result<Made, ApiError> {
         let a = &self.a;
-        let fill = |text: &str| text::fill_plain(text, |name| value(name, to));
+        let fill = |text: &str| text::fill_plain(text, |name| value(name, to.values, to.brand));
         let links = to.values.links;
         let ending = ending(a);
         let made = |data| Made {
-            name: file_name(&fill(&a.name), ending),
+            name: name_for(a, to.values, to.brand),
             content_type: content_type(&ending.to_ascii_lowercase()).into(),
             data,
         };
@@ -286,12 +292,18 @@ impl Ready {
 }
 
 /// What a placeholder stands for, other than the link.
-fn value(name: &str, to: &Reader<'_>) -> Option<String> {
+fn value(name: &str, values: &Values<'_>, brand: &Brand) -> Option<String> {
     match name {
-        "company.name" => Some(to.brand.name.clone()),
-        "company.support_address" => Some(to.brand.support_address.clone()),
-        name => to.values.person.get(name).cloned(),
+        "company.name" => Some(brand.name.clone()),
+        "company.support_address" => Some(brand.support_address.clone()),
+        name => values.person.get(name).cloned(),
     }
+}
+
+/// What the file of an attachment is called for one person.
+pub(crate) fn name_for(a: &Attachment, values: &Values<'_>, brand: &Brand) -> String {
+    let name = text::fill_plain(&a.name, |name| value(name, values, brand));
+    file_name(&name, ending(a))
 }
 
 /// The names of all placeholders in these.

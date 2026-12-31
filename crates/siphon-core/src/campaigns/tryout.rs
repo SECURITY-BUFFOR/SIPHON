@@ -46,7 +46,8 @@ pub async fn test(
     let pages = scenarios::stages(ctx, c.scenario_id).await?.into_iter();
     let pages: Vec<_> = pages.map(|s| (s.id, s.slug, s.name)).collect();
     let events = siphon_db::agent_events::latest_tests(&ctx.db.pool, c.id, EVENTS).await?;
-    let events = web_addresses::events_json(&events, &pages);
+    let email = siphon_db::emails::of(&ctx.db.pool, c.scenario_id).await?;
+    let events = web_addresses::events_json(&events, &pages, email.as_ref());
     Ok(json!({"link": link, "events": events}))
 }
 

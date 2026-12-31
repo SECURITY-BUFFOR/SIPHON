@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::Utc;
 use chrono_tz::Tz;
 use serde_json::{Map, Value, json};
-use siphon_db::emails::{Attachment, EmailContent, EmailRow, FilesOfEmail};
+use siphon_db::emails::{Attachment, AttachmentKind, EmailContent, EmailRow, FilesOfEmail};
 use siphon_protocol::link::{self, Attached};
 use siphon_protocol::text;
 use uuid::Uuid;
@@ -22,7 +22,7 @@ use crate::pages::email::{self, Imported, Problem, SUBJECT_MAX};
 use crate::pages::{self, Brand, Files, HTML_MAX, Kind, View, megabytes};
 use crate::preview::sample;
 use crate::scenarios::{self, Place, Scenario, Upload, aside};
-use crate::{ApiError, AppContext, code};
+use crate::{ApiError, AppContext, agents, campaigns, code};
 
 pub type Email = EmailRow;
 
@@ -202,6 +202,55 @@ async fn seen(
     Ok(old)
 }
 
+/// Whether an email has something that older agents know nothing about.
+pub(crate) fn needs_newer_agent(c: &EmailContent) -> bool {
+    has_code(&c.html) || !c.attachments.is_empty()
+}
+
+/// Whether somebody can get a QR code with this email.
+pub(crate) fn shows_code(c: &EmailContent) -> bool {
+    has_code(&c.html) || c.attachments.iter().any(|a| a.qrcode)
+}
+
+/// Refuses what the agent that people meet now would answer with “Not found”.
+async fn check_agent(ctx: &AppContext, s: &Scenario, new: &EmailContent) -> Result<(), ApiError> {
+    if needs_newer_agent(new)
+        && let Some(agent) = campaigns::is_led_by_older(ctx, s, agents::ignores_attachments).await?
+    {
+        let text = agents::too_old_for_attachments(&agent.name);
+        return Err(ApiError::conflict(text));
+    }
+    Ok(())
+}
+
+/// Attachments that somebody made themselves, by their names. Each has the names of its
+/// placeholders, or what is wrong with it.
+pub(crate) async fn own_files(
+    ctx: &AppContext,
+    email: &Email,
+) -> Result<Vec<(String, Result<BTreeSet<String>, String>)>, ApiError> {
+    let all = email.content.attachments.iter();
+    let own: Vec<_> = all
+        .filter(|a| a.kind == AttachmentKind::Own)
+        .cloned()
+        .collect();
+    if own.is_empty() {
+        return Ok(Vec::new());
+    }
+    let files = page_files::read_all(ctx, Owner::Email(email.id)).await;
+    let read = move || {
+        let one = |a: Attachment| {
+            let names = match &files {
+                Ok(files) => attachments::names_in(&a, files),
+                Err(e) => Err(e.message()),
+            };
+            (a.name, names)
+        };
+        own.into_iter().map(one).collect()
+    };
+    aside(read).await
+}
+
 async fn record(ctx: &AppContext, event: Event, place: &Place, s: &Scenario, mut details: Value) {
     place.note(&mut details);
     if let Some(campaign) = s.campaign_id {
@@ -264,6 +313,7 @@ pub async fn save(
         });
         return Err(ApiError::with_body(400, body));
     }
+    check_agent(ctx, s, &new).await?;
     let pool = &ctx.db.pool;
     let row = match &old {
         Some(old) => {
@@ -346,6 +396,7 @@ pub async fn import(
             pages::import::fit(sizes, Kind::Email)?;
         }
     }
+    check_agent(ctx, s, &new).await?;
     let stored = page_files::store(ctx, place, &all).await?;
     let pool = &ctx.db.pool;
     let saved = match &old {
@@ -514,7 +565,10 @@ pub(crate) async fn for_sample(
         let picture = has_code(&rendered).then(|| STANDARD.encode(code::png(&links.code())));
         let picture = picture.map(|data| format!("data:image/png;base64,{data}"));
         let done = fill(&c, &rendered, &brand, &values, &picture.unwrap_or_default());
+        let names = c.attachments.iter();
+        let names = names.map(|a| attachments::name_for(a, &values, &brand));
         Ok(json!({
+            "attachments": names.collect::<Vec<_>>(),
             "subject": done.subject,
             "without_pictures": email::without_pictures(&done.html)?,
             "html": done.html,

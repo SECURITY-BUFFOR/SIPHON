@@ -137,7 +137,7 @@ pub struct Addresses {
 fn value(name: &str, to: &Reader<'_>, addresses: &Addresses) -> Option<String> {
     match name {
         text::LINK => Some(addresses.link.clone()),
-        name => super::value(name, to),
+        name => super::value(name, to.values, to.brand),
     }
 }
 

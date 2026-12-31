@@ -500,6 +500,43 @@ async fn operators_get_the_email_of_a_campaign() {
     assert_eq!(test["events"][0]["kind"], "opened");
     assert_eq!(test["events"][0]["page"], Value::Null);
 
+    // An attachment is called by its name, as long as it is there.
+    let (file, gone) = (Uuid::new_v4(), Uuid::new_v4());
+    let email = format!("{}/email", w.copy);
+    let version = w.operator.get(&email).await.1["version"].clone();
+    let a = json!({"id": file, "kind": "docx", "name": "Rules"});
+    let body = json!({"version": version, "attachments": [a]});
+    let (status, v) = w.operator.put(&email, body).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    for (number, (stage, kind)) in [
+        (file, "attachment_opened"),
+        (gone, "attachment_followed"),
+        (w.id, "scanned"),
+        (file, "scanned"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let event = opened.replace("true, 'opened'", &format!("true, '{kind}'"));
+        let event = event.replace(", 1, ", &format!(", {}, ", number + 2));
+        let event = event.replacen(&format!("'{}', true", w.id), &format!("'{stage}', true"), 1);
+        w.sql(&event).await;
+    }
+    let (_, test) = w.operator.get(&format!("{campaign}/test")).await;
+    let shown = test["events"].as_array().unwrap().iter().take(4);
+    let shown: Vec<_> = shown
+        .map(|e| json!([e["kind"], e["attachment"], e["deleted"]]))
+        .collect();
+    assert_eq!(
+        json!(shown),
+        json!([
+            ["scanned", "Rules.docx", false],
+            ["scanned", null, false],
+            ["attachment_followed", null, true],
+            ["attachment_opened", "Rules.docx", false],
+        ])
+    );
+
     // The picture can be left out.
     w.set(&campaign, json!({"picture": false})).await;
     let (status, _) = w.operator.post(&url, json!({})).await;
