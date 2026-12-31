@@ -1,6 +1,7 @@
 //! Emails as Outlook saves them (`.msg`): a small file system with a file for each property.
 
 use std::io::{Cursor, Read};
+use std::path::PathBuf;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -47,40 +48,50 @@ fn time(properties: &[u8]) -> Option<DateTime<Utc>> {
     DateTime::UNIX_EPOCH.checked_add_signed(since_1970)
 }
 
-/// Goes through all that is in it, up to `room` bytes. What is damaged is left out.
-pub fn each(data: &[u8], mut room: usize, mut found: impl FnMut(Part)) {
-    let Ok(mut file) = cfb::CompoundFile::open(Cursor::new(data)) else {
-        return;
-    };
-    let streams = file.walk().take(STREAMS_MAX).filter(cfb::Entry::is_stream);
-    let paths: Vec<_> = streams.map(|e| e.path().to_path_buf()).collect();
-    for path in paths {
+/// An email that is open. What is damaged in it is left out.
+pub struct Email<'a> {
+    file: cfb::CompoundFile<Cursor<&'a [u8]>>,
+    paths: std::vec::IntoIter<PathBuf>,
+}
+
+impl<'a> Email<'a> {
+    pub fn open(data: &'a [u8]) -> Option<Self> {
+        let file = cfb::CompoundFile::open(Cursor::new(data)).ok()?;
+        let streams = file.walk().take(STREAMS_MAX).filter(cfb::Entry::is_stream);
+        let paths: Vec<_> = streams.map(|e| e.path().to_path_buf()).collect();
+        let paths = paths.into_iter();
+        Some(Self { file, paths })
+    }
+
+    /// What the next property says, and the property itself, up to `room` bytes of it. Many of them
+    /// can lead to the same place in the file, so all of them together can be much larger.
+    pub fn next(&mut self, room: usize) -> Option<Vec<Part>> {
+        let path = self.paths.next()?;
+        let mut parts = Vec::new();
         let mut content = Vec::new();
-        let Ok(stream) = file.open_stream(&path) else {
-            continue;
+        let Ok(stream) = self.file.open_stream(&path) else {
+            return Some(parts);
         };
         let limit = u64::try_from(room).unwrap_or(u64::MAX);
         let whole = stream.take(limit).read_to_end(&mut content).is_ok();
-        room -= content.len().min(room);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         // "/name"
         let outer = path.components().count() == 2;
         let inner = path.components().any(|c| c.as_os_str() == INNER);
         match &*name {
             "__properties_version1.0" if outer && whole => {
-                if let Some(at) = time(&content) {
-                    found(Part::Time(at));
-                }
+                parts.extend(time(&content).map(Part::Time));
             }
             // First the one that is an address in every case.
             "__substg1.0_5D01001F" | "__substg1.0_0C1F001F" if outer => {
-                found(Part::Sender(text(&content)));
+                parts.push(Part::Sender(text(&content)));
             }
             "__substg1.0_007D001F" if outer || inner => {
-                found(Part::Headers(text(&content), outer));
+                parts.push(Part::Headers(text(&content), outer));
             }
             _ => {}
         }
-        found(Part::Data(content));
+        parts.push(Part::Data(content));
+        Some(parts)
     }
 }

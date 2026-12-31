@@ -9,7 +9,7 @@ use mail_parser::{Address, Message, PartType};
 use siphon_protocol::link;
 use uuid::Uuid;
 
-use super::outlook::{self, Part};
+use super::outlook::{self, Email, Part};
 use crate::campaigns::Campaign;
 use crate::campaigns::participants::{self, test_token};
 use crate::engagements::Engagement;
@@ -100,7 +100,7 @@ impl Known {
             people: BTreeSet::new(),
             tests: HashSet::new(),
             marked: BTreeSet::new(),
-            room: ROOM,
+            room: ROOM.saturating_sub(raw.len()),
         };
         let outer = search.open(raw, 0);
         let mut unclear = false;
@@ -144,6 +144,7 @@ struct Search<'a> {
     tests: HashSet<[u8; 16]>,
     /// Those with the header and address of each email, whose link may be missing.
     marked: BTreeSet<Vec<Who>>,
+    /// How much may still come out of it, however deep it is.
     room: usize,
 }
 
@@ -195,6 +196,10 @@ impl Search<'_> {
 
     /// Opens a file inside another one, if it can hold an email. Otherwise it is only text.
     fn inside(&mut self, data: &[u8], depth: usize) {
+        let Some(room) = self.room.checked_sub(data.len()) else {
+            return self.scan(data);
+        };
+        self.room = room;
         if depth < DEPTH_MAX && (outlook::is_one(data) || mail::is_mail(data)) {
             self.open(data, depth + 1);
         } else {
@@ -202,32 +207,40 @@ impl Search<'_> {
         }
     }
 
+    /// Reads an email that Outlook saved.
+    fn saved(&mut self, mut email: Email<'_>, depth: usize) -> Outer {
+        let mut outer = Outer::default();
+        while self.room > 0
+            && let Some(parts) = email.next(self.room)
+        {
+            for part in parts {
+                match part {
+                    Part::Time(at) => outer.at = Some(at),
+                    Part::Sender(from) => {
+                        let from = from.trim().trim_matches('\0').to_lowercase();
+                        if from.contains('@') {
+                            outer.from = Some(from);
+                        }
+                    }
+                    Part::Headers(lines, is_outer) => {
+                        let lines = format!("{}\r\n\r\n", lines.trim_matches('\0').trim());
+                        if let Some(head) = mail::parse(lines.as_bytes()) {
+                            outer.own |= self.head(&head.0) && is_outer;
+                        }
+                    }
+                    Part::Data(data) => self.inside(&data, depth),
+                }
+            }
+        }
+        outer
+    }
+
     fn open(&mut self, data: &[u8], depth: usize) -> Outer {
         self.scan(data);
-        let mut outer = Outer::default();
-        let Some(room) = self.room.checked_sub(data.len()) else {
-            return outer;
-        };
-        self.room = room;
         if outlook::is_one(data) {
-            outlook::each(data, room, |part| match part {
-                Part::Time(at) => outer.at = Some(at),
-                Part::Sender(from) => {
-                    let from = from.trim().trim_matches('\0').to_lowercase();
-                    if from.contains('@') {
-                        outer.from = Some(from);
-                    }
-                }
-                Part::Headers(lines, is_outer) => {
-                    let lines = format!("{}\r\n\r\n", lines.trim_matches('\0').trim());
-                    if let Some(head) = mail::parse(lines.as_bytes()) {
-                        outer.own |= self.head(&head.0) && is_outer;
-                    }
-                }
-                Part::Data(data) => self.inside(&data, depth),
-            });
-            return outer;
+            return Email::open(data).map_or_else(Outer::default, |email| self.saved(email, depth));
         }
+        let mut outer = Outer::default();
         // Each part of an email costs memory, however small it is. Links in its text were found.
         if data.windows(3).filter(|w| w == b"\n--").count() > PARTS_MAX {
             return outer;
@@ -255,5 +268,83 @@ impl Search<'_> {
             }
         }
         outer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Write};
+
+    use siphon_protocol::link::Token;
+
+    use super::*;
+
+    /// An email of Outlook in which many names lead to the same place, and one to something else
+    /// that comes last.
+    fn saved(names: usize, shared: &[u8], last: &[u8]) -> Vec<u8> {
+        let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        let mut put = |name: &str, data: &[u8]| {
+            let mut stream = file.create_stream(format!("/{name}")).unwrap();
+            stream.write_all(data).unwrap();
+        };
+        let name = |number: usize| format!("s{number:03}");
+        for number in 0..names {
+            put(&name(number), if number == 0 { shared } else { b"" });
+        }
+        put("the last one", last);
+        file.flush().unwrap();
+        let mut data = file.into_inner().into_inner();
+        let entry = |data: &[u8], number: usize| {
+            let wide: Vec<u8> = name(number)
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            let mut all = data.chunks(128).enumerate();
+            all.find(|(_, entry)| entry.starts_with(&wide)).unwrap().0 * 128
+        };
+        // Where its content begins, and its length.
+        let first = entry(&data, 0);
+        let place = data[first + 116..first + 128].to_vec();
+        for number in 1..names {
+            let at = entry(&data, number);
+            data[at + 116..at + 128].copy_from_slice(&place);
+        }
+        data
+    }
+
+    /// So much is read of it, with a link at its very end.
+    fn finds(room: usize, email: &[u8], token: &Token) -> bool {
+        let who = Who {
+            campaign: Uuid::nil(),
+            participation: Uuid::nil(),
+        };
+        let known = Known {
+            links: [(*token.as_bytes(), who)].into(),
+            ..Known::default()
+        };
+        let mut search = Search {
+            known: &known,
+            people: BTreeSet::new(),
+            tests: HashSet::new(),
+            marked: BTreeSet::new(),
+            room,
+        };
+        search.open(email, 0);
+        !search.people.is_empty()
+    }
+
+    #[test]
+    fn what_comes_out_of_a_small_file_has_an_end() {
+        let token = Token::random();
+        let link = format!("https://a.example/{token}");
+        // Each of the 40 inner emails is 20 KB and holds 40 times 10 KB.
+        let inner = saved(40, &[b'.'; 10_000], b"");
+        let email = saved(40, &inner, link.as_bytes());
+        assert!(email.len() < 100_000, "{}", email.len());
+        assert!(finds(100_000_000, &email, &token));
+        assert!(!finds(5_000_000, &email, &token));
+        // What does not come out larger is read to its end.
+        let plain = saved(1, &[b'.'; 10_000], link.as_bytes());
+        assert!(finds(100_000, &plain, &token));
     }
 }
