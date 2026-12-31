@@ -1217,12 +1217,16 @@ async fn one_address_cannot_take_all_connections() {
     w.restart().await;
     // Forms that never arrive hold a connection for a minute.
     let head = format!(
-        "POST /{}/start HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 9\r\n\r\n",
+        "POST /{}/start HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 9\r\nExpect: 100-continue\r\n\r\n",
         w.token
     );
     let hold = || {
         let mut tcp = TcpStream::connect(here(w.port)).unwrap();
         tcp.write_all(head.as_bytes()).unwrap();
+        // Until the agent waits for the form, this one could still make room for others.
+        let mut said = [0; 25];
+        tcp.read_exact(&mut said).unwrap();
+        assert_eq!(&said, b"HTTP/1.1 100 Continue\r\n\r\n");
         tcp
     };
     let from = |last: u8| {
@@ -1232,7 +1236,6 @@ async fn one_address_cannot_take_all_connections() {
         let url = w.url(&w.token, "/start");
         async move { client.get(url).send().await.map(|a| a.status()) }
     };
-    // The first ones in the queue, so both have a place before anybody else asks.
     let held = [hold(), hold()];
     assert!(from(1).await.is_err());
     assert_eq!(from(2).await.unwrap(), StatusCode::OK);
