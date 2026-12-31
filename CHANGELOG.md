@@ -44,6 +44,7 @@ opened it, so such a campaign does not start with them. See
   up all others. Problems with either are shown at the agent.
 - Damaged or late pages are always fetched again.
 - Agents answer over IPv4 also on machines that keep IPv4 and IPv6 apart.
+- Backups can be restored also when a password review was closed or reopened before.
 - When somebody cannot be signed out, SIPHON says so. When the database cannot be reached, it no longer says that nobody is
   signed in.
 
@@ -55,6 +56,7 @@ opened it, so such a campaign does not start with them. See
 - From one address, or one IPv6 network, 200 wrong passwords can be tried in 15 minutes over all accounts, and 20 forgotten
   passwords reset in an hour. Many tries at once no longer hold up everything else on the server.
 - Links on other websites that start single sign-on no longer sign people out.
+- The link for a forgotten password goes only to the address of the account, never to the one that was typed.
 - Agents cut off visitors who send endless headers, delete the keys of web addresses that were removed, and keep nothing of
   their old server when they are set up for another one.
 

@@ -216,6 +216,28 @@ async fn the_start_makes_a_backup_that_has_it() {
 }
 
 /// No backup is no reason to do nothing, but somebody has to know.
+/// They are numbered, and the numbers go on after the restore.
+#[tokio::test]
+async fn closed_reviews_come_back_from_a_backup() {
+    let w = World::new().await;
+    let step = format!(
+        "INSERT INTO review_steps (campaign_id, step, by_name) VALUES ('{}', 'closed', '\\x00')",
+        w.id()
+    );
+    w.sql(&step).await;
+    w.sql(&step).await;
+    let file = backup::create_in_dir(&w.app.ctx, "test").await.unwrap();
+    let other = TestApp::with_keys_of(&w.app).await;
+    backup::restore(&other.ctx, &file, TEST_BACKUP_KEY)
+        .await
+        .unwrap();
+    let pool = &other.ctx.db.pool;
+    sqlx::query(&step).execute(pool).await.unwrap();
+    let ids = sqlx::query_scalar("SELECT id FROM review_steps ORDER BY id");
+    let ids: Vec<i64> = ids.fetch_all(pool).await.unwrap();
+    assert_eq!(ids, [1, 2, 3]);
+}
+
 #[tokio::test]
 async fn it_starts_without_a_backup_and_says_so() {
     let mut w = World::new().await;

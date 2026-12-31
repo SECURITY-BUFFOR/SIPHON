@@ -899,7 +899,8 @@ async fn load_tables(conn: &mut PgConnection, unpacked: &Unpacked) -> Result<usi
         let mut rows = Rows::open(unpacked, t)?;
         let empty = later.get(t).cloned().unwrap_or_default();
         let sql = format!(
-            "INSERT INTO \"{t}\" SELECT * FROM jsonb_populate_recordset(NULL::\"{t}\", $1::jsonb)"
+            "INSERT INTO \"{t}\" OVERRIDING SYSTEM VALUE \
+             SELECT * FROM jsonb_populate_recordset(NULL::\"{t}\", $1::jsonb)"
         );
         loop {
             let mut batch = rows.next()?;
@@ -946,7 +947,27 @@ async fn load_tables(conn: &mut PgConnection, unpacked: &Unpacked) -> Result<usi
                 .map_err(db)?;
         }
     }
+    go_on_counting(conn).await?;
     Ok(count)
+}
+
+/// Numbers that the database gives by itself go on after the highest one of the backup.
+async fn go_on_counting(conn: &mut PgConnection) -> Result<(), ApiError> {
+    let counted: Vec<(String, String)> = sqlx::query_as(
+        "SELECT table_name::text, column_name::text FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND is_identity = 'YES'",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+    for (table, column) in counted {
+        let sql = format!(
+            "SELECT setval(pg_get_serial_sequence('\"{table}\"', '{column}'), \
+                           COALESCE(max(\"{column}\"), 0) + 1, false) FROM \"{table}\""
+        );
+        sqlx::query(&sql).execute(&mut *conn).await.map_err(db)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
