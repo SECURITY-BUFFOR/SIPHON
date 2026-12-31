@@ -2227,6 +2227,567 @@ fn files_cannot_hide_what_they_do() {
     }
 }
 
+/// What is said about a file, or "taken".
+fn said(name: &str, data: &[u8]) -> String {
+    match attachments::look_into(name, data) {
+        Ok(_) => "taken".into(),
+        Err(e) => e.message().to_string(),
+    }
+}
+
+/// Every one of these files is refused, with a message that has this text.
+fn all_refused(cases: Vec<(&str, Vec<u8>, &str)>) {
+    let taken = cases.into_iter().enumerate();
+    let wrong = taken.filter_map(|(number, (name, data, text))| {
+        let said = said(name, &data);
+        (!said.contains(text)).then(|| format!("{number} {name}, not “{text}”: {said}"))
+    });
+    let wrong: Vec<String> = wrong.collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn field(text: &str) -> Vec<u8> {
+    let text = text.replace('"', "&quot;");
+    word_with(
+        &format!("<w:p><w:r><w:instrText>{text}</w:instrText></w:r></w:p>"),
+        &[],
+    )
+}
+
+fn formula(text: &str) -> Vec<u8> {
+    workbook(&format!("<f>{}</f>", text.replace('&', "&amp;")), &[])
+}
+
+/// A file in another one goes out as it is, so nothing can be taken out of it.
+#[test]
+fn a_file_in_a_file_loads_nothing() {
+    let with = |part: &str, kind: &str, target: &str| {
+        let needs = relations(&[("rId1", kind, target)]);
+        let needs_of = part.replace("word/", "word/_rels/") + ".rels";
+        let settings = format!("<w:settings xmlns:w=\"{WORD}\"/>");
+        let more = [
+            ("word/settings.xml", settings.as_str()),
+            (&needs_of, &needs),
+        ];
+        packed_with("word/embeddings/a.docx", &word_with("<w:p/>", &more))
+    };
+    let template = "https://a.example/a.dotm";
+    all_refused(vec![
+        (
+            "a.docx",
+            with("word/settings.xml", "attachedTemplate", template),
+            "template",
+        ),
+        (
+            "a.docx",
+            with("word/document.xml", "hyperlink", "{{ link }}"),
+            "only works in the file itself",
+        ),
+    ]);
+    let harmless = with("word/document.xml", "hyperlink", "https://a.example");
+    assert_eq!(said("a.docx", &harmless), "taken");
+}
+
+/// Office finds parts by what the file says about them, whatever their names look like.
+#[test]
+fn parts_are_looked_at_whatever_they_are_called() {
+    let document = |body: &str| {
+        format!("<w:document xmlns:w=\"{WORD}\"><w:body>{body}<w:sectPr/></w:body></w:document>")
+    };
+    let field = document("<w:p><w:r><w:instrText>DDEAUTO x</w:instrText></w:r></w:p>");
+    let needs = relations(&[("rId1", "frame", "https://a.example/")]);
+    let wide = |text: &str, order: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        text.encode_utf16().flat_map(order).collect()
+    };
+    let marked = format!("\u{feff}{field}");
+    let other_letters = format!("<?xml version=\"1.0\" encoding=\"utf-7\"?>{field}");
+    let plain = document("<w:p/>");
+    all_refused(vec![
+        (
+            "a.docx",
+            office(&[("word/document.XML", &field)]),
+            "DDEAUTO",
+        ),
+        (
+            "a.docx",
+            office(&[("word/document.dat", &field)]),
+            "DDEAUTO",
+        ),
+        (
+            "a.docx",
+            word_with("<w:p/>", &[("word/footnotes", &field)]),
+            "DDEAUTO",
+        ),
+        (
+            "a.docx",
+            word_with("<w:p/>", &[("word/_rels/settings.xml.RELS", &needs)]),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            word_with("<w:p/>", &[("word/_rels/settings.xml.%72els", &needs)]),
+            "a.example",
+        ),
+        // Two names that are the same for Office.
+        (
+            "a.docx",
+            office(&[("word/document.xml", &plain), ("word/Document.xml", &plain)]),
+            "twice",
+        ),
+        // Other letters.
+        (
+            "a.docx",
+            packed_with("word/other.dat", &wide(&marked, u16::to_le_bytes)),
+            "DDEAUTO",
+        ),
+        (
+            "a.docx",
+            packed_with("word/other.xml", &wide(&marked, u16::to_be_bytes)),
+            "DDEAUTO",
+        ),
+        (
+            "a.docx",
+            packed_with("word/other.dat", &wide(&field, u16::to_le_bytes)),
+            "DDEAUTO",
+        ),
+        (
+            "a.docx",
+            packed_with("word/other.dat", &wide(&field, u16::to_be_bytes)),
+            "DDEAUTO",
+        ),
+        (
+            "a.docx",
+            packed_with("word/document.xml", &wide(&plain, u16::to_le_bytes)),
+            "no Word file",
+        ),
+        (
+            "a.docx",
+            word_with("<w:p/>", &[("word/other.xml", &other_letters)]),
+            "cannot read the letters",
+        ),
+    ]);
+    // Programs that work with Excel keep things like these, and pictures can begin like this.
+    for harmless in [
+        wide(
+            "<?xml version=\"1.0\" encoding=\"utf-16\"?><a b=\"1\"/>",
+            u16::to_le_bytes,
+        ),
+        wide("<no XML", u16::to_le_bytes),
+        b"\xff\xfe\x01".to_vec(),
+    ] {
+        let file = packed_with("word/customProperty1.bin", &harmless);
+        assert_eq!(said("a.docx", &file), "taken");
+        let kept = unpacked(&made_of("7.docx", file).data);
+        assert_eq!(kept["word/customProperty1.bin"], harmless);
+    }
+    // Placeholders are filled in there, too.
+    let named = document("<w:p><w:r><w:t>Hi {{ first_name }}</w:t></w:r></w:p>");
+    let done = made_of("7.docx", office(&[("word/document.dat", &named)]));
+    let parts = unpacked(&done.data);
+    let text = String::from_utf8_lossy(&parts["word/document.dat"]);
+    assert!(text.contains("Hi Żaneta"), "{text}");
+}
+
+/// Office reads only the attributes without a prefix. One with a prefix in front of them must
+/// not stand in for them.
+#[test]
+fn a_prefix_hides_nothing() {
+    let relation = |attributes: &str| {
+        let needs = format!(
+            "<Relationships xmlns=\"{RELATIONS}\" xmlns:x=\"x\"><Relationship {attributes}/>\
+             </Relationships>"
+        );
+        word_with("<w:p/>", &[("word/_rels/document.xml.rels", &needs)])
+    };
+    let types = format!(
+        "<Types xmlns=\"{TYPES}\" xmlns:x=\"x\"><Override PartName=\"/word/other.xml\" \
+         x:ContentType=\"a\" ContentType=\"application/vnd.ms-office.vbaProject\"/></Types>"
+    );
+    let picture = format!("Type=\"{RELATED}/image\" Target=\"https://a.example/a.png\"");
+    all_refused(vec![
+        (
+            "a.docx",
+            relation(&format!(
+                "Id=\"a\" x:TargetMode=\"Internal\" TargetMode=\"External\" {picture}"
+            )),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            relation(&format!(
+                "Id=\"a\" x:Target=\"https://b.example\" TargetMode=\"External\" \
+                 Type=\"{RELATED}/hyperlink\" Target=\"file://a.example/x\""
+            )),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            relation(&format!(
+                "Id=\"a\" x:Type=\"{RELATED}/hyperlink\" TargetMode=\"External\" {picture}"
+            )),
+            "a.example",
+        ),
+        // Without a mode, or with one that does not exist.
+        (
+            "a.docx",
+            relation(&format!("Id=\"a\" {picture}")),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            relation(&format!("Id=\"a\" TargetMode=\"External \" {picture}")),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            word_with("<w:p/>", &[("[Content_Types].xml", &types)]),
+            "macros",
+        ),
+        (
+            "a.docx",
+            word_with(
+                "<w:p><w:fldSimple x:instr=\"PAGE\" w:instr=\"DDEAUTO cmd\"/></w:p>",
+                &[],
+            ),
+            "DDEAUTO",
+        ),
+    ]);
+}
+
+/// A name ends where Word ends it, not only at a blank.
+#[test]
+fn fields_are_read_as_word_reads_them() {
+    let pieces = |pieces: &[&str]| {
+        let all = pieces.iter().map(|piece| match *piece {
+            "{" => "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>".into(),
+            "|" => "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>".into(),
+            "}" => "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>".into(),
+            "/" => "</w:p><w:p>".into(),
+            text => format!("<w:r><w:instrText>{text}</w:instrText></w:r>"),
+        });
+        word_with(&format!("<w:p>{}</w:p>", all.collect::<String>()), &[])
+    };
+    all_refused(vec![
+        ("a.docx", field("DDEAUTO\"cmd\" \"/c calc\""), "DDEAUTO"),
+        ("a.docx", field("DDEAUTO\u{201c}cmd\u{201d}"), "DDEAUTO"),
+        (
+            "a.docx",
+            field("INCLUDEPICTURE\\d \"https://a.example/a.png\""),
+            "INCLUDEPICTURE",
+        ),
+        (
+            "a.docx",
+            field("HYPERLINK \\n\"file://a.example/x\""),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            field("HYPERLINK\\o\"x\"\"file://a.example/x\""),
+            "a.example",
+        ),
+        // A field can have others in it, and go on in the next line.
+        (
+            "a.docx",
+            pieces(&["{", "DATA", "{", "SET a b", "}", "BASE x", "}"]),
+            "DATABASE",
+        ),
+        (
+            "a.docx",
+            pieces(&["{", " HYPERLINK ", "/", "\"file://a.example/x\"", "}"]),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            pieces(&[
+                "{",
+                "HYPERLINK ",
+                "{",
+                "QUOTE \"file://a.example\"",
+                "}",
+                "}",
+            ]),
+            "A link in this file",
+        ),
+    ]);
+    for harmless in [
+        field("HYPERLINK \"https://a.example\" \\o \"Link\""),
+        field("HYPERLINK \"https://a.example\" \\o \"Open the link here\" \\t \"_blank\""),
+        field("TOC \\o \"1-3\" \\h \\z \\u"),
+        field("PAGEREF _Toc1 \\h"),
+        field("DATE \\@ \"d MMMM yyyy\""),
+        pieces(&["{", "IF ", "{", "PAGE", "|", "}", " = 1 \"a\" \"b\"", "}"]),
+    ] {
+        assert_eq!(said("a.docx", &harmless), "taken");
+    }
+}
+
+/// Word still shows the drawings of its old versions, and writes to databases.
+#[test]
+fn old_drawings_and_letters_for_many_load_nothing() {
+    let old = "xmlns:v=\"urn:schemas-microsoft-com:vml\"";
+    let shape = |inner: &str| word_with(&format!("<w:p><w:pict {old}>{inner}</w:pict></w:p>"), &[]);
+    let merge = format!(
+        "<w:settings xmlns:w=\"{WORD}\"><w:mailMerge><w:connectString w:val=\"Data \
+         Source=\\\\a.example\\x.mdb\"/></w:mailMerge></w:settings>"
+    );
+    all_refused(vec![
+        (
+            "a.docx",
+            shape("<v:shape href=\"file://a.example/x\"/>"),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            shape("<v:shape><v:imagedata src=\"https://a.example/a.png\"/></v:shape>"),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            shape("<v:rect><v:fill src=\"\\\\a.example\\a.png\"/></v:rect>"),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            // Another way to write the same name.
+            word_with(
+                "<w:p><y:shape xmlns:y=\"urn:schemas&#45;microsoft-com:vml\" \
+                 href=\"file://a.example/x\"/></w:p>",
+                &[],
+            ),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            word_with("<w:p/>", &[("word/settings.xml", &merge)]),
+            "mail merge",
+        ),
+    ]);
+    let harmless = shape(
+        "<v:shape href=\"https://a.example\"><v:fill src=\"\"/></v:shape>\
+         <v:shape href=\"{{ link }}\"/>",
+    );
+    assert_eq!(tells("a.docx", &harmless), (true, true, false));
+}
+
+/// The rest of an address decides what opens, even when the placeholder stands in it.
+#[test]
+fn the_link_to_the_pages_is_a_whole_address() {
+    let evil = "file://a.example/share/{{ link }}";
+    let html = |text: &str| format!("<a href=\"{text}\">x</a>").into_bytes();
+    all_refused(vec![
+        (
+            "a.svg",
+            drawing(&format!("<a href=\"{evil}\"/>")),
+            "a.example",
+        ),
+        (
+            "a.docx",
+            field(&format!("HYPERLINK \"{evil}\"")),
+            "a.example",
+        ),
+        (
+            "a.xlsx",
+            formula(&format!("HYPERLINK(\"{evil}\")")),
+            "a.example",
+        ),
+        // Nobody would replace this one.
+        ("a.html", html("%7B%7B%20link%20%7D%7D"), "{{ link }}"),
+        (
+            "a.svg",
+            drawing("<a href=\"{{ extra.office }}://a.example\"/>"),
+            "a.example",
+        ),
+    ]);
+    // Office and PDF programs put something in front of it themselves. All of it is replaced.
+    let needs = relations(&[("rId1", "hyperlink", "file:///C:/x/%7B%7B%20link%20%7D%7D")]);
+    let word = word_with("<w:p/>", &[("word/_rels/document.xml.rels", &needs)]);
+    assert_eq!(tells("a.docx", &word), (true, true, false));
+}
+
+/// Next to a file on a computer lies whatever somebody put there.
+#[test]
+fn links_lead_to_the_web_or_into_the_file() {
+    let program = "../../Windows/System32/calc.exe";
+    let needs = relations(&[("rId1", "hyperlink", program)]);
+    let html = |text: &str| page(&format!("<a href=\"{text}\">x</a>"));
+    all_refused(vec![
+        ("a.html", html(program), "calc.exe"),
+        ("a.html", html("&#1;//a.example/x"), "a.example"),
+        ("a.html", html("&#1;file://a.example/x"), "a.example"),
+        ("a.html", html("\u{a0}#x"), "no address on the web"),
+        ("a.svg", drawing("<a href=\"x.exe\"/>"), "x.exe"),
+        (
+            "a.docx",
+            word_with("<w:p/>", &[("word/_rels/document.xml.rels", &needs)]),
+            "calc.exe",
+        ),
+        ("a.docx", field("HYPERLINK \"x.exe\""), "x.exe"),
+        ("a.xlsx", formula("HYPERLINK(\"x.exe\")"), "x.exe"),
+        (
+            "a.pdf",
+            pdf_with(vec![leads("{{ link }}"), leads("x.exe")]),
+            "x.exe",
+        ),
+    ]);
+    for harmless in [
+        "",
+        " #top ",
+        "\u{1}#top",
+        "HTTPS://a.example",
+        "tel:+48123",
+        "ht\ntps://a.example",
+    ] {
+        assert_eq!(said("a.html", &html(harmless)), "taken", "{harmless:?}");
+    }
+}
+
+/// Browsers understand more than `0;url=…`.
+#[test]
+fn a_page_goes_nowhere_by_itself() {
+    let goes = |content: &str| {
+        page(&format!(
+            "<meta content=\"{content}\" http-equiv=\"refresh\">"
+        ))
+    };
+    let elsewhere = [
+        "0;https://a.example",
+        "0 https://a.example",
+        "0,https://a.example",
+        "0;file://a.example/x",
+        ".5 ; URL = 'https://a.example'",
+        "0;url https://a.example",
+        "0;//a.example",
+    ];
+    let cases = elsewhere.map(|content| ("a.html", goes(content), "a.example"));
+    all_refused(cases.into());
+    for harmless in ["5", "5;", " 0.5 ; ", "0;url=''"] {
+        assert_eq!(said("a.html", &goes(harmless)), "taken", "{harmless:?}");
+    }
+}
+
+/// What a formula puts together is only known when it opens.
+#[test]
+fn a_formula_says_where_it_leads() {
+    let cases = [
+        "HYPERLINK(\"fi\"&\"le://a.example/x\")",
+        "HYPERLINK(\"\"&\"file://a.example/x\")",
+        "HYPERLINK(B1,\"x\")",
+        "HYPERLINK(IF(A1,\"https://a.example\",B1))",
+        "HYPERLINK((\"file://a.example\"))",
+        "IF(A1,HYPERLINK(\"https://a.example\"),HYPERLINK (C3))",
+    ];
+    let cases = cases.map(|text| ("a.xlsx", formula(text), "HYPERLINK"));
+    all_refused(cases.into());
+    for harmless in [
+        "HYPERLINK(\"{{ link }}\",\"Open\")",
+        "hyperlink ( \"https://a.example/?a=\"\"b\"\"\" , A1)",
+        // The beginning decides what it opens.
+        "HYPERLINK(\"https://a.example/\"&A1,\"x\")",
+        "HYPERLINK(\"#'\"&A2&\"'!A1\",\"x\")",
+        "HYPERLINK(\"mailto:\"&A1)",
+        "IF(A1=\"HYPERLINK(B1)\",1)",
+        "'HYPERLINK (x)'!A1",
+    ] {
+        assert_eq!(said("a.xlsx", &formula(harmless)), "taken", "{harmless}");
+    }
+}
+
+/// A PDF with a link to the pages, and something else.
+fn pdf_changed(change: impl FnOnce(&mut lopdf::Document)) -> Vec<u8> {
+    let mut pdf = lopdf::Document::load_mem(&pdf_with(vec![leads("{{ link }}")])).unwrap();
+    change(&mut pdf);
+    let mut data = Vec::new();
+    pdf.save_to(&mut data).unwrap();
+    data
+}
+
+#[test]
+fn a_pdf_opens_nothing_by_itself() {
+    use lopdf::{Dictionary, Object, Stream, dictionary};
+    let root = |key: &'static str, value: fn() -> Object| {
+        pdf_changed(move |pdf| pdf.catalog_mut().unwrap().set(key, value()))
+    };
+    // The same, as an object of its own.
+    let behind = |key: &'static str, value: fn() -> Object| {
+        pdf_changed(move |pdf| {
+            let id = pdf.add_object(value());
+            pdf.catalog_mut().unwrap().set(key, id);
+        })
+    };
+    let action = |action: Dictionary| pdf_with(vec![leads("{{ link }}"), action]);
+    let object = |object: Object| {
+        pdf_changed(|pdf| {
+            pdf.add_object(object);
+        })
+    };
+    let text = Object::string_literal;
+    let web: fn() -> Object = || leads("https://a.example").into();
+    let pages: fn() -> Object = || leads("{{ link }}").into();
+    let events: fn() -> Object = || dictionary! {"WC" => leads("https://a.example")}.into();
+    let later: fn() -> Object = || {
+        let next = Object::Array(vec![leads("https://a.example").into()]);
+        dictionary! {"S" => "GoTo", "D" => "x", "Next" => next}.into()
+    };
+    let base: fn() -> Object =
+        || dictionary! {"Base" => Object::string_literal("file://a.example/")}.into();
+    all_refused(vec![
+        ("a.pdf", root("OpenAction", web), "by itself"),
+        ("a.pdf", behind("OpenAction", web), "by itself"),
+        ("a.pdf", root("OpenAction", pages), "by itself"),
+        ("a.pdf", root("OpenAction", later), "by itself"),
+        ("a.pdf", root("AA", events), "by itself"),
+        ("a.pdf", behind("AA", events), "by itself"),
+        ("a.pdf", root("URI", base), "a.example"),
+        ("a.pdf", behind("URI", base), "a.example"),
+        (
+            "a.pdf",
+            action(dictionary! {"S" => "Thread", "F" => text("x.pdf"), "D" => 1}),
+            "Thread",
+        ),
+        ("a.pdf", action(dictionary! {"S" => "Sound"}), "Sound"),
+        ("a.pdf", action(dictionary! {"S" => "Unknown"}), "Unknown"),
+        (
+            "a.pdf",
+            action(dictionary! {"S" => "GoTo", "Next" => dictionary! {"S" => "Sound"}}),
+            "Sound",
+        ),
+        (
+            "a.pdf",
+            object(Stream::new(dictionary! {"F" => text("\\\\a.example\\x")}, vec![]).into()),
+            "another file",
+        ),
+        (
+            "a.pdf",
+            object(
+                dictionary! {"Ref" => dictionary! {"F" => text("\\\\a.example\\x"), "Page" => 0}}
+                    .into(),
+            ),
+            "another file",
+        ),
+        (
+            "a.pdf",
+            object(dictionary! {"F" => dictionary! {"UF" => text("x")}}.into()),
+            "another file",
+        ),
+    ]);
+    let harmless = pdf_changed(|pdf| {
+        let first = *pdf.get_pages().values().next().unwrap();
+        let shown = Object::Array(vec![first.into(), "Fit".into()]);
+        let next = dictionary! {"S" => "Named", "N" => "NextPage"};
+        pdf.add_object(dictionary! {"Type" => "Annot", "F" => 4, "A" => next});
+        // An action has its kind in “S”, and so has a paragraph.
+        pdf.add_object(dictionary! {"S" => "Sound", "A" => dictionary! {"O" => "Layout"}});
+        let root = pdf.catalog_mut().unwrap();
+        root.set("OpenAction", shown);
+        root.set("URI", dictionary! {"Base" => text("https://a.example/")});
+    });
+    assert_eq!(tells("a.pdf", &harmless), (false, true, false));
+    let goes = root("OpenAction", || {
+        dictionary! {"S" => "GoTo", "D" => "x"}.into()
+    });
+    assert_eq!(said("a.pdf", &goes), "taken");
+}
+
 /// A PDF may write the name of an action as an object of its own.
 #[test]
 fn actions_of_a_pdf_are_found_behind_references() {

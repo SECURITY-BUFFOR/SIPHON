@@ -11,6 +11,7 @@ use crate::ApiError;
 use crate::pages::email::unknown_in_email;
 use crate::pages::{Brand, File};
 
+mod does;
 mod office;
 mod pdf;
 mod web;
@@ -39,26 +40,33 @@ fn refused(text: impl Into<String>) -> ApiError {
     ApiError::bad_request(text)
 }
 
-/// Whether an address only opens a web page or a new message.
-fn is_harmless(address: &str) -> bool {
-    // Browsers leave these out, wherever they stand.
-    let address = address.trim().replace(['\n', '\r', '\t'], "");
-    let start = address
-        .split([':', '/', '\\', '#', '?'])
-        .next()
-        .unwrap_or_default();
-    let has_scheme = address[start.len()..].starts_with(':');
-    let known = ["http", "https", "mailto", "tel"];
-    if has_scheme {
-        return known
-            .iter()
-            .any(|scheme| start.eq_ignore_ascii_case(scheme));
-    }
-    // From a file on a computer, two of them lead to a folder in the network.
-    !address.starts_with(|c| "/\\".contains(c)) || !address[1..].starts_with(|c| "/\\".contains(c))
+/// An address without what browsers leave out of it.
+fn plain(address: &str) -> String {
+    let address = address.trim_matches(|c| c <= ' ');
+    address.replace(['\n', '\r', '\t'], "")
 }
 
-/// Whether an address has the placeholder for the link in it, however a program wrote it.
+/// Whether an address only opens a web page, a new message or a place in the file. Without a scheme,
+/// it leads to other files on the computer or in its network.
+fn is_harmless(address: &str) -> bool {
+    // Whatever stands in front of the link to the pages still decides what opens.
+    let address = text::fill_plain(address, |name| {
+        let value = if name == text::LINK { "https:" } else { "-" };
+        Some(value.into())
+    });
+    let address = plain(&address);
+    if address.is_empty() || address.starts_with('#') {
+        return true;
+    }
+    let known = ["http", "https", "mailto", "tel"];
+    address.split_once(':').is_some_and(|(scheme, _)| {
+        let mut known = known.iter();
+        known.any(|name| scheme.eq_ignore_ascii_case(name))
+    })
+}
+
+/// Whether an address has the placeholder for the link in it, however a program wrote it. Only for
+/// those that are replaced as a whole.
 fn leads_to_pages(address: &str) -> bool {
     let plain = urlencoding::decode_binary(address.as_bytes());
     let plain = String::from_utf8_lossy(&plain);
@@ -68,7 +76,7 @@ fn leads_to_pages(address: &str) -> bool {
 
 /// Refuses a link that would open something else than a web page.
 fn check_link(address: &str) -> Result<(), ApiError> {
-    if is_harmless(address) || leads_to_pages(address) {
+    if is_harmless(address) {
         return Ok(());
     }
     Err(refused(format!(

@@ -14,7 +14,7 @@ use siphon_protocol::text;
 
 use super::super::Reader;
 use super::xml::{at_the_end, begins, local, text_of, walk};
-use super::{Addresses, check_link, leads_to_pages, refused, value, wrong_name};
+use super::{Addresses, check_link, plain, refused, value, wrong_name};
 use crate::ApiError;
 use crate::code;
 use crate::pages::import::decode;
@@ -33,10 +33,6 @@ pub struct Template {
 static ENCODING: LazyLock<Regex> = LazyLock::new(|| {
     let pattern = r#"\A(\s*<\?xml\b[^>]*?)\s+encoding\s*=\s*(?:"[^"]*"|'[^']*')"#;
     Regex::new(pattern).expect("the pattern is right")
-});
-/// Where a page goes by itself.
-static GOES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)url\s*=\s*["']?\s*([^"'\s]+)"#).expect("the pattern is right")
 });
 /// Where a drawing takes a style from.
 static GOES_TO: LazyLock<Regex> =
@@ -72,6 +68,21 @@ fn from_elsewhere(address: &str) -> ApiError {
          again.",
         address::host(address)
     ))
+}
+
+/// Where a page goes by itself after some seconds, as in `5; url=…`. Browsers need neither `;` nor
+/// `url=`.
+fn goes_to(content: &str) -> Option<&str> {
+    let is_time = |c: char| c.is_ascii_digit() || c == '.';
+    let rest = content.trim_start().trim_start_matches(is_time);
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix([';', ',']).unwrap_or(rest).trim_start();
+    let named = rest.split_at_checked(3);
+    let named = named.filter(|(name, _)| name.eq_ignore_ascii_case("url"));
+    let named = named.and_then(|(_, rest)| rest.trim_start().strip_prefix('='));
+    let is_around = |c: char| c.is_whitespace() || c == '"' || c == '\'';
+    let address = named.unwrap_or(rest).trim_matches(is_around);
+    (!address.is_empty()).then_some(address)
 }
 
 fn pings() -> ApiError {
@@ -116,12 +127,10 @@ fn check_leads(html: &str) -> Result<(), ApiError> {
                 "attributename" => check_changed(&value)?,
                 "content" if tag == "meta" => {
                     let kind = attribute(e, "http-equiv").unwrap_or_default();
-                    let goes = GOES.captures(&value).and_then(|c| c.get(1));
                     if kind.trim().eq_ignore_ascii_case("refresh")
-                        && let Some(to) = goes
-                        && !leads_to_pages(&value)
+                        && let Some(to) = goes_to(&value)
                     {
-                        return Err(from_elsewhere(to.as_str()));
+                        return Err(from_elsewhere(to));
                     }
                 }
                 _ => {}
@@ -338,7 +347,7 @@ fn wrong_code() -> ApiError {
 
 /// Whether a drawing has something in it, and does not load it.
 fn is_inside(address: &str) -> Result<(), ApiError> {
-    let address = address.trim().replace(['\n', '\r', '\t'], "");
+    let address = plain(address);
     let begins = |with: &str| {
         let start = address.get(..with.len());
         start.is_some_and(|start| start.eq_ignore_ascii_case(with))

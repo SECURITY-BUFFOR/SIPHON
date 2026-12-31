@@ -23,12 +23,15 @@ pub struct Found<'a, 'x> {
     pub depth: usize,
 }
 
+fn broken() -> ApiError {
+    refused("This file is damaged. Save it again, and upload that.")
+}
+
 /// Goes through a document.
 pub fn walk(
     xml: &str,
     mut look: impl FnMut(Found<'_, '_>) -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
-    let broken = || refused("This file is damaged. Save it again, and upload that.");
     let mut reader = Reader::from_str(xml);
     let (mut from, mut depth) = (0, 0usize);
     loop {
@@ -53,12 +56,49 @@ pub fn walk(
     }
 }
 
-/// The value of the attribute with this name, whatever stands in front of it.
-pub fn attribute(e: &BytesStart<'_>, name: &str) -> Option<String> {
+/// All attributes with their whole names.
+pub fn attributes(e: &BytesStart<'_>) -> Vec<(String, String)> {
     let mut all = e.attributes();
-    let mut all = all.with_checks(false).flatten();
-    let found = all.find(|a| local(a.key.as_ref()) == name)?;
-    Some(decode_html_entities(&*found.value).into_owned())
+    let all = all.with_checks(false).flatten();
+    all.map(|a| {
+        let value = decode_html_entities(&*a.value).into_owned();
+        (a.key.as_ref().to_string(), value)
+    })
+    .collect()
+}
+
+/// The value of the attribute with this name. With a prefix it is another one.
+pub fn attribute(e: &BytesStart<'_>, name: &str) -> Option<String> {
+    let mut all = attributes(e).into_iter();
+    all.find(|(key, _)| key == name).map(|(_, value)| value)
+}
+
+/// The values of all attributes with this name, whatever stands in front of it.
+pub fn prefixed(e: &BytesStart<'_>, name: &str) -> Vec<String> {
+    let all = attributes(e).into_iter();
+    all.filter(|(key, _)| local(key) == name)
+        .map(|(_, value)| value)
+        .collect()
+}
+
+/// Shows every element that begins, also in a document whose elements do not all end. Office writes
+/// such ones for the drawings of its old versions.
+pub fn elements(
+    xml: &str,
+    mut look: impl FnMut(&BytesStart<'_>) -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    let mut reader = Reader::from_str(xml);
+    let config = reader.config_mut();
+    config.check_end_names = false;
+    config.allow_unmatched_ends = true;
+    loop {
+        let event = reader.read_event();
+        let event = event.map_err(|_| broken())?;
+        if matches!(event, Event::Eof) {
+            return Ok(());
+        }
+        begins(&event).map_or(Ok(()), &mut look)?;
+    }
 }
 
 /// What an event adds to the text of its element. Letters can also stand in it as `&#80;` or in

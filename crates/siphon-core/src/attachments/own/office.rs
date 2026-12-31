@@ -2,17 +2,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
-use std::sync::LazyLock;
 
 use quick_xml::events::Event;
-use regex::Regex;
 use siphon_protocol::text::{self, escaped};
 use zip::ZipWriter;
 
 use super::super::office::{RELATED, Source, put, units};
 use super::super::{Reader, excel, powerpoint, word};
-use super::xml::{Changes, at_the_end, attribute, begins, gather, keeping, local, text_of, walk};
-use super::{Addresses, check_link, leads_to_pages, refused, value, wrong_name};
+use super::does::{Fields, check_formula};
+use super::xml::{
+    Changes, at_the_end, attribute, attributes, begins, elements, gather, keeping, local, prefixed,
+    text_of, walk,
+};
+use super::{Addresses, check_link, leads_to_pages, plain, refused, value, wrong_name};
 use crate::ApiError;
 use crate::code;
 use crate::pages::import::{Limits, unpack};
@@ -31,36 +33,13 @@ const PICTURE: &str = "{{ the picture }}";
 const LINK: &str = "{{ link }}";
 /// The QR code in a file of Word.
 const CODE: &str = "word/media/qrcode.png";
-/// Fields of Word that load something or start another program.
-const FIELDS: [&str; 9] = [
-    "DDE",
-    "DDEAUTO",
-    "INCLUDEPICTURE",
-    "INCLUDETEXT",
-    "LINK",
-    "IMPORT",
-    "DATABASE",
-    "MACROBUTTON",
-    "INCLUDE",
-];
-/// Functions of Excel that do. A part of a longer name is another function.
-static FUNCTIONS: LazyLock<Regex> = LazyLock::new(|| {
-    let before = r"(?:^|[^A-Z0-9_.]|_XLFN\.|_XLWS\.)";
-    let names = r"(WEBSERVICE|IMAGE|RTD|CALL|REGISTER\.ID)";
-    Regex::new(&format!(r"(?i){before}{names}\s*\(")).expect("the pattern is right")
-});
-/// Texts in a formula, and names of sheets in quotation marks.
-static QUOTED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#""[^"]*"|'[^']*'"#).expect("the pattern is right"));
-/// The address that a formula opens.
-static OPENS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)HYPERLINK\s*\(\s*"((?:[^"]|"")*)""#).expect("the pattern is right")
-});
 /// Files in a file can have others in them, so deep and no deeper.
 const DEPTH_MAX: usize = 2;
 /// How a ZIP begins, and how files of old Office programs do.
 const ZIP: &[u8] = b"PK";
 const OLD: &[u8] = &[0xd0, 0xcf, 0x11, 0xe0];
+/// The names of the drawings that Office made before 2007, and still makes for some things.
+const OLD_DRAWINGS: &str = "urn:schemas-microsoft-com:vml";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum App {
@@ -218,21 +197,87 @@ struct Need {
     is_elsewhere: bool,
 }
 
+/// The name of a part as Office reads it: without case, and `%72` is a letter.
+fn same(name: &str) -> String {
+    let name = urlencoding::decode_binary(name.as_bytes());
+    String::from_utf8_lossy(&name).to_ascii_lowercase()
+}
+
+/// Whether a part is XML. The file can call it as it likes.
+fn is_xml(name: &str, data: &[u8]) -> bool {
+    let text = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    text.trim_ascii_start().starts_with(b"<") || same(name).ends_with(".xml")
+}
+
+/// A text whose letters have two bytes, as far as it can be XML.
+fn wide(data: &[u8]) -> Option<String> {
+    let (order, data): (fn([u8; 2]) -> u16, _) = match data {
+        [0xff, 0xfe, data @ ..] => (u16::from_le_bytes, data),
+        [0xfe, 0xff, data @ ..] => (u16::from_be_bytes, data),
+        [b'<', 0, ..] => (u16::from_le_bytes, data),
+        [0, b'<', ..] => (u16::from_be_bytes, data),
+        _ => return None,
+    };
+    let letters = data.as_chunks::<2>().0.iter();
+    let letters = char::decode_utf16(letters.map(|pair| order(*pair)));
+    Some(
+        letters
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect(),
+    )
+}
+
+/// Whether a part is a drawing of an old version of Office. It makes some whose elements do not
+/// all end.
+fn is_old_drawing(name: &str) -> bool {
+    same(name).ends_with(".vml")
+}
+
+fn is_whole(xml: &str) -> bool {
+    walk(xml, |_| Ok(())).is_ok()
+}
+
+/// XML as text. Office knows more letters than these, and something could hide in them.
+fn readable(data: &[u8]) -> Option<&str> {
+    let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    let text = std::str::from_utf8(data).ok()?;
+    let first = text.trim_start().strip_prefix("<?xml");
+    let first = first.and_then(|rest| rest.split_once("?>"));
+    let letters = first.and_then(|(first, _)| first.split_once("encoding"));
+    let is_known = letters.is_none_or(|(_, letters)| {
+        let letters = letters.trim_start_matches([' ', '\t', '\r', '\n', '=', '"', '\'']);
+        let letters = letters.to_ascii_lowercase();
+        letters.starts_with("utf-8") || letters.starts_with("us-ascii")
+    });
+    (is_known && !text.contains('\0')).then_some(text)
+}
+
 fn need(e: &quick_xml::events::BytesStart<'_>) -> Option<Need> {
     if local(e.name().as_ref()) != "Relationship" {
         return None;
     }
     let kind = attribute(e, "Type")?;
+    let target = attribute(e, "Target").unwrap_or_default();
+    let is_whole = target.contains("://") || target.starts_with("//") || target.starts_with("\\\\");
     Some(Need {
         id: attribute(e, "Id").unwrap_or_default(),
         kind: kind.rsplit('/').next().unwrap_or_default().into(),
-        target: attribute(e, "Target").unwrap_or_default(),
-        is_elsewhere: attribute(e, "TargetMode")
-            .is_some_and(|m| m.eq_ignore_ascii_case("external")),
+        is_elsewhere: is_whole || attribute(e, "TargetMode").is_some_and(|m| m != "Internal"),
+        target,
     })
 }
 
 impl Parts {
+    /// The name that a part has in the file.
+    fn find(&self, part: &str) -> Option<&str> {
+        let known = self.all.get_key_value(part);
+        let known = known.or_else(|| {
+            let part = same(part);
+            self.all.iter().find(|(name, _)| same(name) == part)
+        });
+        known.map(|(name, _)| name.as_str())
+    }
+
     fn text(&self, part: &str) -> Result<&str, ApiError> {
         let damaged = || {
             refused(format!(
@@ -240,15 +285,19 @@ impl Parts {
                 self.app.name()
             ))
         };
-        let data = self.all.get(part).ok_or_else(damaged)?;
-        let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-        std::str::from_utf8(data).map_err(|_| damaged())
+        let name = self.find(part).ok_or_else(damaged)?;
+        readable(&self.all[name]).ok_or_else(|| {
+            refused(format!(
+                "SIPHON cannot read the letters of {name} in this file. Save it again, and upload \
+                 that."
+            ))
+        })
     }
 
     fn needs(&self, part: &str) -> Result<Vec<Need>, ApiError> {
         let name = needs_of(part);
         let mut needs = Vec::new();
-        if self.all.contains_key(&name) {
+        if self.find(&name).is_some() {
             walk(self.text(&name)?, |found| {
                 needs.extend(begins(found.event).and_then(need));
                 Ok(())
@@ -263,13 +312,14 @@ impl Parts {
         let found = needs
             .iter()
             .find(|need| need.id == id && !need.is_elsewhere);
-        let found = found.map(|need| resolved(part, &need.target));
-        let found = found.filter(|name| self.all.contains_key(name));
+        let found = found.and_then(|need| self.find(&resolved(part, &need.target)));
+        let found = found.map(String::from);
         found.ok_or_else(|| refused(format!("This {} file is damaged.", self.app.name())))
     }
 
     fn set(&mut self, part: &str, text: String) {
-        self.all.insert(part.into(), text.into_bytes());
+        let name = self.find(part).unwrap_or(part).to_string();
+        self.all.insert(name, text.into_bytes());
     }
 
     /// Lets a part need something. Returns the id for it.
@@ -295,7 +345,7 @@ impl Parts {
             "<Relationship xmlns=\"{RELATIONS}\" Id=\"{id}\" Type=\"{RELATED}/{kind}\" \
              Target=\"{target}\"{mode}/>"
         );
-        let all = match self.all.contains_key(&name) {
+        let all = match self.find(&name).is_some() {
             true => at_the_end(self.text(&name)?, &new)?,
             false => format!("<Relationships xmlns=\"{RELATIONS}\">{new}</Relationships>"),
         };
@@ -303,10 +353,17 @@ impl Parts {
         Ok(id)
     }
 
-    /// The names of the parts that end like this.
-    fn ending(&self, end: &str) -> Vec<String> {
-        let names = self.all.keys().filter(|name| name.ends_with(end));
+    /// The names of the parts that say what others need.
+    fn all_needs(&self) -> Vec<String> {
+        let names = self.all.keys().filter(|name| same(name).ends_with(".rels"));
         names.cloned().collect()
+    }
+
+    /// The names of all parts that are XML.
+    fn texts(&self) -> Vec<String> {
+        let all = self.all.iter();
+        let all = all.filter(|(name, data)| is_xml(name, data) || wide(data).is_some());
+        all.map(|(name, _)| name.clone()).collect()
     }
 
     // ---- what is refused ----
@@ -318,11 +375,13 @@ impl Parts {
             let wrong = kind.and_then(|kind| Wrong::of_type(&kind));
             wrong.map_or(Ok(()), |wrong| Err(wrong.refuse()))
         })?;
-        let names: Vec<String> = self
-            .all
-            .keys()
-            .map(|name| name.to_ascii_lowercase())
-            .collect();
+        let names: Vec<String> = self.all.keys().map(|name| same(name)).collect();
+        let mut seen = BTreeSet::new();
+        if let Some(name) = names.iter().find(|name| !seen.insert(*name)) {
+            return Err(refused(format!(
+                "This file has the part {name} twice. Save it again, and upload that."
+            )));
+        }
         for (part, wrong) in [
             ("vbaproject", Wrong::Macros),
             ("macrosheets/", Wrong::Macros),
@@ -396,7 +455,8 @@ impl Parts {
             )));
         }
         let wrong = || refused(format!("This is no {app} file, whatever its name says."));
-        let main = main.ok_or_else(wrong)?;
+        let main: String = main.ok_or_else(wrong)?;
+        let main = self.find(&main).ok_or_else(wrong)?.to_string();
         let mut root = None;
         walk(self.text(&main).map_err(|_| wrong())?, |found| {
             if found.depth == 0 && root.is_none() {
@@ -410,19 +470,36 @@ impl Parts {
         Ok(main)
     }
 
+    /// Looks at everything that is written in a part.
+    fn check_part(&self, name: &str) -> Result<(), ApiError> {
+        let Some(text) = wide(&self.all[name]) else {
+            let text = self.text(name)?;
+            check_loads(text)?;
+            return match is_old_drawing(name) && !is_whole(text) {
+                true => Ok(()),
+                false => self.check_text(text),
+            };
+        };
+        // Programs that work with Excel keep things like this, and some of it is no XML at all.
+        if !is_whole(&text) && !is_old_drawing(name) {
+            return Ok(());
+        }
+        check_loads(&text)?;
+        self.check_text(&text)
+    }
+
     /// Looks for fields and formulas that load something.
-    fn check_text(&self, part: &str) -> Result<(), ApiError> {
-        // Each field in a line of its own.
-        let mut fields = String::new();
+    fn check_text(&self, text: &str) -> Result<(), ApiError> {
+        let mut fields = Fields::default();
         let mut formulas: Vec<String> = Vec::new();
         // The element whose text is one of them, with how many others it stands in.
         let mut within: Option<(usize, bool)> = None;
-        walk(self.text(part)?, |found| {
+        walk(text, |found| {
             if let Some((depth, is_field)) = within {
                 if let Some(text) = text_of(found.event) {
                     match formulas.last_mut().filter(|_| !is_field) {
                         Some(formula) => formula.push_str(&text),
-                        None => fields.push_str(&text),
+                        None => fields.text(&text),
                     }
                 }
                 if matches!(found.event, Event::End(_)) && found.depth == depth {
@@ -435,10 +512,12 @@ impl Parts {
             };
             let has_text = matches!(found.event, Event::Start(_));
             match local(e.name().as_ref()) {
-                "fldSimple" => {
-                    fields += &format!("\n{}\n", attribute(e, "instr").unwrap_or_default());
+                "fldSimple" => prefixed(e, "instr").into_iter().for_each(|f| fields.add(f)),
+                "p" => fields.line(),
+                "fldChar" => {
+                    let kinds = prefixed(e, "fldCharType");
+                    fields.mark(kinds.first().map_or("", |kind| kind.trim()));
                 }
-                "p" | "fldChar" => fields.push('\n'),
                 "instrText" | "delInstrText" if has_text => within = Some((found.depth, true)),
                 "f"
                 | "definedName"
@@ -456,7 +535,7 @@ impl Parts {
             }
             Ok(())
         })?;
-        fields.lines().try_for_each(check_field)?;
+        fields.check()?;
         if self.app == App::Excel {
             formulas
                 .iter()
@@ -467,8 +546,9 @@ impl Parts {
 
     // ---- what is changed ----
 
-    /// Lets links lead to the pages, and refuses everything else that is loaded from elsewhere.
-    fn change_needs(&mut self, name: &str) -> Result<(), ApiError> {
+    /// Lets links lead to the pages, and refuses everything else that is loaded from elsewhere. A
+    /// file that `is_inside` another one stays as it is.
+    fn change_needs(&mut self, name: &str, is_inside: bool) -> Result<(), ApiError> {
         let mut changes = Changes::default();
         let mut without = Vec::new();
         let text = self.text(name)?;
@@ -487,6 +567,12 @@ impl Parts {
             }
             let target = &need.target;
             match need.kind.as_str() {
+                "hyperlink" if is_inside && leads_to_pages(target) => {
+                    return Err(refused(
+                        "Its link to the pages only works in the file itself, not in one that is \
+                         in it. Take the link out, and upload the file again.",
+                    ));
+                }
                 "hyperlink" if leads_to_pages(target) => {
                     let id = escaped(&need.id);
                     let namespace = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -497,18 +583,18 @@ impl Parts {
                     changes.add(found.place, new);
                 }
                 "hyperlink" => check_link(target)?,
+                "attachedTemplate" if is_inside => {
+                    return Err(refused(
+                        "It loads its template from elsewhere. In Word, choose Developer, Document \
+                         Template, and attach “Normal”. Then put it in again.",
+                    ));
+                }
                 // Where Word looks for the template on the computer of whoever wrote the file.
                 "attachedTemplate" => {
                     changes.add(found.place, String::new());
                     without.push(need.id);
                 }
-                "image" => {
-                    return Err(refused(format!(
-                        "This file loads a picture from {}. Put the picture itself into the file, \
-                         and upload it again.",
-                        address::host(target)
-                    )));
-                }
+                "image" => return Err(picture_from(target)),
                 kind => {
                     return Err(refused(format!(
                         "This file loads something from {} ({kind}). Take it out, and upload the \
@@ -524,14 +610,14 @@ impl Parts {
             self.set(name, new);
         }
         // The part that belongs to these needs.
-        let part = name.replacen("_rels/", "", 1);
+        let part = same(name).replacen("_rels/", "", 1);
         let part = part.trim_end_matches(".rels").to_string();
-        if !without.is_empty() && self.all.contains_key(&part) {
+        if !without.is_empty() && self.find(&part).is_some() {
             let mut changes = Changes::default();
             let text = self.text(&part)?;
             walk(text, |found| {
                 if let Event::Empty(e) = found.event
-                    && attribute(e, "id").is_some_and(|id| without.contains(&id))
+                    && prefixed(e, "id").iter().any(|id| without.contains(id))
                 {
                     changes.add(found.place, String::new());
                 }
@@ -739,7 +825,7 @@ impl Parts {
                 let name = e.name();
                 let name = local(name.as_ref());
                 if name == "drawing" {
-                    known = attribute(e, "id");
+                    known = prefixed(e, "id").into_iter().next();
                 }
                 if AFTER.contains(&name) && at.is_none() {
                     at = Some(found.place.start);
@@ -772,61 +858,44 @@ impl Parts {
     }
 }
 
-/// Refuses a field that loads something, or opens something else than a web page.
-fn check_field(field: &str) -> Result<(), ApiError> {
-    // A placeholder can have the name of a field.
-    let upper = text::fill_plain(field, |_| Some("-".into())).to_ascii_uppercase();
-    let mut words = upper.split_whitespace();
-    if let Some(field) = words.find(|word| FIELDS.contains(word)) {
-        return Err(refused(format!(
-            "This file has a {field} field, which loads something from elsewhere or starts another \
-             program. Take it out, and upload the file again."
-        )));
-    }
-    let Some(at) = field.to_ascii_uppercase().find("HYPERLINK") else {
-        return Ok(());
-    };
-    let mut rest = field[at + "HYPERLINK".len()..].trim_start();
-    // Its address, which can stand behind something else that it says.
-    while !rest.is_empty() {
-        let is_switch = rest.starts_with('\\') && !rest.starts_with("\\\\");
-        let (word, more) = match rest.strip_prefix('"') {
-            Some(inner) => inner.split_once('"').unwrap_or((inner, "")),
-            None => rest.split_once(char::is_whitespace).unwrap_or((rest, "")),
-        };
-        rest = more.trim_start();
-        if !is_switch {
-            // Word writes each of these twice.
-            return check_link(&word.replace("\\\\", "\\"));
+/// Looks for what old drawings load, and for where letters for many people get their names.
+fn check_loads(text: &str) -> Result<(), ApiError> {
+    let mut is_old = false;
+    elements(text, |e| {
+        let name = e.name();
+        let name = local(name.as_ref());
+        if name == "mailMerge" {
+            return Err(refused(
+                "This file is a letter for a mail merge, which takes names from elsewhere. In \
+                 Word, choose Mailings, Start Mail Merge, Normal Word Document, and upload it \
+                 again.",
+            ));
         }
-        if ["\\l", "\\o", "\\t", "\\s"].contains(&word.to_ascii_lowercase().as_str()) {
-            rest = match rest.strip_prefix('"') {
-                Some(inner) => inner.split_once('"').map_or("", |(_, more)| more),
-                None => rest
-                    .split_once(char::is_whitespace)
-                    .map_or("", |(_, more)| more),
+        let all = attributes(e);
+        is_old |= all.iter().any(|(key, value)| {
+            (key == "xmlns" || key.starts_with("xmlns:")) && value.trim() == OLD_DRAWINGS
+        });
+        if !is_old {
+            return Ok(());
+        }
+        let is_picture = ["imagedata", "fill", "stroke", "image"].contains(&name);
+        for (key, value) in &all {
+            match local(key) {
+                "href" if !is_picture => check_link(value)?,
+                "href" | "src" if !plain(value).is_empty() => return Err(picture_from(value)),
+                _ => {}
             }
-            .trim_start();
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
-/// Refuses a formula that loads something, or opens something else than a web page.
-fn check_formula(formula: &str) -> Result<(), ApiError> {
-    let plain = QUOTED.replace_all(formula, "''");
-    let name = FUNCTIONS.captures(&plain).and_then(|c| c.get(1));
-    // As in cmd|'/c calc'!A0, which starts a program.
-    let name = name.map(|name| name.as_str().to_ascii_uppercase());
-    let name = name.or(plain.contains('|').then(|| "DDE".into()));
-    if let Some(name) = name {
-        return Err(refused(format!(
-            "This workbook uses {name}, which loads something from elsewhere. Take it out, and \
-             upload the file again."
-        )));
-    }
-    let addresses = OPENS.captures_iter(formula).filter_map(|c| c.get(1));
-    addresses.map(|a| a.as_str()).try_for_each(check_link)
+fn picture_from(address: &str) -> ApiError {
+    refused(format!(
+        "This file loads a picture from {}. Put the picture itself into the file, and upload it \
+         again.",
+        address::host(address)
+    ))
 }
 
 /// Looks into a file that is in another one. `room` is how much may still come out of all of
@@ -862,11 +931,11 @@ impl Parts {
     fn check(&mut self, depth: usize, room: &mut usize) -> Result<(), ApiError> {
         self.check_names()?;
         self.check_inside(depth, room)?;
-        for name in self.ending(".rels") {
-            self.change_needs(&name)?;
+        for name in self.all_needs() {
+            self.change_needs(&name, depth > 0)?;
         }
-        for name in self.ending(".xml") {
-            self.check_text(&name)?;
+        for name in self.texts() {
+            self.check_part(&name)?;
         }
         Ok(())
     }
@@ -888,10 +957,13 @@ impl Template {
         let mut parts = Parts::of(app, data, &mut room)?;
         parts.check(0, &mut room)?;
         let main = parts.main()?;
-        for name in parts.ending(".xml") {
-            let text = parts.text(&name)?;
+        for name in parts.texts() {
+            // Letters of two bytes stay as they are.
+            let Ok(text) = parts.text(&name) else {
+                continue;
+            };
             // Almost all parts have none.
-            if !text.contains('{') {
+            if !text.contains('{') || is_old_drawing(&name) && !is_whole(text) {
                 continue;
             }
             let is_main = name == main;
@@ -957,7 +1029,7 @@ impl Parts {
             if has_code && name == CODE {
                 continue;
             }
-            let is_text = name.ends_with(".xml") || name.ends_with(".rels");
+            let is_text = is_xml(&name, &data);
             let text = std::str::from_utf8(&data).ok().filter(|_| is_text);
             let names = text.map(text::placeholders).unwrap_or_default();
             let is_ours = |name: &str| name == "the picture" || wrong_name(name).is_none();

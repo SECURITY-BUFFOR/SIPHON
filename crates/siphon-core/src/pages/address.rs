@@ -113,6 +113,7 @@ pub fn folder(path: &str) -> &str {
 /// The host of an address on another server.
 pub fn host(address: &str) -> &str {
     let rest = address.split_once("//").map_or(address, |(_, rest)| rest);
+    let rest = rest.trim_start_matches(['/', '\\']);
     rest.split(['/', '?', '#', '\\']).next().unwrap_or(rest)
 }
 

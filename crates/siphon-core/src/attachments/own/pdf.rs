@@ -8,7 +8,9 @@ use super::super::pdf::save;
 use super::{check_link, leads_to_pages, refused};
 use crate::ApiError;
 
-/// Actions that do more than open a web page or turn to another one.
+/// Actions that open a web page or turn to another one.
+const HARMLESS: [&[u8]; 3] = [b"URI", b"GoTo", b"Named"];
+/// Actions that do more, wherever they stand.
 const ACTIONS: [&[u8]; 9] = [
     b"JavaScript",
     b"Launch",
@@ -54,6 +56,79 @@ fn of_dictionary(
     Ok(())
 }
 
+/// Refuses an action that does more than show something, with all that follow it. One that comes
+/// `by_itself` must not lead to the web either.
+fn check_action(
+    pdf: &Document,
+    action: &Object,
+    by_itself: bool,
+    room: &mut usize,
+) -> Result<(), ApiError> {
+    // They can lead to each other in a circle.
+    let Some(left) = room.checked_sub(1) else {
+        return Err(more("very many actions"));
+    };
+    *room = left;
+    let Ok((_, action)) = pdf.dereference(action) else {
+        return Ok(());
+    };
+    if let Object::Array(all) = action {
+        let mut all = all.iter();
+        return all.try_for_each(|action| check_action(pdf, action, by_itself, room));
+    }
+    let Object::Dictionary(action) = action else {
+        return Ok(());
+    };
+    let Ok(kind) = action.get_deref(b"S", pdf).and_then(Object::as_name) else {
+        return Ok(());
+    };
+    if !HARMLESS.contains(&kind) {
+        return Err(more(&String::from_utf8_lossy(kind)));
+    }
+    if by_itself && kind == b"URI" {
+        return Err(refused(
+            "This PDF opens a web page by itself when somebody opens or closes it. Print it into \
+             a new PDF, put a link in that people use, and upload that.",
+        ));
+    }
+    let next = action.get(b"Next").ok();
+    next.map_or(Ok(()), |next| check_action(pdf, next, by_itself, room))
+}
+
+/// Looks at the actions that a dictionary has.
+fn check_actions(pdf: &Document, dict: &Dictionary, room: &mut usize) -> Result<(), ApiError> {
+    for (key, by_itself) in [(b"A".as_slice(), false), (b"OpenAction", true)] {
+        if let Ok(action) = dict.get(key) {
+            check_action(pdf, action, by_itself, room)?;
+        }
+    }
+    let events = dict.get_deref(b"AA", pdf).and_then(Object::as_dict);
+    let mut events = events.into_iter().flatten();
+    events.try_for_each(|(_, action)| check_action(pdf, action, true, room))
+}
+
+fn more(what: &str) -> ApiError {
+    refused(format!(
+        "This PDF does more than show something: it has {what}. Print it into a new PDF, and \
+         upload that."
+    ))
+}
+
+/// Shows every dictionary in a part of a PDF, and whether it belongs to a stream.
+fn each(
+    object: &Object,
+    seen: &mut impl FnMut(&Dictionary, bool) -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    let (dict, is_stream) = match object {
+        Object::Array(all) => return all.iter().try_for_each(|object| each(object, seen)),
+        Object::Dictionary(dict) => (dict, false),
+        Object::Stream(stream) => (&stream.dict, true),
+        _ => return Ok(()),
+    };
+    seen(dict, is_stream)?;
+    dict.iter().try_for_each(|(_, value)| each(value, seen))
+}
+
 /// The address to which an action leads.
 fn address(dict: &Dictionary) -> Option<String> {
     let address = dict.get(b"URI").and_then(Object::as_str).ok()?;
@@ -65,6 +140,8 @@ fn is_ours(dict: &Dictionary) -> bool {
     address(dict).is_some_and(|address| leads_to_pages(&address))
 }
 
+/// More actions has no PDF that people read.
+const ACTIONS_MAX: usize = 200_000;
 /// What says what an action does.
 const SAYS: [&[u8]; 3] = [b"S", b"URI", b"FS"];
 
@@ -123,7 +200,8 @@ impl Template {
         }
         write_out(&mut pdf)?;
         let mut links = 0;
-        let mut check = |dict: &mut Dictionary| {
+        let mut room = ACTIONS_MAX;
+        let mut check = |dict: &Dictionary, is_stream: bool| {
             let action = dict.get(b"S").and_then(Object::as_name).unwrap_or_default();
             let action = ACTIONS.iter().find(|name| **name == action);
             let keys: [(&[u8], &str); 4] = [
@@ -140,20 +218,31 @@ impl Template {
             let key = key.or(from
                 .is_ok_and(|from| from == b"URL")
                 .then_some("a file on the web"));
-            let more = action
-                .and_then(|name| std::str::from_utf8(name).ok())
-                .or(key);
-            if let Some(more) = more {
-                return Err(refused(format!(
-                    "This PDF does more than show something: it has {more}. Print it into a new \
-                     PDF, and upload that."
-                )));
+            // Elsewhere, “F” is a number.
+            let file = dict.get_deref(b"F", &pdf).ok();
+            let file = file.filter(|file| {
+                is_stream || matches!(file, Object::String(..) | Object::Dictionary(_))
+            });
+            let what = action.and_then(|name| std::str::from_utf8(name).ok());
+            if let Some(what) = what.or(key).or(file.map(|_| "another file")) {
+                return Err(more(what));
             }
-            links += usize::from(is_ours(dict));
+            check_actions(&pdf, dict, &mut room)?;
+            // What stands in front of all addresses that are not whole ones.
+            let base = dict.get_deref(b"URI", &pdf).and_then(Object::as_dict);
+            let base = base.and_then(|uri| uri.get_deref(b"Base", &pdf));
+            if let Ok(base) = base.and_then(Object::as_str) {
+                check_link(&String::from_utf8_lossy(base))?;
+            }
+            if is_ours(dict) {
+                // All of it is replaced.
+                links += 1;
+                return Ok(());
+            }
             address(dict).map_or(Ok(()), |address| check_link(&address))
         };
-        for object in pdf.objects.values_mut() {
-            look(object, &mut check)?;
+        for object in pdf.objects.values() {
+            each(object, &mut check)?;
         }
         if links == 0 {
             return Err(refused(
