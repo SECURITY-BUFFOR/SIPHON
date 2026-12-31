@@ -459,6 +459,12 @@ async fn attachments_must_have_what_they_use() {
     ];
     only(&missing(&mut w).await, "values", &words);
 
+    let html = "<section><p>{{ extra.room }}</p></section>";
+    let a = json!({"id": Uuid::new_v4(), "kind": "docx", "name": "Rules", "html": html});
+    w.email(json!({"attachments": [a]})).await;
+    let words = ["“room”", "the attachment “Rules.docx”"];
+    only(&missing(&mut w).await, "values", &words);
+
     // What stands in a file that somebody made counts, too.
     let path = format!("attachments/{}.html", Uuid::new_v4());
     let url = format!("{}/email/files?path={path}", w.copy);
@@ -492,7 +498,8 @@ async fn phones_come_from_other_networks() {
     let found = codes(&mut w).await;
     assert_eq!(found.len(), 1);
     assert!(!found[0].0 && found[0].1.contains("phone"), "{found:?}");
-    let a = json!({"id": Uuid::new_v4(), "kind": "pdf", "name": "Rules", "qrcode": true});
+    let design = "<img src=\"{{ qrcode }}\">";
+    let a = json!({"id": Uuid::new_v4(), "kind": "pdf", "name": "Rules", "html": design});
     let html = "<a href=\"{{ link }}\">Go</a>";
     w.email(json!({"html": html, "attachments": [a]})).await;
     assert_eq!(codes(&mut w).await.len(), 1);

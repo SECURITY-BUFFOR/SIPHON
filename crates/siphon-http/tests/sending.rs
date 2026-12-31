@@ -187,7 +187,7 @@ async fn everybody_gets_files_of_their_own() {
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let version = w.operator.get(&email).await.1["version"].clone();
     let body = json!({"version": version, "attachments": [
-        {"id": id, "kind": "html", "name": "For {{ first_name }}", "title": "{{ last_name }}"},
+        {"id": id, "kind": "html", "name": "For {{ first_name }}", "html": "{{ last_name }}"},
         {"id": own, "kind": "own", "name": "Own", "file": path},
     ]});
     let (status, v) = w.operator.put(&email, body).await;

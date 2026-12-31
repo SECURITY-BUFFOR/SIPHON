@@ -87,7 +87,7 @@ fn joined(lines: &[Line], text: impl Fn(&str) -> String, link: &str, end: &str) 
     lines.collect::<Vec<_>>().join(end)
 }
 
-pub fn write(sheet: &Sheet<'_>, a: &Attachment, to: &Reader<'_>) -> Result<String, ApiError> {
+pub fn write(sheet: &Sheet, a: &Attachment, to: &Reader<'_>) -> Result<String, ApiError> {
     let time = time(&a.time).ok_or_else(|| ApiError::internal("an invitation without a time"))?;
     let begins = begins(to.now, to.zone, a.days, time);
     let ends = begins + Duration::minutes(a.minutes.into());

@@ -203,8 +203,8 @@ async fn attachments_are_made_for_whoever_gets_them() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
     w.write(json!({"attachments": [
-        {"id": rules, "kind": "html", "name": "Żaneta {{ first_name }}", "title": "Rules",
-         "text": "For {{ last_name }}", "button": "Open", "qrcode": true},
+        {"id": rules, "kind": "html", "name": "Żaneta {{ first_name }}",
+         "html": "<p>For {{ last_name }}</p><a href=\"{{ link }}\">Open</a>"},
         {"id": visit, "kind": "ics", "name": "invite", "title": "Audit", "text": "",
          "days": 1, "time": "10:00", "minutes": 30},
         {"id": own, "kind": "own", "name": "Plan", "file": path},

@@ -9,7 +9,7 @@ use siphon_core::code;
 use siphon_core::emails::{Links, Values};
 use siphon_core::pages::email::{self, Part};
 use siphon_core::pages::{Brand, File, Files, View, file, render, render_email};
-use siphon_db::emails::{Attachment, AttachmentKind};
+use siphon_db::emails::{Attachment, AttachmentKind, Paper, PaperSize};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -164,20 +164,51 @@ const CODE: &str = "https://portal.example.com:8443/abcdefghijklmnopqrstuvwxyz/\
 
 use AttachmentKind::{Docx, Html, Ics, Own, Pdf, Pptx, Svg, Xlsx};
 
+/// What the examples say. It has a bit of everything.
+const DESIGN: &str = r##"<section>
+<img src="{{ company.logo }}" alt="Acme" style="width: 40mm">
+<h1>Hours &amp; &lt;rules&gt;</h1>
+<p>Hello {{ first_name }},<br>see {{ link }} today.</p>
+<table>
+<tr><th>Name</th><th>Days</th></tr>
+<tr><td>Gęś</td><td>3</td></tr>
+</table>
+<p><a href="{{ link }}" style="padding: 8pt 18pt; background-color: {{ company.colour }}">Open the list</a></p>
+<img src="{{ qrcode }}" alt="QR code" style="width: 40mm">
+</section>"##;
+
 fn attachment(kind: AttachmentKind) -> Attachment {
+    let is_designed = kind.is_designed();
+    let of_invitation = |text: &str| match kind {
+        Ics => text.to_string(),
+        _ => String::new(),
+    };
     Attachment {
         id: ID,
         kind,
         name: "List for {{ last_name }}".into(),
-        title: "Hours & <rules>".into(),
-        text: "Hello {{ first_name }},\nsee {{ link }} today.\n\nName | Days\nGęś | 3".into(),
-        button: "Open the list".into(),
-        qrcode: kind != Ics,
-        logo: true,
+        html: if is_designed {
+            DESIGN.into()
+        } else {
+            String::new()
+        },
+        paper: Paper::of(kind),
+        title: of_invitation("Hours & <rules>"),
+        text: of_invitation("Hello {{ first_name }},\nsee {{ link }} today."),
+        button: of_invitation("Open the list"),
+        qrcode: is_designed,
         file: String::new(),
         days: 1,
         time: "10:00".into(),
         minutes: 30,
+    }
+}
+
+/// A file with only this in it.
+fn design(kind: AttachmentKind, html: &str) -> Attachment {
+    Attachment {
+        html: html.into(),
+        ..attachment(kind)
     }
 }
 
@@ -364,9 +395,10 @@ impl Office {
                     let name = format!("&{};", &*r);
                     text.push_str(&html_escape::decode_html_entities(&name));
                 }
-                Event::End(e) if ["p", "row"].contains(&local(e.name().as_ref())) => {
+                Event::End(e) if ["p", "row", "br"].contains(&local(e.name().as_ref())) => {
                     text.push('\n')
                 }
+                Event::Empty(e) if local(e.name().as_ref()) == "br" => text.push('\n'),
                 Event::End(e) if local(e.name().as_ref()) == "c" => text.push('|'),
                 _ => {}
             }
@@ -418,12 +450,14 @@ fn an_excel_file_has_a_table() {
     let sheet = "xl/worksheets/sheet1.xml";
     let text = excel.text(sheet);
     assert!(text.contains("Name|Days|\nGęś|3|\n"), "{text}");
-    assert!(text.contains("Hello Żaneta,|\n"), "{text}");
+    let hello = format!("Hello Żaneta,\nsee {LINK} today.|\n");
+    assert!(text.contains(&hello), "{text}");
     // Numbers are numbers.
     assert!(excel.part(sheet).contains("<v>3</v>"));
     // Nothing that somebody typed is a formula.
-    let mut a = attachment(Xlsx);
-    a.text = "=HYPERLINK(\"x\") | -3.5 | 1e5 | 007 | +48 1".into();
+    let cells = ["=HYPERLINK(\"x\")", "-3.5", "1e5", "007", "+48 1"];
+    let cells = cells.map(|cell| format!("<td>{cell}</td>")).concat();
+    let a = design(Xlsx, &format!("<table><tr>{cells}</tr></table>"));
     let excel = Office::of(&made(&a).data);
     let text = excel.text(sheet);
     assert!(
@@ -439,7 +473,7 @@ fn an_excel_file_has_a_table() {
 }
 
 #[test]
-fn a_presentation_has_one_slide() {
+fn a_presentation_has_slides() {
     let file = made(&attachment(Pptx));
     assert_eq!(file.name, "List for O'Neil _x__y.pptx");
     let slides = Office::of(&file.data);
@@ -453,11 +487,7 @@ fn a_presentation_has_one_slide() {
 #[test]
 fn office_files_need_no_more_than_a_name() {
     for kind in [Docx, Xlsx, Pptx, Html, Svg] {
-        let mut a = attachment(kind);
-        for part in [&mut a.title, &mut a.text, &mut a.button] {
-            part.clear();
-        }
-        (a.qrcode, a.logo) = (false, false);
+        let a = design(kind, "");
         assert_eq!(
             attachments::check(std::slice::from_ref(&a), Some(&Files::new())),
             [],
@@ -547,12 +577,13 @@ fn a_pdf_has_a_link() {
 
 #[test]
 fn a_long_pdf_has_more_pages() {
-    let mut a = attachment(Pdf);
-    a.text = "One long line with many words in it, so that it does not fit. ".repeat(4) + "\n";
-    a.text = a.text.repeat(60) + &"x".repeat(5000);
+    let line = "One long line with many words in it, so that it does not fit. ".repeat(4);
+    let lines = format!("<p style=\"margin: 0\">{line}</p>").repeat(60);
+    let html = format!("{lines}<p>{{{{ link }}}}{}</p>", "x".repeat(5000));
+    let a = design(Pdf, &html);
     let pdf = lopdf::Document::load_mem(&made(&a).data).unwrap();
     let pages = pdf.get_pages().len();
-    assert!((6..=9).contains(&pages), "{pages}");
+    assert!((5..=6).contains(&pages), "{pages}");
 }
 
 #[test]
@@ -609,7 +640,7 @@ fn an_invitation_is_on_a_working_day() {
         "SUMMARY:Hours & <rules>".into(),
         "ORGANIZER;CN=\"Help; Desk\":mailto:help@example.com".into(),
         format!("URL:{LINK}"),
-        format!("{text}{LINK} today.\\n\\nName | Days\\nGęś | 3\\n\\nOpen the list: {LINK}"),
+        format!("{text}{LINK} today.\\n\\nOpen the list: {LINK}"),
     ] {
         assert!(lines.contains(&line), "{line} is not in {lines:#?}");
     }
@@ -620,16 +651,13 @@ fn an_invitation_is_on_a_working_day() {
     );
 }
 
-/// What is wrong with one attachment.
+/// What is wrong with one attachment, as "line: text".
 fn wrong_with(a: Attachment) -> Vec<String> {
     let found = attachments::check(&[a], Some(&Files::new())).into_iter();
     found
         .map(|p| {
-            assert_eq!(
-                (p.part, p.line, p.attachment),
-                (Part::Attachment, 0, Some(ID))
-            );
-            p.text
+            assert_eq!((p.part, p.attachment), (Part::Attachment, Some(ID)));
+            format!("{}: {}", p.line, p.text)
         })
         .collect()
 }
@@ -640,37 +668,35 @@ fn what_cannot_work_is_said_before() {
         assert_eq!(wrong_with(attachment(kind)), NOTHING, "{kind:?}");
     }
     type Change = fn(&mut Attachment);
-    let cases: [(AttachmentKind, Change, &str); 14] = [
-        (Docx, |a| a.name = " ".into(), "Enter a name"),
+    let cases: [(AttachmentKind, Change, &str); 12] = [
+        (Docx, |a| a.name = " ".into(), "0: Enter a name"),
         (
             Docx,
             |a| a.name = "{{ link }}".into(),
-            "“link” cannot stand in the name",
+            "0: “link” cannot stand in the name",
         ),
         (
-            Docx,
+            Ics,
             |a| a.title = "{{ nope }}".into(),
             "“nope” is not known",
         ),
         (
-            Docx,
+            Ics,
             |a| a.title = "{{ link }}".into(),
-            "“link” cannot stand in the title",
+            "0: “link” cannot stand in the title",
         ),
-        (Docx, |a| a.button = "{{ qrcode }}".into(), "Switch on"),
-        (Docx, |a| a.text = "{{ qrcode }}".into(), "Switch on"),
         (
-            Docx,
-            |a| a.text = "{{ company.logo }}".into(),
-            "“company.logo” cannot",
+            Ics,
+            |a| a.text = "{{ qrcode }}".into(),
+            "0: A QR code cannot stand in the text",
         ),
-        (Docx, |a| a.text = "a\0b".into(), "characters"),
-        (Docx, |a| a.title = "a\nb".into(), "one line"),
-        (Docx, |a| a.text = "x".repeat(20_001), "20000"),
-        (Pdf, |a| a.text = "你好".into(), "你"),
+        (Ics, |a| a.text = "a\0b".into(), "characters"),
+        (Ics, |a| a.title = "a\nb".into(), "one line"),
+        (Ics, |a| a.text = "x".repeat(20_001), "20000"),
         (Ics, |a| a.time = "25:00".into(), "time"),
         (Ics, |a| a.minutes = 0, "long"),
         (Own, |_| {}, "Upload"),
+        (Html, |a| a.html = "x".repeat(400_000), "up to"),
     ];
     for (kind, change, text) in cases {
         let mut a = attachment(kind);
@@ -679,13 +705,47 @@ fn what_cannot_work_is_said_before() {
         assert_eq!(found.len(), 1, "{text}: {found:?}");
         assert!(found[0].contains(text), "{text}: {found:?}");
     }
+}
+
+#[test]
+fn what_cannot_stand_in_a_design_is_said_with_its_line() {
+    for (html, text) in [
+        ("<p>{{ nope }}</p>", "“nope” is not known"),
+        ("<p>{{ qrcode }}</p>", "Add the block “QR code”"),
+        ("<p>{{ company.logo }}</p>", "Add the block “Logo”"),
+        ("<p>{{ company.colour }}</p>", "is a colour"),
+        ("<video src=\"a.mp4\"></video>", "<video> cannot stand"),
+        ("<section><p>x</p></section>", "in another page"),
+        ("<img src=\"images/a.png\">", "“images/a.png” is not there"),
+        ("<img src=\"https://a.example/x.png\">", "one of the files"),
+        ("<img src=\"{{ link }}\">", "one of the files"),
+        ("<a href=\"javascript:x()\">x</a>", "Nothing can open"),
+        ("<a href=\"{{ qrcode }}\">x</a>", "is no address"),
+        (
+            "<p style=\"color: {{ link }}\">x</p>",
+            "cannot stand in a style",
+        ),
+    ] {
+        let html = format!("<section>\n<p>{{{{ link }}}}</p>\n{html}\n</section>");
+        let found = wrong_with(design(Docx, &html));
+        assert_eq!(found.len(), 1, "{html}: {found:?}");
+        assert!(
+            found[0].starts_with("3: ") && found[0].contains(text),
+            "{found:?}"
+        );
+    }
+    let found = wrong_with(design(Docx, "{{ link }} {{ nope }}"));
+    assert!(found.len() == 1 && found[0].contains("nope"), "{found:?}");
     // Neither can say that it was opened.
-    let mut a = attachment(Pdf);
-    (a.text, a.button, a.qrcode) = ("Hello".into(), String::new(), false);
-    let found = wrong_with(a.clone());
+    let found = wrong_with(design(Pdf, "<p>Hello</p>"));
     assert!(found.len() == 1 && found[0].contains("PDF"), "{found:?}");
-    a.text = "Open {{ link }}".into();
-    assert_eq!(wrong_with(a), NOTHING);
+    for html in ["Open {{ link }}", "<img src=\"{{ qrcode }}\">"] {
+        assert_eq!(wrong_with(design(Pdf, html)), NOTHING, "{html}");
+    }
+    let found = wrong_with(design(Pdf, "{{ link }} 你好"));
+    assert!(found.len() == 1 && found[0].contains("你"), "{found:?}");
+    // Other files have the letters of the computer that opens them.
+    assert_eq!(wrong_with(design(Docx, "你好")), NOTHING);
 }
 
 #[test]
@@ -730,6 +790,428 @@ fn names_of_files_are_harmless() {
     let mut a = attachment(Docx);
     a.name = "ż".repeat(300);
     assert_eq!(made(&a).name.chars().count(), 125);
+}
+
+// ---- where things stand, and how they look ----
+
+/// Where each word of a PDF stands on its page, from the upper left corner, in points.
+fn places(data: &[u8], page: u32) -> Vec<(String, f64, f64)> {
+    let pdf = lopdf::Document::load_mem(data).unwrap();
+    let pages = pdf.get_pages();
+    let id = pages[&page];
+    let number = |object: &lopdf::Object| f64::from(object.as_float().unwrap());
+    let edges = pdf.get_dictionary(id).unwrap().get(b"MediaBox").unwrap();
+    let height = number(&edges.as_array().unwrap()[3]);
+    let content = pdf.get_page_content(id);
+    let content = lopdf::content::Content::decode(&content).unwrap();
+    let fonts = pdf.get_page_fonts(id).unwrap();
+    let (mut font, mut at, mut found) = (Vec::new(), (0.0, 0.0), Vec::new());
+    for op in content.operations {
+        match op.operator.as_str() {
+            "Tf" => font = op.operands[0].as_name().unwrap().to_vec(),
+            "Tm" => at = (number(&op.operands[4]), height - number(&op.operands[5])),
+            "Tj" => {
+                let encoding = fonts[&font].get_font_encoding(&pdf).unwrap();
+                let bytes = op.operands[0].as_str().unwrap();
+                let text = lopdf::Document::decode_text(&encoding, bytes).unwrap();
+                found.push((text, at.0, at.1));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn place_of(places: &[(String, f64, f64)], text: &str) -> (f64, f64) {
+    let found = places.iter().find(|(t, ..)| t.contains(text));
+    let (_, x, y) = found.unwrap_or_else(|| panic!("{text} is not in {places:?}"));
+    (*x, *y)
+}
+
+const MM: f64 = 72.0 / 25.4;
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.6
+}
+
+#[test]
+fn text_flows_down_and_other_things_stand_where_somebody_put_them() {
+    let html = "<section>\
+        <p style=\"margin: 0\">First</p>\
+        <p style=\"margin: 0; text-align: right\">Right</p>\
+        <p style=\"position: absolute; left: 100mm; top: 150mm\">Free</p>\
+        <div style=\"display: flex; gap: 10mm\"><div><p>Left half</p></div>\
+        <div><p>Right half {{ link }}</p></div></div></section>\
+        <section><p>Second page</p></section>";
+    let data = made(&design(Pdf, html)).data;
+    let first = places(&data, 1);
+    let (x, y) = place_of(&first, "First");
+    assert!(close(x, 20.0 * MM), "{first:?}");
+    // The next line is as far down as a line is high.
+    let (right, below) = place_of(&first, "Right");
+    assert!(close(below - y, 11.0 * 1.35), "{first:?}");
+    assert!(right > 150.0 * MM && right < 190.0 * MM, "{first:?}");
+    let (x, y) = place_of(&first, "Free");
+    assert!(close(x, 100.0 * MM), "{first:?}");
+    assert!(y > 150.0 * MM && y < 156.0 * MM, "{first:?}");
+    // Two halves of 80 mm with 10 mm between them.
+    let (left, _) = place_of(&first, "Left half");
+    let (right, _) = place_of(&first, "Right half");
+    assert!(
+        close(left, 20.0 * MM) && close(right, 110.0 * MM),
+        "{first:?}"
+    );
+    let second = places(&data, 2);
+    assert!(close(place_of(&second, "Second").0, 20.0 * MM));
+}
+
+#[test]
+fn text_stands_beside_a_picture_and_goes_on_below_it() {
+    let words = "word ".repeat(200);
+    let html = format!(
+        "<img src=\"{{{{ qrcode }}}}\" style=\"float: left; width: 50mm; margin: 0 5mm 0 0\">\
+         <p>{words}</p>"
+    );
+    let found = places(&made(&design(Pdf, &html)).data, 1);
+    let (beside, below): (Vec<_>, Vec<_>) = found.iter().partition(|p| close(p.1, 75.0 * MM));
+    // The last line beside it can end a little below it.
+    let end = 70.0 * MM;
+    assert!(
+        beside.len() > 5 && beside.iter().all(|p| p.2 < end + 15.0),
+        "{found:?}"
+    );
+    assert!(
+        below.len() > 3 && below.iter().all(|p| p.2 > end),
+        "{found:?}"
+    );
+    assert!(below.iter().all(|p| close(p.1, 20.0 * MM)), "{found:?}");
+}
+
+#[test]
+fn long_tables_go_on_on_the_next_page() {
+    let row = "<tr><td>Name</td><td><p>One</p><p>Two</p></td></tr>".repeat(60);
+    let html = format!("<p>{{{{ link }}}}</p><table>{row}</table><p>Last</p>");
+    let data = made(&design(Pdf, &html)).data;
+    let count = lopdf::Document::load_mem(&data).unwrap().get_pages().len();
+    assert!(count > 2, "{count}");
+    let mut rows = 0;
+    for page in 1..=u32::try_from(count).unwrap() {
+        let found = places(&data, page);
+        assert!(found.iter().all(|p| p.2 < 277.0 * MM), "{found:?}");
+        // No row is torn apart.
+        let of = |text: &str| found.iter().filter(|p| p.0 == text).count();
+        assert_eq!((of("One"), of("Two")), (of("Name"), of("Name")));
+        rows += of("Name");
+    }
+    assert_eq!(rows, 60);
+}
+
+#[test]
+fn the_paper_has_a_size_and_an_edge() {
+    let mut a = design(Pdf, "<p>{{ link }}</p>");
+    a.paper = Paper {
+        size: PaperSize::A5,
+        sideways: true,
+        margin: 10.0,
+        colour: "#ffeecc".into(),
+        ..a.paper
+    };
+    let data = made(&a).data;
+    let pdf = lopdf::Document::load_mem(&data).unwrap();
+    let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+    let edges = page.get(b"MediaBox").unwrap().as_array().unwrap();
+    let edges: Vec<f32> = edges
+        .iter()
+        .map(|e| e.as_float().unwrap().round())
+        .collect();
+    assert_eq!(edges, [0.0, 0.0, 595.0, 420.0]);
+    assert!(close(places(&data, 1)[0].1, 10.0 * MM));
+    a.kind = Docx;
+    let word = Office::of(&made(&a).data);
+    let shown = word.part("word/document.xml");
+    assert!(
+        shown.contains("w:w=\"11906\" w:h=\"8391\" w:orient=\"landscape\""),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("<w:background w:color=\"FFEECC\"/>"),
+        "{shown}"
+    );
+    a.kind = Pptx;
+    a.paper = Paper::of(Pptx);
+    let slides = Office::of(&made(&a).data);
+    let shown = slides.part("ppt/presentation.xml");
+    assert!(shown.contains("cx=\"12192000\" cy=\"6858000\""), "{shown}");
+}
+
+/// Text in every look that there is.
+const LOOKS: &str = "<section><p style=\"font-family: Arial; font-size: 20pt; color: #ff0000; \
+    text-align: center\">Red</p><p><b>Bold</b> <i>slanted</i> <u>under</u> <s>gone</s> \
+    <span style=\"background-color: #ffff00\">marked</span></p>\
+    <ul><li>Point</li></ul><ol><li>One</li><li>Two</li></ol>\
+    <div style=\"border: 1pt dashed #00ff00; padding: 10pt; background-color: #eeeeee; \
+    border-radius: 6pt\"><p>In a box</p></div><hr>\
+    <div style=\"border: 3pt double #0000ff\"><p>Double</p></div>\
+    <p><a href=\"https://a.example/\">Elsewhere</a></p></section>\
+    <section><p>{{ link }}</p></section>";
+
+#[test]
+fn word_shows_the_same_looks() {
+    let word = Office::of(&made(&design(Docx, LOOKS)).data);
+    let shown = word.part("word/document.xml");
+    for part in [
+        "w:ascii=\"Arial\"",
+        "<w:color w:val=\"FF0000\"/><w:sz w:val=\"40\"/>",
+        "<w:jc w:val=\"center\"/>",
+        "<w:b/>",
+        "<w:i/>",
+        "<w:u w:val=\"single\"/>",
+        "<w:strike/>",
+        "w:fill=\"FFFF00\"",
+        "w:fill=\"EEEEEE\"",
+        "w:val=\"dashed\" w:sz=\"8\" w:space=\"0\" w:color=\"00FF00\"",
+        "<w:pageBreakBefore/>",
+        "<w:pBdr>",
+    ] {
+        assert!(shown.contains(part), "{part} is not in {shown}");
+    }
+    let lists = word.part("word/numbering.xml");
+    assert_eq!(lists.matches("<w:abstractNum ").count(), 2, "{lists}");
+    assert_eq!(
+        shown.matches("<w:numId w:val=\"2\"/>").count(),
+        2,
+        "{shown}"
+    );
+    assert_eq!(word.elsewhere(), ["https://a.example/", LINK, PICTURE]);
+}
+
+#[test]
+fn slides_show_the_same_looks() {
+    let slides = Office::of(&made(&design(Pptx, LOOKS)).data);
+    let shown = slides.part("ppt/slides/slide1.xml");
+    for part in [
+        "typeface=\"Arial\"",
+        "sz=\"2000\"",
+        "algn=\"ctr\"",
+        " b=\"1\"",
+        " i=\"1\"",
+        " u=\"sng\"",
+        " strike=\"sngStrike\"",
+        "<a:highlight><a:srgbClr val=\"FFFF00\"/>",
+        "prst=\"roundRect\"",
+        "<a:prstDash val=\"dash\"/>",
+        " cmpd=\"dbl\">",
+    ] {
+        assert!(shown.contains(part), "{part} is not in {shown}");
+    }
+    let second = slides.text("ppt/slides/slide2.xml");
+    assert!(second.contains(LINK), "{second}");
+    // Only the first one tells.
+    assert!(
+        !slides
+            .part("ppt/slides/_rels/slide2.xml.rels")
+            .contains(PICTURE)
+    );
+}
+
+#[test]
+fn a_workbook_shows_the_same_looks() {
+    let excel = Office::of(&made(&design(Xlsx, LOOKS)).data);
+    let styles = excel.part("xl/styles.xml");
+    for part in [
+        "<name val=\"Arial\"/>",
+        "<sz val=\"20\"/><color rgb=\"FFFF0000\"/>",
+        "horizontal=\"center\"",
+        "<fgColor rgb=\"FFEEEEEE\"/>",
+        "style=\"dashed\"><color rgb=\"FF00FF00\"/>",
+    ] {
+        assert!(styles.contains(part), "{part} is not in {styles}");
+    }
+    let first = excel.part("xl/worksheets/sheet1.xml");
+    for part in ["<b/>", "<i/>", "<strike/>", "<u/>"] {
+        assert!(first.contains(part), "{part} is not in {first}");
+    }
+    let text = excel.text("xl/worksheets/sheet1.xml");
+    assert!(
+        text.contains("• Point|") && text.contains("2. Two|"),
+        "{text}"
+    );
+    assert!(excel.text("xl/worksheets/sheet2.xml").contains(LINK));
+    assert_eq!(excel.elsewhere(), ["https://a.example/", LINK, PICTURE]);
+}
+
+#[test]
+fn cells_do_not_lie_on_each_other() {
+    let html = "<h1>Title</h1><div style=\"border: 1pt solid #000; padding: 8pt\"><p>In</p>\
+        <table><tr><td>a</td><td>b</td><td>c</td></tr><tr><td colspan=\"2\">d</td><td>e</td>\
+        </tr></table></div><div style=\"display: flex; gap: 5mm\"><div style=\"flex: 2\">\
+        <p>x</p><p>y</p></div><div style=\"background-color: #eee\"><p>z</p></div></div>\
+        <p><a href=\"{{ link }}\" style=\"padding: 6pt; background-color: #000\">Go</a></p>";
+    let excel = Office::of(&made(&design(Xlsx, html)).data);
+    let sheet = excel.part("xl/worksheets/sheet1.xml");
+    let mut seen = std::collections::HashSet::new();
+    for merged in sheet.split("<mergeCell ref=\"").skip(1) {
+        let name = merged.split('"').next().unwrap();
+        let (from, to) = name.split_once(':').unwrap();
+        let place = |cell: &str| {
+            let digits = cell.find(|c: char| c.is_ascii_digit()).unwrap();
+            let letters = cell[..digits].bytes();
+            let column = letters.fold(0, |n, b| n * 26 + usize::from(b - b'A') + 1);
+            (column, cell[digits..].parse::<usize>().unwrap())
+        };
+        let ((left, top), (right, bottom)) = (place(from), place(to));
+        for column in left..=right {
+            for row in top..=bottom {
+                assert!(seen.insert((column, row)), "{name} is there twice: {sheet}");
+            }
+        }
+    }
+    let text = excel.text("xl/worksheets/sheet1.xml");
+    for part in ["Title|", "In|", "a|b|c|\n", "d|e|\n", "x|", "y|", "z|"] {
+        assert!(text.contains(part), "{part} is not in {text}");
+    }
+    // A button stands above the cells.
+    assert!(excel.text("xl/drawings/drawing1.xml").contains("Go"));
+}
+
+/// Excel would show the text behind the picture.
+#[test]
+fn cells_end_where_a_picture_begins() {
+    let html = "<img src=\"{{ qrcode }}\" style=\"float: right; width: 40mm\">\
+        <p>Some words beside it</p>";
+    let excel = Office::of(&made(&design(Xlsx, html)).data);
+    // The text has one cell for itself, and the picture begins in another column.
+    let sheet = excel.part("xl/worksheets/sheet1.xml");
+    assert!(!sheet.contains("<mergeCell "), "{sheet}");
+    let before = &sheet[..sheet.find("<is>").unwrap()];
+    let cell = before.rsplit("<c r=\"").next().unwrap();
+    let last = cell.split(|c: char| c.is_ascii_digit()).next().unwrap();
+    let drawing = excel.part("xl/drawings/drawing1.xml");
+    let columns = drawing.split("<xdr:col>").skip(1);
+    let columns = columns.map(|c| c.split('<').next().unwrap().parse::<u8>().unwrap());
+    let picture = columns.max().unwrap();
+    assert_eq!(last.len(), 1, "{sheet}");
+    assert!(last.as_bytes()[0] - b'A' < picture, "{last} {picture}");
+}
+
+#[test]
+fn a_button_can_become_wider_in_word() {
+    let button = |style: &str, text: &str| {
+        let html = format!(
+            "<p style=\"text-align: center\"><a href=\"{{{{ link }}}}\" \
+             style=\"background-color: #000; padding: 6pt; {style}\">{text}</a></p>"
+        );
+        let word = Office::of(&made(&design(Docx, &html)).data);
+        word.part("word/document.xml").to_string()
+    };
+    let shown = button("", "Open the list");
+    for part in [
+        "<w:noWrap/>",
+        "<w:jc w:val=\"center\"/><w:tblLayout w:type=\"autofit\"/>",
+    ] {
+        assert!(shown.contains(part), "{part} is not in {shown}");
+    }
+    // A very long one has to have several lines.
+    assert!(!button("", &"many words ".repeat(20)).contains("noWrap"));
+}
+
+#[test]
+fn things_with_a_place_of_their_own_keep_it_in_every_file() {
+    let html = "<p>Text</p><img src=\"{{ qrcode }}\" style=\"position: absolute; left: 100mm; \
+        top: 50mm; width: 30mm; color: #6a3fc4\"><p style=\"position: absolute; left: 10mm; \
+        top: 200mm; width: 60mm\">Free text</p>";
+    let units = |mm: f64| format!("{}", (mm * MM * 12_700.0).round());
+    let (x, y, side) = (units(100.0), units(50.0), units(30.0));
+    let word = Office::of(&made(&design(Docx, html)).data);
+    let shown = word.part("word/document.xml");
+    for part in [
+        format!("relativeFrom=\"page\"><wp:posOffset>{x}</wp:posOffset>"),
+        format!("relativeFrom=\"page\"><wp:posOffset>{y}</wp:posOffset>"),
+        format!("<wp:extent cx=\"{side}\" cy=\"{side}\"/>"),
+    ] {
+        assert!(shown.contains(&part), "{part} is not in {shown}");
+    }
+    assert!(shown.contains("<wps:txbx>") && shown.contains("Free text"));
+    let slides = Office::of(&made(&design(Pptx, html)).data);
+    let shown = slides.part("ppt/slides/slide1.xml");
+    let place = format!("<a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{side}\" cy=\"{side}\"/>");
+    assert!(shown.contains(&place), "{place} is not in {shown}");
+    let excel = Office::of(&made(&design(Xlsx, html)).data);
+    let shown = excel.part("xl/drawings/drawing1.xml");
+    assert!(
+        shown.contains(&place) && shown.contains("Free text"),
+        "{shown}"
+    );
+    let page = String::from_utf8(made(&design(Html, html)).data).unwrap();
+    assert!(
+        page.contains("position: absolute; left: 283.46pt; top: 141.73pt"),
+        "{page}"
+    );
+}
+
+#[test]
+fn pictures_of_the_email_can_stand_in_a_file() {
+    let files = Files::from([("images/a.png".to_string(), dot())]);
+    let html = "<p>{{ link }}</p><img src=\"images/a.png\" style=\"width: 20mm\">";
+    for (kind, folder) in [(Docx, "word"), (Xlsx, "xl"), (Pptx, "ppt")] {
+        let a = design(kind, html);
+        assert_eq!(
+            attachments::check(std::slice::from_ref(&a), Some(&files)),
+            []
+        );
+        let office = Office::of(&made_for(&a, &files, &acme()).data);
+        let mut found = office.parts.iter().filter(|(_, data)| **data == dot().data);
+        let (name, _) = found.next().unwrap();
+        assert!(name.starts_with(&format!("{folder}/media/")), "{name}");
+    }
+    let pdf = made_for(&design(Pdf, html), &files, &acme()).data;
+    let pdf = lopdf::Document::load_mem(&pdf).unwrap();
+    let pictures = pdf.get_page_images(pdf.get_pages()[&1]).unwrap();
+    assert!(pictures.iter().any(|p| (p.width, p.height) == (2, 1)));
+    // Something else with that ending is no picture.
+    let files = Files::from([(
+        "images/a.png".to_string(),
+        file("a.png", b"GIF89a".to_vec()),
+    )]);
+    let found = attachments::check(&[design(Docx, html)], Some(&files));
+    assert!(
+        found.len() == 1 && found[0].text.contains("PNG and JPEG"),
+        "{found:?}"
+    );
+}
+
+/// Somebody could write a file that takes forever.
+#[test]
+fn a_design_takes_no_long_time() {
+    let deep = |open: &str, close: &str| {
+        let (open, close) = (open.repeat(50), close.repeat(50));
+        format!("<p>{{{{ link }}}}</p>{open}<p>x</p>{close}")
+    };
+    let table = "<table><tr><td>";
+    for html in [
+        deep("<div style=\"float: left\">", "</div>"),
+        deep("<div style=\"border: 1pt solid #000\">", "</div>"),
+        deep("<div style=\"display: flex\"><div>", "</div></div>"),
+        deep(table, "</td></tr></table>"),
+        format!("{{{{ link }}}}<ul>{}</ul>", "<li>x</li>".repeat(4000)),
+        format!(
+            "{{{{ link }}}}<table>{}</table>",
+            "<tr><td>x</td></tr>".repeat(3000)
+        ),
+        format!("{{{{ link }}}} {}", "x".repeat(200_000)),
+        format!("{{{{ link }}}} {}", "x ".repeat(100_000)),
+    ] {
+        for kind in [Docx, Xlsx, Pptx, Pdf, Html, Svg] {
+            let start = std::time::Instant::now();
+            let ready = Ready::of(design(kind, &html), &Files::new(), &acme());
+            if ready.is_ok() {
+                made(&design(kind, &html));
+            }
+            let took = start.elapsed();
+            let begins: String = html.chars().take(80).collect();
+            assert!(took.as_secs() < 8, "{kind:?} took {took:?}: {begins}");
+        }
+    }
 }
 
 // ---- files that somebody made ----
@@ -1241,4 +1723,21 @@ fn a_file_that_is_gone_or_changed_is_a_problem() {
     assert!(check(&Files::new())[0].text.contains("Upload it again"));
     let broken = [(a.file.clone(), file("7.docx", b"PK".to_vec()))].into();
     assert_eq!(check(&broken)[0].attachment, Some(ID));
+}
+
+/// Writes examples into a folder, to look at them with other programs.
+#[test]
+#[ignore = "only for people"]
+fn examples() {
+    let folder = std::env::var("EXAMPLES").unwrap();
+    let html = std::fs::read_to_string(format!("{folder}/design.html")).unwrap();
+    let files = Files::from([("images/a.png".to_string(), dot())]);
+    for kind in [Docx, Xlsx, Pptx, Pdf, Html, Svg] {
+        let a = design(kind, &html);
+        let start = std::time::Instant::now();
+        let file = made_for(&a, &files, &acme());
+        println!("{kind:?} {:?}", start.elapsed());
+        let end = file.name.rsplit('.').next().unwrap();
+        std::fs::write(format!("{folder}/example.{end}"), file.data).unwrap();
+    }
 }

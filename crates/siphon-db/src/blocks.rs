@@ -11,7 +11,7 @@ pub struct BlockRow {
     pub id: Uuid,
     /// `None`: it is in the library.
     pub company_id: Option<Uuid>,
-    /// `page` or `email`.
+    /// `page`, `email` or `file`.
     pub kind: String,
     pub name: String,
     /// The kind of its element, such as `div` or `li`.

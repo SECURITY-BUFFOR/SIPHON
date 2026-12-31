@@ -453,7 +453,8 @@ async fn files_and_codes_tell_who_opened_and_scanned_them() {
         ready::text(&had["html"])
     );
     let id = Uuid::new_v4();
-    let file = json!({"id": id, "kind": "html", "name": "Plan", "button": "Open", "qrcode": true});
+    let design = "<a href=\"{{ link }}\">Open</a><img src=\"{{ qrcode }}\">";
+    let file = json!({"id": id, "kind": "html", "name": "Plan", "html": design});
     let body = json!({"version": had["version"], "html": html, "attachments": [file]});
     let (status, v) = w.w.operator.put(&email, body).await;
     assert_eq!(status, StatusCode::OK, "{v}");

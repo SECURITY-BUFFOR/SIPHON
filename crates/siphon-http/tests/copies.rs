@@ -933,10 +933,12 @@ async fn attachments_go_with_a_scenario() {
     let url = format!("{email}/files?path={path}");
     let (status, v) = w.who.upload(&url, "file", "a", svg).await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
-    let (rules, plan) = (Uuid::new_v4(), Uuid::new_v4());
+    let (rules, visit, plan) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let all = json!([
-        {"id": rules, "kind": "docx", "name": "Acme rules", "title": "Rules of Acme",
-         "text": "Acme wants\nall of Acme", "button": "Ask Acme"},
+        {"id": rules, "kind": "docx", "name": "Acme rules",
+         "html": "<h1>Rules of Acme</h1><p>Acme wants all of Acme</p><a href=\"{{ link }}\">Ask Acme</a>"},
+        {"id": visit, "kind": "ics", "name": "Visit", "title": "Acme comes", "text": "Hello",
+         "days": 1, "time": "10:00", "minutes": 30},
         {"id": plan, "kind": "own", "name": "Plan", "file": path},
     ]);
     let version = w.get(&email).await["version"].clone();
@@ -955,6 +957,7 @@ async fn attachments_go_with_a_scenario() {
         json!(of(&shown["mentions"])),
         json!([
             ["attachment", "Acme rules.docx", 5, true],
+            ["attachment", "Visit.ics", 1, true],
             ["file", "Plan.svg", 1, false],
         ])
     );
@@ -967,9 +970,11 @@ async fn attachments_go_with_a_scenario() {
     let copy = w.get(&format!("{entry}/email")).await;
     let first = &copy["attachments"][0];
     assert_eq!(first["name"], "{{ company.name }} rules.docx");
-    let expected = "{{ company.name }} wants\nall of {{ company.name }}";
-    assert_eq!(first["text"], expected);
-    assert_eq!(copy["attachments"][1]["file"], path);
+    let expected = "<h1>Rules of {{ company.name }}</h1><p>{{ company.name }} wants all of \
+                    {{ company.name }}</p><a href=\"{{ link }}\">Ask {{ company.name }}</a>";
+    assert_eq!(first["html"], expected);
+    assert_eq!(copy["attachments"][1]["title"], "{{ company.name }} comes");
+    assert_eq!(copy["attachments"][2]["file"], path);
     let files = copy["files"].to_string();
     assert!(files.contains(&path), "{files}");
 
@@ -979,7 +984,7 @@ async fn attachments_go_with_a_scenario() {
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let again = format!("{}/email", scenario_url(&v));
     let back = w.get(&again).await;
-    assert_eq!(back["attachments"][0]["text"], expected);
+    assert_eq!(back["attachments"][0]["html"], expected);
     assert_ne!(back["attachments"][0]["id"], first["id"]);
     let body = json!({"version": 1, "subject": "New", "attachments": back["attachments"]});
     let (status, v) = w.who.put(&again, body).await;

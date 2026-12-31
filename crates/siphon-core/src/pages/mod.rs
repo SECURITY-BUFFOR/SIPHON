@@ -13,7 +13,7 @@ mod clean;
 pub mod email;
 mod hidden;
 pub(crate) mod import;
-mod inspect;
+pub(crate) mod inspect;
 pub(crate) mod mail;
 pub mod mentions;
 mod render;

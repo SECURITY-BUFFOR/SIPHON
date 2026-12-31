@@ -374,9 +374,11 @@ async fn members_read_and_only_operators_change_it() {
 
 // ---- attachments ----
 
+const RULES: &str = "<section><h1>Rules</h1><p>Hi {{ first_name }}</p>\
+    <p><a href=\"{{ link }}\">Read them</a></p></section>";
+
 fn word(name: &str) -> Value {
-    json!({"id": Uuid::new_v4(), "kind": "docx", "name": name, "title": "Rules",
-           "text": "Hi {{ first_name }}", "button": "Read them"})
+    json!({"id": Uuid::new_v4(), "kind": "docx", "name": name, "html": RULES})
 }
 
 /// A file of Word with this in its text, and a picture of this size.
@@ -434,6 +436,7 @@ async fn attachments_belong_to_the_email() {
     // Only what this kind of file has is kept.
     rules["time"] = json!("25:61");
     rules["file"] = json!("attachments/else.docx");
+    rules["paper"] = json!({"size": "a5", "margin": 900, "colour": "red;", "font": "arial"});
     let (status, v) = w.put(json!({"version": 1, "attachments": [rules]})).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!((&v["version"], &v["html"]), (&json!(2), &json!(HTML)));
@@ -441,8 +444,10 @@ async fn attachments_belong_to_the_email() {
     assert_eq!(
         saved,
         &json!({"id": rules["id"], "kind": "docx", "name": "Rules for {{ first_name }}.docx",
-                "title": "Rules", "text": "Hi {{ first_name }}", "button": "Read them",
-                "qrcode": false, "logo": false, "file": "", "days": 0, "time": "", "minutes": 0})
+                "html": RULES, "title": "", "text": "", "button": "", "qrcode": false,
+                "paper": {"size": "a5", "sideways": false, "margin": 80.0, "colour": "#ffffff",
+                          "font": "arial", "text": 11.0, "ink": "#1f2933"},
+                "file": "", "days": 0, "time": "", "minutes": 0})
     );
     assert_eq!(w.operator.get(&w.email()).await.1["attachments"][0], *saved);
     // Nothing changed.
@@ -476,6 +481,34 @@ async fn attachments_belong_to_the_email() {
     assert_eq!(
         json!(changed),
         json!([["html", "attachments"], ["subject"], ["attachments"]])
+    );
+}
+
+/// Files that were made before there was an editor for them.
+#[tokio::test]
+async fn older_attachments_become_designs() {
+    let mut w = World::new(false).await;
+    w.written().await;
+    let old = json!({"id": Uuid::new_v4(), "kind": "docx", "name": "Old", "title": "Rules",
+                     "text": "Hi {{ first_name }}", "button": "Read them",
+                     "qrcode": true, "logo": true});
+    let (status, v) = w.put(json!({"version": 1, "attachments": [old]})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let saved = &v["attachments"][0];
+    let html = text(&saved["html"]);
+    for part in [
+        "Rules</h1>",
+        "Hi {{ first_name }}",
+        "alt=\"QR code\"",
+        "Read them</a>",
+        "{{ qrcode }}",
+        "{{ company.logo }}",
+    ] {
+        assert!(html.contains(part), "{part}: {html}");
+    }
+    assert_eq!(
+        (&saved["title"], &saved["qrcode"]),
+        (&json!(""), &json!(true))
     );
 }
 
@@ -584,6 +617,110 @@ async fn files_of_their_own_come_with_the_email() {
     assert!(v.to_string().contains("Upload it again"), "{v}");
 }
 
+fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in files {
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(*name, options).unwrap();
+        std::io::Write::write_all(&mut zip, data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// A picture that every program can read.
+fn dot() -> Vec<u8> {
+    let dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    STANDARD.decode(dot).unwrap()
+}
+
+/// The pictures in attachments are files of the email.
+#[tokio::test]
+async fn pictures_of_attachments_stay_with_another_email() {
+    let mut w = World::new(false).await;
+    w.written().await;
+    for path in ["images/a.png", "x.png", "unused.png"] {
+        assert_eq!(w.give(path, &dot()).await.0, StatusCode::CREATED);
+    }
+    let mut a = word("a");
+    a["html"] = json!("<section><p>x</p><img src=\"images/a.png\"><img src=\"x.png\"></section>");
+    let (status, v) = w.put(json!({"version": 1, "attachments": [a]})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    // The new email has a picture with the name of one of them.
+    let page = "<p>Hi</p><img src=\"x.png\"><a href=\"https://a.example/\">Go</a>";
+    let data = zip(&[("index.html", page.as_bytes()), ("x.png", PNG)]);
+    let (status, v) = w.import("a.zip", &data, Some(&json!(2))).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let paths = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| text(&f["path"]));
+    let paths: Vec<String> = paths.collect();
+    assert_eq!(paths, ["attachments/x.png", "images/a.png", "x.png"]);
+    let html = text(&v["attachments"][0]["html"]);
+    let expected = ["src=\"images/a.png\"", "src=\"attachments/x.png\""];
+    assert!(expected.iter().all(|src| html.contains(src)), "{html}");
+}
+
+#[tokio::test]
+async fn the_editor_shows_the_pages_of_an_attachment() {
+    let mut w = World::new(false).await;
+    w.written().await;
+    w.give("a.png", &dot()).await;
+    let url = format!("{}/attachment/view", w.email());
+    let mut a = word("Rules");
+    let html = "<section>\n<p style=\"color: {{ company.colour }}\">Żó {{ first_name }}</p>\
+                <img src=\"a.png\"><img src=\"{{ qrcode }}\"></section>";
+    a["html"] = json!(html);
+    let (status, v) = w.operator.post(&url, json!({"attachment": a})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["problems"], json!([]));
+    assert_eq!(
+        v["tells"],
+        json!({"opened": true, "link": false, "code": true})
+    );
+    let shown = text(&v["html"]);
+    // Placeholders stay, and everything says where it stands in the text.
+    let at = |part: &str| html[..html.find(part).unwrap()].encode_utf16().count();
+    assert!(
+        shown.contains("Żó &#123;&#123; first_name &#125;&#125;"),
+        "{shown}"
+    );
+    for part in ["<section", "<p", "<img src=\"a", "<img src=\"{"] {
+        let place = format!("data-at=\"{}\"", at(part));
+        assert!(shown.contains(&place), "{part} {place}: {shown}");
+    }
+    assert_eq!(shown.matches("src=\"data:image/png").count(), 2, "{shown}");
+    // It is shown although something in it is wrong, unless nobody can read it.
+    a["html"] = json!("<section><p>{{ nope }}</p></section>");
+    let (_, v) = w.operator.post(&url, json!({"attachment": a})).await;
+    assert!(text(&v["html"]).contains(" nope "), "{v}");
+    let problem = &v["problems"][0];
+    assert_eq!(
+        (&problem["line"], &problem["attachment"]),
+        (&json!(1), &a["id"])
+    );
+
+    // What people will see, without anything that tells about them.
+    let url = format!("{}/attachment/preview", w.email());
+    let mut viewer = w.app.member(w.company, &["viewer"]).await;
+    a["html"] = json!(html);
+    for kind in ["docx", "xlsx", "pptx", "pdf", "html", "svg"] {
+        a["kind"] = json!(kind);
+        let (status, v) = viewer.post(&url, json!({"attachment": a})).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let shown = text(&v["html"]);
+        assert!(shown.contains("Żó Anna"), "{shown}");
+        assert!(!shown.contains("https://www.example.com"), "{shown}");
+    }
+    a["html"] = json!("{{ nope }}");
+    let (status, v) = viewer.post(&url, json!({"attachment": a})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    a["kind"] = json!("ics");
+    let (status, v) = viewer.post(&url, json!({"attachment": a})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+}
+
 #[tokio::test]
 async fn everybody_can_look_at_a_sample_of_an_attachment() {
     let mut w = World::new(false).await;
@@ -591,7 +728,9 @@ async fn everybody_can_look_at_a_sample_of_an_attachment() {
     let mut viewer = w.app.member(w.company, &["viewer"]).await;
     let url = format!("{}/sample", w.email());
     let mut a = word("Rules for {{ first_name }}");
-    a["text"] = json!("Hi {{ first_name }} from {{ extra.office }}, {{ company.name }}");
+    let html = "<p>Hi {{ first_name }} from {{ extra.office }}, {{ company.name }}</p>\
+                <a href=\"{{ link }}\">Go</a>";
+    a["html"] = json!(html);
     let body = json!({"attachment": a});
     let (status, data, headers) = viewer.post_for_file(&url, body).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&data));
@@ -602,7 +741,7 @@ async fn everybody_can_look_at_a_sample_of_an_attachment() {
     assert!(document.contains("Hi Anna from office, Acme"), "{document}");
     let link = part(&data, "word/_rels/document.xml.rels");
     assert!(link.contains("https://www.example.com/a1b2c3d4/"), "{link}");
-    a["text"] = json!("{{ nope }}");
+    a["html"] = json!("{{ nope }}");
     let (status, v) = viewer.post(&url, json!({"attachment": a})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(text(&v["detail"]).contains("nope"), "{v}");

@@ -346,7 +346,7 @@ fn values<'a>(
     let of_email = of_email.map(|part| ("the email".to_string(), part));
     let attachments = content.into_iter().flat_map(|c| &c.attachments);
     let attachments = attachments.flat_map(|a| {
-        let parts = [&a.name, &a.title, &a.text, &a.button];
+        let parts = [&a.name, &a.title, &a.text, &a.button, &a.html];
         parts.map(|part| (attachment(&a.name), part))
     });
     let of_pages = stages.iter();

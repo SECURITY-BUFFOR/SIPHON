@@ -1,5 +1,7 @@
-//! Parts of pages and emails that somebody keeps to use them again: those of a company in all its
+//! Parts of pages, emails and attachments that somebody keeps to use them again: those of a company in all its
 //! scenarios, those of the library everywhere.
+
+use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use siphon_db::blocks::{BlockRow, Kept, NewBlock};
@@ -10,18 +12,47 @@ use crate::files;
 use crate::input::{Input, NAME_MAX};
 use crate::library::{self, Place};
 use crate::page_files::{self, Owner};
-use crate::pages::{self, Files, Kind};
+use crate::pages::{self, Files};
 use crate::scenarios::{aside, slug_of};
-use crate::{ApiError, AppContext};
+use crate::{ApiError, AppContext, attachments};
 
 /// For a company, and for the library.
 const BLOCKS_MAX: i64 = 100;
 const HTML_KB: usize = 200;
 
+/// What a block is a part of. Each has things that the others know nothing about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum For {
+    Page,
+    Email,
+    /// An attachment that somebody designs here. Its pictures are files of its email.
+    File,
+}
+
+impl For {
+    const ALL: [Self; 3] = [Self::Page, Self::Email, Self::File];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Page => "page",
+            Self::Email => "email",
+            Self::File => "file",
+        }
+    }
+
+    /// The files that a part needs.
+    fn needs(self, html: &str, files: &Files) -> BTreeSet<String> {
+        match self {
+            Self::Page => pages::needs(html, files).used,
+            Self::Email => pages::needs_of_email(html, files).used,
+            Self::File => attachments::pictures_in(html),
+        }
+    }
+}
+
 /// The page or the email that a block comes from or goes to.
 pub(crate) struct Around {
     pub of: Owner,
-    pub kind: Kind,
     /// As it is saved.
     pub html: String,
 }
@@ -45,11 +76,11 @@ async fn can_change_library(ctx: &AppContext, place: &Place) -> Result<bool, Api
     }
 }
 
-/// `kind` is "page" or "email".
+/// `kind` is "page", "email" or "file".
 pub async fn list(ctx: &AppContext, place: &Place, kind: &str) -> Result<Vec<Value>, ApiError> {
     place.require_change()?;
-    if ![Kind::Page.name(), Kind::Email.name()].contains(&kind) {
-        return Err(ApiError::field("for", "Choose one of: page, email."));
+    if !For::ALL.iter().any(|known| known.name() == kind) {
+        return Err(ApiError::field("for", "Choose one of: page, email, file."));
     }
     let editor = can_change_library(ctx, place).await?;
     let rows = siphon_db::blocks::list(&ctx.db.pool, place.company_id(), kind).await?;
@@ -137,6 +168,7 @@ pub(crate) async fn keep(
     ctx: &AppContext,
     place: &Place,
     from: Around,
+    kind: For,
     body: Map<String, Value>,
 ) -> Result<Value, ApiError> {
     place.require_change()?;
@@ -152,15 +184,9 @@ pub(crate) async fn keep(
     let nothing = || ApiError::field("html", "There is nothing to keep.");
     let tag = tag_of(&html).ok_or_else(nothing)?;
     let all = page_files::read_all(ctx, from.of).await?;
-    let kind = from.kind;
     let (html, used) = aside(move || {
-        let needs = match kind {
-            Kind::Page => pages::needs(&html, &all),
-            Kind::Email => pages::needs_of_email(&html, &all),
-        };
-        let used = all
-            .into_iter()
-            .filter(|(path, _)| needs.used.contains(path));
+        let needs = kind.needs(&html, &all);
+        let used = all.into_iter().filter(|(path, _)| needs.contains(path));
         let used: Files = used.collect();
         (html, used)
     })
@@ -201,10 +227,11 @@ pub(crate) async fn bring(
     ctx: &AppContext,
     place: &Place,
     to: Around,
+    kinds: &[For],
     id: Uuid,
 ) -> Result<Brought, ApiError> {
     let block = get(ctx, place, id).await?;
-    if block.kind != to.kind.name() {
+    if !kinds.iter().any(|kind| kind.name() == block.kind) {
         return Err(ApiError::not_found());
     }
     let html = siphon_db::blocks::html(&ctx.db.pool, id).await?;

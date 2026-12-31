@@ -116,8 +116,10 @@ pub(crate) async fn content(
                     *part = of_text(part);
                 }
             }
-            let html = std::mem::take(&mut email.html);
-            email.html = without_names(names, html, Kind::Email).await?;
+            let designs = email.attachments.iter_mut().map(|a| &mut a.html);
+            for html in designs.chain([&mut email.html]) {
+                *html = without_names(names, std::mem::take(html), Kind::Email).await?;
+            }
         }
     }
     let mut stages = Vec::new();

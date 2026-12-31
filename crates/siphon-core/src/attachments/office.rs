@@ -1,5 +1,6 @@
 //! What files of Word, Excel and PowerPoint have in common: a ZIP with parts that name each other.
 
+use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
 
 use chrono::SecondsFormat;
@@ -7,9 +8,8 @@ use siphon_protocol::text::escaped;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use super::sheet::{Picture, Sheet};
+use super::design::Filled;
 use crate::ApiError;
-use crate::code;
 
 pub const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 /// In front of the names of drawings and of what belongs together.
@@ -34,6 +34,7 @@ pub fn units(points: f64) -> u32 {
 pub struct Relations {
     list: String,
     count: usize,
+    links: BTreeMap<String, String>,
 }
 
 impl Relations {
@@ -57,12 +58,14 @@ impl Relations {
         self.put(kind, address, " TargetMode=\"External\"")
     }
 
-    /// The link of a sheet, if anything in it leads there.
-    pub fn link(&mut self, sheet: &Sheet<'_>) -> String {
-        match sheet.has_link() {
-            true => self.web("hyperlink", &sheet.link),
-            false => String::new(),
+    /// An address that people follow. The same one is there once.
+    pub fn link(&mut self, address: &str) -> String {
+        if let Some(id) = self.links.get(address) {
+            return id.clone();
         }
+        let id = self.web("hyperlink", address);
+        self.links.insert(address.into(), id.clone());
+        id
     }
 
     pub fn xml(&self) -> String {
@@ -94,7 +97,7 @@ impl Package {
         self.parts.push((name.into(), data));
     }
 
-    /// The QR code or the logo in a folder. Returns its name there.
+    /// A picture in a folder. Returns its name there.
     pub fn picture(&mut self, folder: &str, name: &str, data: &[u8], is_png: bool) -> String {
         let name = format!("{name}.{}", if is_png { "png" } else { "jpeg" });
         self.file(&format!("{folder}/media/{name}"), data.to_vec());
@@ -102,9 +105,9 @@ impl Package {
     }
 
     /// Everything as a file whose first part is `main`.
-    pub fn finish(mut self, main: &str, sheet: &Sheet<'_>) -> Result<Vec<u8>, ApiError> {
+    pub fn finish(mut self, main: &str, filled: &Filled<'_>) -> Result<Vec<u8>, ApiError> {
         let core = "package.core-properties";
-        self.add("docProps/core.xml", core, about(sheet));
+        self.add("docProps/core.xml", core, about(filled));
         let mut all = Relations::default();
         all.part("officeDocument", main);
         let whole = "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/\
@@ -140,9 +143,9 @@ pub fn put(zip: &mut ZipWriter<Cursor<Vec<u8>>>, name: &str, data: &[u8]) -> Res
 }
 
 /// The title of a file, and who wrote it.
-fn about(sheet: &Sheet<'_>) -> String {
-    let now = sheet.now.to_rfc3339_opts(SecondsFormat::Secs, true);
-    let (title, author) = (escaped(&sheet.title), escaped(&sheet.author));
+fn about(filled: &Filled<'_>) -> String {
+    let now = filled.now.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let (title, author) = (escaped(&filled.title), escaped(&filled.author));
     format!(
         "{HEAD}<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/\
          metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
@@ -153,11 +156,6 @@ fn about(sheet: &Sheet<'_>) -> String {
          <dcterms:modified xsi:type=\"dcterms:W3CDTF\">{now}</dcterms:modified>\
          </cp:coreProperties>"
     )
-}
-
-/// The QR code of a sheet as a picture.
-pub fn code_of(sheet: &Sheet<'_>) -> Option<Vec<u8>> {
-    sheet.code.as_ref().map(|address| code::png(address))
 }
 
 /// Where a picture comes from.
@@ -179,10 +177,4 @@ pub fn content(p: &str, source: &Source, x: u32, y: u32, width: u32, height: u32
          <{p}:spPr><a:xfrm><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{width}\" cy=\"{height}\"/>\
          </a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></{p}:spPr>"
     )
-}
-
-/// The size of a logo in a file, in units.
-pub fn size_of_logo(logo: &Picture<'_>) -> (u32, u32) {
-    let (width, height) = logo.within(150.0, 42.0);
-    (units(width).max(1), units(height).max(1))
 }

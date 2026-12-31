@@ -515,6 +515,14 @@ fn scenario_routes() -> Router<AppContext> {
             post(emails::point_links).layer(page),
         )
         .route("/api/v1/scenarios/{id}/email/preview", get(emails::preview))
+        .route(
+            "/api/v1/scenarios/{id}/email/attachment/view",
+            post(emails::view_attachment),
+        )
+        .route(
+            "/api/v1/scenarios/{id}/email/attachment/preview",
+            post(emails::preview_attachment),
+        )
         .route("/api/v1/scenarios/{id}/email/sample", post(emails::sample))
         .route(
             "/api/v1/scenarios/{id}/email/files",

@@ -236,6 +236,45 @@ async fn blocks_of_emails_are_apart() {
     );
 }
 
+/// They have a size and a place on a page, which emails know nothing about.
+#[tokio::test]
+async fn blocks_of_attachments_are_apart() {
+    let app = TestApp::new().await;
+    let acme = app.company("Acme").await;
+    let mut op = app.member(acme, &["operator"]).await;
+    let (scenario, one) = page(&mut op, &scenarios(acme)).await;
+    let email = format!("{scenario}/email");
+    let (status, v) = op.put(&email, json!({"subject": "Hello"})).await;
+    assert!(status.is_success(), "{v}");
+    put(&mut op, &email, "logo.png", PNG).await;
+    let html =
+        "<div style=\"position: absolute; left: 20mm; top: 30mm\"><img src=\"logo.png\"></div>";
+    let url = format!("{email}/blocks");
+    let body = json!({"name": "Head", "html": html, "for": "file"});
+    let (status, made) = op.post(&url, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    // Those of emails have names of their own.
+    let body = json!({"name": "Head", "html": "<p>x</p>"});
+    assert_eq!(op.post(&url, body).await.0, StatusCode::CREATED);
+    let body = json!({"name": "New", "html": "<p>x</p>", "for": "page"});
+    assert_eq!(op.post(&url, body).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(blocks(&mut op, &scenario, "file").await, from_ref(&made));
+    assert_eq!(blocks(&mut op, &scenario, "email").await.len(), 1);
+    assert_eq!(bring(&mut op, &one, &made).await.0, StatusCode::NOT_FOUND);
+
+    let (other, _) = page(&mut op, &scenarios(acme)).await;
+    let other = format!("{other}/email");
+    op.put(&other, json!({"subject": "Hello"})).await;
+    let (status, used) = bring(&mut op, &other, &made).await;
+    assert_eq!(
+        (status, &used["html"]),
+        (StatusCode::OK, &json!(html)),
+        "{used}"
+    );
+    let there = [("logo.png".to_string(), PNG.to_vec())];
+    assert_eq!(files(&mut op, &other).await, there);
+}
+
 #[tokio::test]
 async fn everybody_has_the_blocks_of_the_library_and_only_their_own_others() {
     let app = TestApp::new().await;
@@ -378,7 +417,11 @@ async fn what_cannot_be_done_leaves_nothing_behind() {
     }
     assert_eq!(app.stored_file_count().await, count);
     let (_, v) = op.get(&format!("{scenario}/blocks?for=other")).await;
-    assert_eq!(v["for"], json!(["Choose one of: page, email."]), "{v}");
+    assert_eq!(
+        v["for"],
+        json!(["Choose one of: page, email, file."]),
+        "{v}"
+    );
 
     // Two people keep something under one name in the same moment.
     let mut second = app.member(acme, &["operator"]).await;

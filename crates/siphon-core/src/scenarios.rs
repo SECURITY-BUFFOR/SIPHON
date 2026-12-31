@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::access::{self, Caller, CompanyAccess};
 use crate::audit::{self, Event, Subject};
-use crate::blocks::{self, Around};
+use crate::blocks::{self, Around, For};
 use crate::companies::Company;
 use crate::emails::{self, Email};
 use crate::files::{self, StoredFile};
@@ -23,7 +23,7 @@ use crate::input::{Input, NAME_MAX};
 pub use crate::library::Place;
 use crate::page_files::{self, NewFile, Owner};
 use crate::pages::{
-    self, Brand, File, HTML_MAX, Imported, Kind, Problem, RULES_MAX, STAGES_MAX, StageField, View,
+    self, Brand, File, HTML_MAX, Imported, Problem, RULES_MAX, STAGES_MAX, StageField, View,
     all_or_none, megabytes,
 };
 use crate::{ApiError, AppContext, agents, campaigns, library, services};
@@ -1133,7 +1133,6 @@ pub async fn delete_file(
 fn as_block(stage: &Stage) -> Around {
     Around {
         of: Owner::Stage(stage.id),
-        kind: Kind::Page,
         html: stage.html.clone(),
     }
 }
@@ -1145,7 +1144,7 @@ pub async fn keep_block(
     stage: &Stage,
     body: Map<String, Value>,
 ) -> Result<Value, ApiError> {
-    blocks::keep(ctx, place, as_block(stage), body).await
+    blocks::keep(ctx, place, as_block(stage), For::Page, body).await
 }
 
 /// The files of a block come to a page. The answer has its HTML for the page.
@@ -1157,7 +1156,7 @@ pub async fn use_block(
     id: Uuid,
 ) -> Result<Value, ApiError> {
     change(ctx, place, s).await?;
-    let block = blocks::bring(ctx, place, as_block(stage), id).await?;
+    let block = blocks::bring(ctx, place, as_block(stage), &[For::Page], id).await?;
     if block.files > 0 {
         let page = Some((stage.id, stage.name.as_str()));
         let details = json!({"changed": ["files"], "block": block.name});

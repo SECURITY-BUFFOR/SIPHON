@@ -5,22 +5,19 @@ use std::collections::BTreeMap;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
 use subsetter::GlyphRemapper;
 
-use super::fonts::{BOLD, Font, REGULAR, Word};
-use super::sheet::{Logo, Sheet, picture};
+use super::design::Filled;
+use super::design::model::{Image, Look};
+use super::design::style::{Colour, WHITE};
+use super::draw::{Dash, Shape, shapes};
+use super::fonts::{Font, font};
+use super::layout::{Place, lay};
+use super::picture;
 use crate::ApiError;
 use crate::code::{FRAME, Squares};
-use crate::pages::Brand;
 
-/// A4, in points.
-const WIDTH: f64 = 595.28;
-const HEIGHT: f64 = 841.89;
-const EDGE: f64 = 56.7;
-const TEXT: [f64; 3] = [0.12, 0.16, 0.2];
-const LINK: [f64; 3] = [0.02, 0.39, 0.76];
+// ---- pictures ----
 
-// ---- the logo ----
-
-/// A logo as a PDF has it. It is read once for everybody.
+/// A picture as a PDF has it. It is read once for everybody.
 pub struct Dots {
     width: u32,
     height: u32,
@@ -32,10 +29,9 @@ pub struct Dots {
 }
 
 impl Dots {
-    /// `None` when there is no logo that a PDF can have.
-    pub fn of(brand: &Brand) -> Option<Self> {
-        let data = &brand.logo.as_ref()?.data;
-        let found = picture(data)?;
+    /// `None` when a PDF cannot have this picture.
+    pub fn of(data: &[u8]) -> Option<Self> {
+        let found = picture::read(data)?;
         if found.is_png {
             return Self::of_png(data);
         }
@@ -50,7 +46,7 @@ impl Dots {
             height: found.height,
             kind,
             is_jpeg: true,
-            data: data.clone(),
+            data: data.to_vec(),
             alpha: None,
         })
     }
@@ -108,12 +104,6 @@ impl Dots {
         }
         pdf.add_object(Stream::new(main, self.data.clone()))
     }
-
-    fn within(&self, width: f64, height: f64) -> (f64, f64) {
-        let (own_width, own_height) = (f64::from(self.width), f64::from(self.height));
-        let scale = (width / own_width).min(height / own_height).min(1.0);
-        (own_width * scale, own_height * scale)
-    }
 }
 
 // ---- the letters ----
@@ -157,18 +147,19 @@ impl Letters {
         let unit = |value: i16| Object::Integer((f64::from(value) * scale).round() as i64);
         let edges = face.global_bounding_box();
         let edges = [edges.x_min, edges.y_min, edges.x_max, edges.y_max];
+        let is_slanted = self.font.name.ends_with("Italic");
         // Six letters say that this is only a part of the font.
         let name = format!("SPHNAA+{}", self.font.name);
         let about = pdf.add_object(dictionary! {
             "Type" => "FontDescriptor",
             "FontName" => name.as_str(),
-            "Flags" => 32,
+            "Flags" => 32 + if is_slanted { 64 } else { 0 },
             "FontBBox" => edges.map(unit).to_vec(),
-            "ItalicAngle" => 0,
+            "ItalicAngle" => if is_slanted { -12 } else { 0 },
             "Ascent" => unit(face.ascender()),
             "Descent" => unit(face.descender()),
             "CapHeight" => unit(face.capital_height().unwrap_or(face.ascender())),
-            "StemV" => if self.font.name.ends_with("Bold") { 140 } else { 80 },
+            "StemV" => if self.font.name.contains("Bold") { 140 } else { 80 },
             "FontFile2" => part,
         });
         let widths = self.glyphs.remapped_gids().map(|own| {
@@ -226,210 +217,228 @@ impl Letters {
 
 // ---- the pages ----
 
+/// What stands on a page, and the places on it that lead somewhere.
 struct Page {
     content: String,
-    /// The places that lead to the link.
-    links: Vec<[f64; 4]>,
+    links: Vec<([f64; 4], String)>,
 }
 
-struct Pages {
+/// All pages, from the top to the bottom. A PDF counts from the bottom.
+struct Pages<'a> {
     list: Vec<Page>,
-    /// How far down the last page is full.
-    top: f64,
-    regular: Letters,
-    bold: Letters,
+    height: f64,
+    letters: BTreeMap<usize, Letters>,
+    dots: &'a BTreeMap<Image, Dots>,
+    /// The pictures on the pages.
+    used: Vec<&'a Image>,
+    code: Squares,
 }
 
-fn colour([r, g, b]: [f64; 3]) -> String {
-    format!("{r:.3} {g:.3} {b:.3} rg\n")
+fn colour(colour: Colour, what: &str) -> String {
+    let [r, g, b] = colour.parts();
+    format!("{r:.3} {g:.3} {b:.3} {what}\n")
 }
 
-impl Pages {
-    fn new() -> Self {
-        let mut pages = Self {
-            list: Vec::new(),
-            top: 0.0,
-            regular: Letters::of(&REGULAR),
-            bold: Letters::of(&BOLD),
-        };
-        pages.turn();
-        pages
+fn dashes(dash: Dash, width: f64) -> String {
+    match dash {
+        Dash::None => "[] 0 d 0 J".into(),
+        Dash::Dashes => format!("[{0:.2} {0:.2}] 0 d 0 J", width * 3.0),
+        Dash::Dots => format!("[0 {:.2}] 0 d 1 J", width * 2.0),
     }
+}
 
-    fn turn(&mut self) {
-        self.list.push(Page {
-            content: String::new(),
-            links: Vec::new(),
-        });
-        self.top = EDGE;
-    }
-
-    /// Goes on to the next page when there is not so much room any more.
-    fn need(&mut self, height: f64) {
-        if self.top + height > HEIGHT - EDGE {
-            self.turn();
-        }
-    }
-
+impl<'a> Pages<'a> {
     fn draw(&mut self, what: &str) {
         if let Some(page) = self.list.last_mut() {
             page.content.push_str(what);
         }
     }
 
-    /// A filled place. `y` is its upper edge, from the top of the page.
-    fn fill(&mut self, x: f64, y: f64, width: f64, height: f64, with: [f64; 3]) {
-        let colour = colour(with);
-        let y = HEIGHT - y - height;
+    /// The outline of a place, with round corners if it has any.
+    fn outline(&self, place: &Place, radius: f64) -> String {
+        let (x, width, height) = (place.x, place.width, place.height);
+        let y = self.height - place.bottom();
+        if radius <= 0.0 {
+            return format!("{x:.2} {y:.2} {width:.2} {height:.2} re\n");
+        }
+        // This is how a quarter of a circle is written as a curve.
+        let k = radius * (1.0 - 0.552_285);
+        let (r, right, top) = (radius, x + width, y + height);
+        let point = |x: f64, y: f64| format!("{x:.2} {y:.2} ");
+        let curve = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| {
+            point(a.0, a.1) + &point(b.0, b.1) + &point(c.0, c.1) + "c\n"
+        };
+        [
+            point(x + r, y) + "m\n",
+            point(right - r, y) + "l\n",
+            curve((right - k, y), (right, y + k), (right, y + r)),
+            point(right, top - r) + "l\n",
+            curve((right, top - k), (right - k, top), (right - r, top)),
+            point(x + r, top) + "l\n",
+            curve((x + k, top), (x, top - k), (x, top - r)),
+            point(x, y + r) + "l\n",
+            curve((x, y + k), (x + k, y), (x + r, y)),
+            "h\n".into(),
+        ]
+        .concat()
+    }
+
+    fn text(&mut self, text: &str, x: f64, y: f64, look: &Look) {
+        let main = font(look.font, look.bold, look.italic);
+        let mut x = x;
+        let mut shown = String::from("BT\n") + &colour(look.colour, "rg");
+        let mut rest = text;
+        // Letters that this font does not have come from another one.
+        while let Some(first) = rest.chars().next() {
+            let own = main.has(first);
+            let end = rest.find(|c| main.has(c) != own).unwrap_or(rest.len());
+            let (part, more) = rest.split_at(end);
+            let font = if own { main } else { main.other() };
+            let letters = self.letters.entry(font.number);
+            let written = letters.or_insert_with(|| Letters::of(font)).write(part);
+            shown.push_str(&format!(
+                "/F{} {:.2} Tf\n1 0 0 1 {x:.2} {:.2} Tm\n<{written}> Tj\n",
+                font.number,
+                look.size,
+                self.height - y
+            ));
+            x += main.width(part, look.size);
+            rest = more;
+        }
+        self.draw(&(shown + "ET\n"));
+    }
+
+    fn picture(&mut self, place: &Place, picture: &super::design::model::Picture) {
+        if picture.image == Image::Code {
+            let each = place.width / (self.code.count() + 2 * FRAME) as f64;
+            let mut shown = colour(WHITE, "rg") + &self.outline(place, 0.0) + "f\n";
+            shown += &colour(picture.colour, "rg");
+            for (x, y, length) in self.code.lines() {
+                let left = place.x + (x + FRAME) as f64 * each;
+                let lower = self.height - place.y - (y + FRAME + 1) as f64 * each;
+                let width = length as f64 * each;
+                shown += &format!("{left:.3} {lower:.3} {width:.3} {each:.3} re\n");
+            }
+            return self.draw(&(shown + "f\n"));
+        }
+        let Some((image, _)) = self.dots.get_key_value(&picture.image) else {
+            return;
+        };
+        let number = self.used.iter().position(|used| *used == image);
+        let number = number.unwrap_or_else(|| {
+            self.used.push(image);
+            self.used.len() - 1
+        });
+        let (x, y) = (place.x, self.height - place.bottom());
         self.draw(&format!(
-            "{colour}{x:.2} {y:.2} {width:.2} {height:.2} re f\n"
+            "q {:.2} 0 0 {:.2} {x:.2} {y:.2} cm /P{number} Do Q\n",
+            place.width, place.height
         ));
     }
 
-    fn lead(&mut self, x: f64, y: f64, width: f64, height: f64) {
-        if let Some(page) = self.list.last_mut() {
-            let lower = HEIGHT - y - height;
-            page.links.push([x, lower, x + width, lower + height]);
-        }
-    }
-
-    /// A text whose letters stand on the line `y`, from the top of the page.
-    fn text(&mut self, text: &str, x: f64, y: f64, size: f64, is_bold: bool, with: [f64; 3]) {
-        let letters = if is_bold {
-            &mut self.bold
-        } else {
-            &mut self.regular
-        };
-        let written = letters.write(text);
-        let font = if is_bold { "B" } else { "R" };
-        let y = HEIGHT - y;
-        let colour = colour(with);
-        let shown =
-            format!("BT\n/{font} {size} Tf\n{colour}{x:.2} {y:.2} Td\n<{written}> Tj\nET\n");
-        self.draw(&shown);
-    }
-
-    /// A row of words, with links where they are.
-    fn row(&mut self, row: &[Word], size: f64, high: f64, is_bold: bool, with: [f64; 3]) {
-        self.need(high);
-        let font: &Font = if is_bold { &BOLD } else { &REGULAR };
-        let (mut x, line) = (EDGE, self.top + size);
-        for word in row {
-            let width = font.width(&word.text, size);
-            let with = if word.is_link { LINK } else { with };
-            self.text(&word.text, x, line, size, is_bold, with);
-            if word.is_link {
-                self.fill(x, line + size * 0.12, width, size * 0.06, LINK);
-                self.lead(x, self.top, width, high);
+    fn shape(&mut self, shape: &Shape<'_>) {
+        match shape {
+            Shape::Fill {
+                place,
+                radius,
+                colour: with,
+            } => {
+                let shown = colour(*with, "rg") + &self.outline(place, *radius) + "f\n";
+                self.draw(&shown);
             }
-            x += width;
+            Shape::Outline {
+                place,
+                radius,
+                width,
+                dash,
+                colour: with,
+            } => {
+                let about = format!("{width:.2} w {}\n", dashes(*dash, *width));
+                let outline = self.outline(place, *radius);
+                self.draw(&(colour(*with, "RG") + &about + &outline + "S\n"));
+            }
+            Shape::Line {
+                from,
+                to,
+                width,
+                dash,
+                colour: with,
+            } => {
+                let (y1, y2) = (self.height - from.1, self.height - to.1);
+                self.draw(&format!(
+                    "{}{width:.2} w {}\n{:.2} {y1:.2} m {:.2} {y2:.2} l S\n",
+                    colour(*with, "RG"),
+                    dashes(*dash, *width),
+                    from.0,
+                    to.0
+                ));
+            }
+            Shape::Text {
+                x, y, text, look, ..
+            } => self.text(text, *x, *y, look),
+            Shape::Picture { place, picture } => self.picture(place, picture),
+            Shape::Link { place, address } => {
+                let (lower, upper) = (self.height - place.bottom(), self.height - place.y);
+                let place = [place.x, lower, place.right(), upper];
+                if let Some(page) = self.list.last_mut() {
+                    page.links.push((place, address.to_string()));
+                }
+            }
         }
-        self.top += high;
-    }
-
-    fn heading(&mut self, text: &str, size: f64, with: [f64; 3]) {
-        let line = vec![super::sheet::Piece::Text(text.into())];
-        for row in BOLD.wrap(&line, "", size, WIDTH - 2.0 * EDGE) {
-            self.row(&row, size, size * 1.3, true, with);
-        }
-    }
-
-    fn code(&mut self, address: &str) {
-        let squares = Squares::of(address);
-        let side = 120.0;
-        self.need(side + 16.0);
-        self.top += 16.0;
-        let each = side / (squares.count() + 2 * FRAME) as f64;
-        // The paper is white, so the frame is there already.
-        let mut shown = colour([0.0; 3]);
-        for (x, y, length) in squares.lines() {
-            let left = EDGE + x as f64 * each;
-            let upper = HEIGHT - self.top - (y + 1) as f64 * each;
-            let width = length as f64 * each;
-            shown += &format!("{left:.3} {upper:.3} {width:.3} {each:.3} re\n");
-        }
-        self.draw(&(shown + "f\n"));
-        self.top += side;
     }
 }
 
-fn fill(sheet: &Sheet<'_>, logo: Option<&Dots>) -> Pages {
-    let mut pages = Pages::new();
-    match (&sheet.logo, logo) {
-        (Some(_), Some(logo)) => {
-            let (width, height) = logo.within(150.0, 42.0);
-            let y = HEIGHT - pages.top - height;
-            pages.draw(&format!(
-                "q {width:.2} 0 0 {height:.2} {EDGE} {y:.2} cm /Logo Do Q\n"
-            ));
-            pages.top += height + 22.0;
+/// `dots` are the pictures of the design that a PDF can show.
+pub fn write(filled: &Filled<'_>, dots: &BTreeMap<Image, Dots>) -> Result<Vec<u8>, ApiError> {
+    let (width, height) = super::design::size(filled.paper);
+    let mut pages = Pages {
+        list: Vec::new(),
+        height,
+        letters: BTreeMap::new(),
+        dots,
+        used: Vec::new(),
+        code: Squares::of(&filled.code),
+    };
+    let paper = filled.background();
+    for sheet in lay(&filled.pages, filled.paper, false) {
+        pages.list.push(Page {
+            content: String::new(),
+            links: Vec::new(),
+        });
+        if paper != WHITE {
+            pages.shape(&Shape::Fill {
+                place: Place {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height,
+                },
+                radius: 0.0,
+                colour: paper,
+            });
         }
-        (Some(Logo::Name { .. } | Logo::Picture(_)), None) => {
-            pages.heading(&sheet.author, 13.0, sheet.colour.parts());
-            pages.top += 14.0;
-        }
-        (None, _) => {}
-    }
-    if !sheet.title.is_empty() {
-        pages.heading(&sheet.title, 20.0, TEXT);
-        pages.top += 12.0;
-    }
-    for line in sheet.lines() {
-        for row in REGULAR.wrap(line, &sheet.link, 11.0, WIDTH - 2.0 * EDGE) {
-            pages.row(&row, 11.0, 16.0, false, TEXT);
+        for shape in shapes(&sheet) {
+            pages.shape(&shape);
         }
     }
-    if !sheet.button.is_empty() {
-        pages.need(54.0);
-        pages.top += 20.0;
-        let (size, height, frame) = (12.0, 34.0, 18.0);
-        let widest = WIDTH - 2.0 * EDGE - 2.0 * frame;
-        let long = BOLD.width(&sheet.button, size);
-        // A name that is too long is written smaller.
-        let size = if long > widest {
-            size * widest / long
-        } else {
-            size
-        };
-        let width = long.min(widest) + 2.0 * frame;
-        let top = pages.top;
-        pages.fill(EDGE, top, width, height, sheet.colour.parts());
-        let on = if sheet.colour.is_dark() {
-            [1.0; 3]
-        } else {
-            TEXT
-        };
-        let line = top + height / 2.0 + size * 0.35;
-        pages.text(&sheet.button, EDGE + frame, line, size, true, on);
-        pages.lead(EDGE, top, width, height);
-        pages.top += height;
-    }
-    if let Some(code) = &sheet.code {
-        pages.code(code);
-    }
-    pages
-}
 
-pub fn write(sheet: &Sheet<'_>, logo: Option<&Dots>) -> Result<Vec<u8>, ApiError> {
-    let pages = fill(sheet, logo);
     let mut pdf = Document::with_version("1.7");
     let mut fonts = Dictionary::new();
-    for (name, letters) in [("R", &pages.regular), ("B", &pages.bold)] {
-        if !letters.meaning.is_empty() {
-            fonts.set(name, letters.put(&mut pdf)?);
+    for (number, letters) in &pages.letters {
+        fonts.set(format!("F{number}"), letters.put(&mut pdf)?);
+    }
+    let mut pictures = Dictionary::new();
+    for (number, image) in pages.used.iter().enumerate() {
+        if let Some(dots) = dots.get(*image) {
+            pictures.set(format!("P{number}"), dots.put(&mut pdf));
         }
     }
-    let mut needs = dictionary! {"Font" => fonts};
-    if let Some(logo) = logo.filter(|_| sheet.logo.is_some()) {
-        let id = logo.put(&mut pdf);
-        needs.set("XObject", dictionary! {"Logo" => id});
-    }
-    let needs = pdf.add_object(needs);
+    let needs = pdf.add_object(dictionary! {"Font" => fonts, "XObject" => pictures});
     let all = pdf.new_object_id();
     let number = Object::Real;
     let mut kids = Vec::new();
     for page in pages.list {
-        let links = page.links.into_iter().map(|place| {
+        let links = page.links.into_iter().map(|(place, address)| {
             let link = pdf.add_object(dictionary! {
                 "Type" => "Annot",
                 "Subtype" => "Link",
@@ -437,7 +446,7 @@ pub fn write(sheet: &Sheet<'_>, logo: Option<&Dots>) -> Result<Vec<u8>, ApiError
                 "Border" => vec![0.into(), 0.into(), 0.into()],
                 "A" => dictionary! {
                     "S" => "URI",
-                    "URI" => Object::string_literal(sheet.link.as_str()),
+                    "URI" => Object::string_literal(address),
                 },
             });
             Object::Reference(link)
@@ -448,7 +457,7 @@ pub fn write(sheet: &Sheet<'_>, logo: Option<&Dots>) -> Result<Vec<u8>, ApiError
         let page = pdf.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => all,
-            "MediaBox" => [0.0, 0.0, WIDTH, HEIGHT].map(number).to_vec(),
+            "MediaBox" => [0.0, 0.0, width, height].map(number).to_vec(),
             "Resources" => needs,
             "Contents" => content,
             "Annots" => links,
@@ -463,10 +472,10 @@ pub fn write(sheet: &Sheet<'_>, logo: Option<&Dots>) -> Result<Vec<u8>, ApiError
         "Pages" => all,
         "ViewerPreferences" => dictionary! {"DisplayDocTitle" => true},
     });
-    let time = sheet.now.format("D:%Y%m%d%H%M%SZ").to_string();
+    let time = filled.now.format("D:%Y%m%d%H%M%SZ").to_string();
     let about = pdf.add_object(dictionary! {
-        "Title" => unicode(&sheet.title),
-        "Author" => unicode(&sheet.author),
+        "Title" => unicode(&filled.title),
+        "Author" => unicode(&filled.author),
         "CreationDate" => Object::string_literal(time.as_str()),
         "ModDate" => Object::string_literal(time.as_str()),
     });

@@ -1,30 +1,40 @@
 //! Files that come with an email. Everybody gets one of their own, with their link in it, so that
 //! the results say who opened it. The files load a picture or open a link and do nothing else.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use siphon_db::emails::{Attachment, AttachmentKind};
+use siphon_db::emails::{Attachment, AttachmentKind, Paper};
 use siphon_protocol::link::Attached;
 use siphon_protocol::text;
 use uuid::Uuid;
 
 use crate::ApiError;
-use crate::emails::Values;
+use crate::emails::{Links, Values};
 use crate::pages::email::{Part, Problem, SUBJECT_MAX, unknown_in_email};
-use crate::pages::{Brand, Files};
+use crate::pages::{self, Brand, Files};
+use design::model::{Filling, Image, Pictures, Stored};
+pub(crate) use design::pictures as pictures_in;
+use design::tree::Node;
+use design::view::{Use, View};
+use design::{Filled, model};
 use own::{Addresses, Own};
 pub use own::{Tells, look_into};
-use sheet::{Logo, Sheet};
+use sheet::Sheet;
 
 mod calendar;
+mod design;
+mod draw;
 mod excel;
 mod fonts;
+mod layout;
 mod office;
 mod own;
 mod pdf;
+mod picture;
 mod powerpoint;
+mod shapes;
 mod sheet;
 mod web;
 mod word;
@@ -122,17 +132,20 @@ fn file_name(name: &str, ending: &str) -> String {
 /// An attachment as it is stored: its name has its ending, and it has only what its kind needs.
 pub(crate) fn tidy(mut a: Attachment) -> Attachment {
     a.name = a.name.trim().to_string();
-    if a.kind == AttachmentKind::Own {
-        a.logo = false;
-        for text in [&mut a.title, &mut a.text, &mut a.button] {
-            text.clear();
-        }
-    } else {
+    if a.kind != AttachmentKind::Own {
         a.file.clear();
     }
     if a.kind != AttachmentKind::Ics {
-        a.time.clear();
+        for text in [&mut a.title, &mut a.text, &mut a.button, &mut a.time] {
+            text.clear();
+        }
         (a.days, a.minutes) = (0, 0);
+    }
+    if a.kind.is_designed() {
+        design::tidy(&mut a);
+    } else {
+        a.html.clear();
+        a.paper = Paper::default();
     }
     let end = format!(".{}", ending(&a));
     if !a.name.is_empty() && end != "." && !a.name.to_lowercase().ends_with(&end) {
@@ -155,6 +168,55 @@ pub(crate) fn is_own(path: &str) -> bool {
 pub(crate) fn own_files(all: &[Attachment]) -> BTreeSet<&str> {
     let own = all.iter().filter(|a| a.kind == AttachmentKind::Own);
     own.map(|a| a.file.as_str()).collect()
+}
+
+/// The pictures in those that people design here. They are files of the email, too.
+fn pictures(all: &[Attachment]) -> BTreeSet<String> {
+    all.iter().flat_map(|a| pictures_in(&a.html)).collect()
+}
+
+/// Brings the files that these need to the files of another email. A picture of that email may have
+/// the name of one of theirs: then theirs moves into a folder.
+pub(crate) fn bring_files(
+    all: &mut [Attachment],
+    mut files: Files,
+    to: &mut Files,
+) -> Result<(), ApiError> {
+    let own = own_files(all);
+    let own: BTreeSet<String> = own.into_iter().map(String::from).collect();
+    let pictures = pictures(all);
+    files.retain(|path, _| own.contains(path) || pictures.contains(path));
+    let taken = |path: &str| {
+        to.get(path)
+            .is_some_and(|file| file.data != files[path].data)
+    };
+    let moved: BTreeSet<String> = pictures
+        .into_iter()
+        .filter(|path| files.contains_key(path) && taken(path))
+        .collect();
+    let folders = (1..).map(|n| match n {
+        1 => FOLDER.to_string(),
+        n => format!("attachments-{n}/"),
+    });
+    let is_free = |folder: &String| {
+        let mut paths = moved.iter().map(|path| format!("{folder}{path}"));
+        paths.all(|path| !to.contains_key(&path) && !files.contains_key(&path))
+    };
+    let folder = folders.into_iter().find(is_free).unwrap_or_default();
+    if !moved.is_empty() {
+        for a in all.iter_mut().filter(|a| a.kind.is_designed()) {
+            a.html = pages::into_folder(&a.html, &folder, |path| moved.contains(path))?;
+        }
+    }
+    to.extend(
+        files
+            .into_iter()
+            .map(|(path, file)| match moved.contains(&path) {
+                true => (format!("{folder}{path}"), file),
+                false => (path, file),
+            }),
+    );
+    Ok(())
 }
 
 /// Leaves out files that somebody made for an attachment that was never saved.
@@ -191,15 +253,12 @@ pub(crate) fn tells(a: &Attachment, files: &Files) -> Option<Tells> {
         let own = own::of_file(&a.file, files.get(&a.file)).ok()?;
         return Some(own.tells());
     }
-    let has_link = !a.button.trim().is_empty()
-        || text::placeholders(&a.text)
-            .iter()
-            .any(|(_, name)| *name == text::LINK);
+    let has = design::has(&a.html);
     Some(Tells {
         opened: !matches!(a.kind, AttachmentKind::Pdf | AttachmentKind::Ics),
         // An invitation always has it.
-        link: has_link || a.kind == AttachmentKind::Ics,
-        code: a.qrcode,
+        link: has.link || a.kind == AttachmentKind::Ics,
+        code: has.code,
     })
 }
 
@@ -209,9 +268,9 @@ pub(crate) fn names_in(a: &Attachment, files: &Files) -> Result<BTreeSet<String>
     own.map(|own| own.names()).map_err(|e| e.message())
 }
 
-/// Notes which files of their own have a QR code.
+/// Notes which files have a QR code.
 pub(crate) fn note_codes(all: &mut [Attachment], files: &Files) {
-    for a in all.iter_mut().filter(|a| a.kind == AttachmentKind::Own) {
+    for a in all.iter_mut() {
         a.qrcode = tells(a, files).is_some_and(|tells| tells.code);
     }
 }
@@ -221,19 +280,38 @@ pub(crate) fn note_codes(all: &mut [Attachment], files: &Files) {
 /// An attachment that only lacks what is different for everybody. It is made once.
 pub struct Ready {
     a: Attachment,
-    /// For a PDF.
-    logo: Option<pdf::Dots>,
+    /// What people design here, and the pictures in it.
+    design: Option<Node>,
+    pictures: Pictures,
+    /// The same pictures for a PDF.
+    dots: BTreeMap<Image, pdf::Dots>,
     /// What somebody made themselves.
     own: Option<Own>,
 }
 
 impl Ready {
     pub fn of(a: Attachment, files: &Files, brand: &Brand) -> Result<Self, ApiError> {
-        let logo = (a.logo && a.kind == AttachmentKind::Pdf).then(|| pdf::Dots::of(brand));
         let own = (a.kind == AttachmentKind::Own)
             .then(|| own::of_file(&a.file, files.get(&a.file))?.of_company(brand));
+        let design = a.kind.is_designed().then(|| design::tree::read(&a.html));
+        let design = design.transpose();
+        let design = design.map_err(|(_, text)| ApiError::bad_request(text))?;
+        let pictures = match &design {
+            Some(tree) => pictures_of(tree, files, brand),
+            None => Pictures::default(),
+        };
+        let mut dots = BTreeMap::new();
+        if a.kind == AttachmentKind::Pdf {
+            let files = pictures.files.iter();
+            let files = files.map(|(path, stored)| (Image::File(path.clone()), stored));
+            let logo = pictures.logo.iter().map(|stored| (Image::Logo, stored));
+            let all = files.chain(logo);
+            dots.extend(all.filter_map(|(image, s)| Some((image, pdf::Dots::of(&s.data)?))));
+        }
         Ok(Self {
-            logo: logo.flatten(),
+            design,
+            pictures,
+            dots,
             own: own.transpose()?,
             a,
         })
@@ -265,29 +343,117 @@ impl Ready {
             };
             return own.make(to, &addresses).map(made);
         }
-        let sheet = Sheet {
-            title: sheet::clean(&fill(&a.title)),
-            text: sheet::lines(&a.text, fill),
-            button: sheet::clean(&fill(&a.button)),
-            link: links.attached(Attached::Link(a.id)),
-            code: a.qrcode.then(|| links.attached(Attached::Code(a.id))),
-            picture: links.attached(Attached::Picture(a.id)),
-            logo: a.logo.then(|| Logo::of(to.brand)),
-            colour: sheet::Colour::of(&to.brand.colour),
-            author: sheet::clean(&to.brand.name),
+        if a.kind == AttachmentKind::Ics {
+            let sheet = Sheet {
+                title: sheet::clean(&fill(&a.title)),
+                text: sheet::lines(&a.text, fill),
+                button: sheet::clean(&fill(&a.button)),
+                link: links.attached(Attached::Link(a.id)),
+                author: sheet::clean(&to.brand.name),
+            };
+            return calendar::write(&sheet, a, to).map(|text| made(text.into_bytes()));
+        }
+        self.filled(to, |filled| {
+            Ok(match a.kind {
+                AttachmentKind::Docx => word::write(filled)?,
+                AttachmentKind::Xlsx => excel::write(filled)?,
+                AttachmentKind::Pptx => powerpoint::write(filled)?,
+                AttachmentKind::Pdf => pdf::write(filled, &self.dots)?,
+                AttachmentKind::Html => web::page(filled).into_bytes(),
+                _ => web::drawing(filled).into_bytes(),
+            })
+        })
+        .map(made)
+    }
+
+    /// The pages as one person will see them, as a web page that tells nobody anything.
+    pub fn preview(&self, to: &Reader<'_>) -> Result<String, ApiError> {
+        let kind = self.a.kind;
+        self.filled(to, |filled| {
+            Ok(match kind {
+                AttachmentKind::Html => {
+                    let teller = web::teller(&filled.teller);
+                    web::page(filled).replacen(&teller, "", 1)
+                }
+                kind => web::preview(filled, kind == AttachmentKind::Xlsx),
+            })
+        })
+    }
+
+    /// The pages as their editor shows them: placeholders stay, and each element says where it
+    /// begins in the HTML.
+    pub(crate) fn view(&self, brand: &Brand) -> Option<String> {
+        let links = Links::sample();
+        let view = View {
+            paper: &self.a.paper,
+            pictures: &self.pictures,
+            colour: &brand.colour,
+            company: &brand.name,
+            using: Use::Editor {
+                html: &self.a.html,
+                code: &links.attached(Attached::Code(self.a.id)),
+            },
+        };
+        let is_endless = self.a.kind == AttachmentKind::Xlsx;
+        let tree = self.design.as_ref()?;
+        Some(web::editor(&view, tree, is_endless))
+    }
+
+    /// Gives `then` the design with everything in it for one person.
+    fn filled<T>(
+        &self,
+        to: &Reader<'_>,
+        then: impl FnOnce(&Filled<'_>) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let tree = self.design.as_ref();
+        let tree = tree.ok_or_else(|| ApiError::internal("the file was not read"))?;
+        let (id, links, brand) = (self.a.id, to.values.links, to.brand);
+        let fill = |text: &str| text::fill_plain(text, |name| value(name, to.values, brand));
+        let link = links.attached(Attached::Link(id));
+        let company = sheet::clean(&brand.name);
+        let filling = Filling {
+            text: &fill,
+            link: &link,
+            company: &company,
+            colour: &brand.colour,
+            pictures: &self.pictures,
+        };
+        let pages = model::build(tree, &self.a.paper, &filling);
+        let title = match model::title(&pages) {
+            // The name of the file says what it is, if nothing in it does.
+            title if title.is_empty() => {
+                let name = name_for(&self.a, to.values, brand);
+                let stem = name
+                    .rsplit_once('.')
+                    .map_or(name.as_str(), |(stem, _)| stem);
+                stem.to_string()
+            }
+            title => title,
+        };
+        then(&Filled {
+            paper: &self.a.paper,
+            tree,
+            pages,
+            filling: &filling,
+            title,
+            author: company.clone(),
+            code: links.attached(Attached::Code(id)),
+            teller: links.attached(Attached::Picture(id)),
             now: to.now,
-        };
-        let data = match a.kind {
-            AttachmentKind::Docx => word::write(&sheet)?,
-            AttachmentKind::Xlsx => excel::write(&sheet)?,
-            AttachmentKind::Pptx => powerpoint::write(&sheet)?,
-            AttachmentKind::Pdf => pdf::write(&sheet, self.logo.as_ref())?,
-            AttachmentKind::Html => web::page(&sheet).into_bytes(),
-            AttachmentKind::Svg => web::drawing(&sheet).into_bytes(),
-            AttachmentKind::Ics => calendar::write(&sheet, a, to)?.into_bytes(),
-            AttachmentKind::Own => return Err(ApiError::internal("the file was not read")),
-        };
-        Ok(made(data))
+        })
+    }
+}
+
+/// The pictures that a design needs, as far as Office programs know them.
+fn pictures_of(tree: &Node, files: &Files, brand: &Brand) -> Pictures {
+    let paths = design::pictures_in(tree).into_iter();
+    let known = paths.filter_map(|path| {
+        let stored = Stored::of(&files.get(&path)?.data)?;
+        Some((path, stored))
+    });
+    Pictures {
+        files: known.collect(),
+        logo: brand.logo.as_ref().and_then(|file| Stored::of(&file.data)),
     }
 }
 
@@ -310,7 +476,7 @@ pub(crate) fn name_for(a: &Attachment, values: &Values<'_>, brand: &Brand) -> St
 pub(crate) fn placeholders(all: &[Attachment]) -> BTreeSet<String> {
     let parts = all
         .iter()
-        .flat_map(|a| [&a.name, &a.title, &a.text, &a.button]);
+        .flat_map(|a| [&a.name, &a.title, &a.text, &a.button, &a.html]);
     let names = parts.flat_map(|part| text::placeholders(part));
     names.map(|(_, name)| name.to_string()).collect()
 }
@@ -321,10 +487,10 @@ pub(crate) fn placeholders(all: &[Attachment]) -> BTreeSet<String> {
 /// of the email, nothing is said about what is in them.
 pub fn check(all: &[Attachment], files: Option<&Files>) -> Vec<Problem> {
     let mut found = Vec::new();
-    let mut about = |a: Option<&Attachment>, text: String| {
+    let mut about = |a: Option<&Attachment>, (line, text): (u32, String)| {
         found.push(Problem {
             part: Part::Attachment,
-            line: 0,
+            line,
             text,
             attachment: a.map(|a| a.id),
         });
@@ -334,23 +500,29 @@ pub fn check(all: &[Attachment], files: Option<&Files>) -> Vec<Problem> {
             "An email can have up to {ATTACHMENTS_MAX} attachments. This one has {}.",
             all.len()
         );
-        about(None, text);
+        about(None, (0, text));
     }
     let (mut ids, mut names) = (HashSet::new(), HashSet::new());
     for a in all {
-        for text in wrong_in(a, files) {
-            about(Some(a), text);
+        for wrong in wrong_in(a, files) {
+            about(Some(a), wrong);
         }
         let name = file_name(&a.name, ending(a)).to_lowercase();
         if !ids.insert(a.id) {
             about(
                 Some(a),
-                "This attachment is there twice. Remove one of them.".into(),
+                (
+                    0,
+                    "This attachment is there twice. Remove one of them.".into(),
+                ),
             );
         } else if !a.name.trim().is_empty() && !names.insert(name) {
             about(
                 Some(a),
-                "Another attachment has the same name. Give this one a name of its own.".into(),
+                (
+                    0,
+                    "Another attachment has the same name. Give this one a name of its own.".into(),
+                ),
             );
         }
     }
@@ -380,7 +552,7 @@ fn wrong_in_text(part: &str, text: &str, max: usize) -> Option<String> {
         text::LINK => Some(format!(
             "“link” cannot stand in the {part}. It works in the text."
         )),
-        text::QR_CODE => Some("Switch on “QR code” to have one in the file.".into()),
+        text::QR_CODE => Some(format!("A QR code cannot stand in the {part}.")),
         "company.logo" | "company.colour" => {
             Some(format!("“{name}” cannot stand in the {part} of a file."))
         }
@@ -388,7 +560,26 @@ fn wrong_in_text(part: &str, text: &str, max: usize) -> Option<String> {
     })
 }
 
-fn wrong_in(a: &Attachment, files: Option<&Files>) -> Vec<String> {
+/// Everything that is wrong with an attachment, with the lines of its design where that is.
+fn wrong_in(a: &Attachment, files: Option<&Files>) -> Vec<(u32, String)> {
+    let all = wrong_around(a, files).into_iter().map(|text| (0, text));
+    let mut all: Vec<(u32, String)> = all.collect();
+    if !a.kind.is_designed() {
+        return all;
+    }
+    let found = design::problems(a, files);
+    let has = design::has(&a.html);
+    if a.kind == AttachmentKind::Pdf && found.is_empty() && !has.link && !has.code {
+        let text = "Nobody would know whether somebody opened this file. A PDF only tells when its \
+                    link is used or its QR code is scanned, so give it one of them.";
+        all.push((0, text.into()));
+    }
+    all.extend(found);
+    all
+}
+
+/// The same without its design.
+fn wrong_around(a: &Attachment, files: Option<&Files>) -> Vec<String> {
     let mut wrong = Vec::new();
     if a.name.trim().is_empty() {
         wrong.push("Enter a name for the file.".into());
@@ -404,12 +595,12 @@ fn wrong_in(a: &Attachment, files: Option<&Files>) -> Vec<String> {
         }
         return wrong;
     }
+    if a.kind.is_designed() {
+        return wrong;
+    }
     wrong.extend(wrong_in_text("title", &a.title, SUBJECT_MAX));
     wrong.extend(wrong_in_text("text", &a.text, TEXT_MAX));
     wrong.extend(wrong_in_text("name of the link", &a.button, SUBJECT_MAX));
-    if a.kind == AttachmentKind::Pdf && wrong.is_empty() {
-        wrong.extend(wrong_in_pdf(a));
-    }
     if a.kind == AttachmentKind::Ics {
         if calendar::time(&a.time).is_none() {
             wrong.push("Enter the time when the meeting begins, as in 10:00.".into());
@@ -422,27 +613,6 @@ fn wrong_in(a: &Attachment, files: Option<&Files>) -> Vec<String> {
             let text = format!("The meeting can be up to {DAYS_MAX} working days after the email.");
             wrong.push(text);
         }
-    }
-    wrong
-}
-
-fn wrong_in_pdf(a: &Attachment) -> Vec<String> {
-    let mut wrong = Vec::new();
-    let has_link = text::placeholders(&a.text)
-        .iter()
-        .any(|(_, name)| *name == text::LINK);
-    if !has_link && a.button.trim().is_empty() && !a.qrcode {
-        wrong.push(
-            "Nobody would know whether somebody opened this file. A PDF only tells when its link \
-             is used or its QR code is scanned, so give it one of them."
-                .into(),
-        );
-    }
-    let strange = fonts::missing(&[&a.title, &a.text, &a.button].map(String::as_str));
-    if !strange.is_empty() {
-        wrong.push(format!(
-            "A PDF cannot show these characters: {strange}. Take them out."
-        ));
     }
     wrong
 }

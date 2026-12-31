@@ -216,7 +216,8 @@ pub async fn list(
                 for a in &email.attachments {
                     let parts = [&a.name, &a.title, &a.text, &a.button].into_iter();
                     let found = parts.flat_map(|part| names.in_text(part));
-                    list.add(None, "attachment", Some(&a.name), found.collect());
+                    let found = found.chain(names.in_html(&a.html)).collect();
+                    list.add(None, "attachment", Some(&a.name), found);
                     // The only name of it that people know.
                     if let Some(file) = files.remove(&a.file) {
                         files.insert(a.name.clone(), file);

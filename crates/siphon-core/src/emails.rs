@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::attachments::{self, Made, Reader, Ready};
 use crate::audit::{self, Event, Subject};
-use crate::blocks::{self, Around};
+use crate::blocks::{self, Around, For};
 use crate::files::{self, StoredFile};
 use crate::input::Input;
 use crate::page_files::{self, NewFile, Owner};
@@ -385,11 +385,9 @@ pub async fn import(
         }
         // The file replaces what people read, and not what comes with it.
         new.attachments.clone_from(&old.content.attachments);
-        let own = attachments::own_files(&new.attachments);
-        if !own.is_empty() {
-            let mut files = page_files::read_all(ctx, Owner::Email(old.id)).await?;
-            files.retain(|path, _| own.contains(path.as_str()));
-            all.extend(files);
+        if !new.attachments.is_empty() {
+            let files = page_files::read_all(ctx, Owner::Email(old.id)).await?;
+            attachments::bring_files(&mut new.attachments, files, &mut all)?;
             let sizes = all
                 .iter()
                 .map(|(path, file)| (path.clone(), file.data.len()));
@@ -578,13 +576,12 @@ pub(crate) async fn for_sample(
     .await?
 }
 
-/// `{attachment}`: the file as a made-up person would get it. Nothing is saved.
-pub async fn sample_file(
+/// An attachment while somebody writes it, with the files of its email.
+async fn attachment(
     ctx: &AppContext,
-    place: &Place,
     s: &Scenario,
     body: Map<String, Value>,
-) -> Result<Made, ApiError> {
+) -> Result<(Attachment, Files), ApiError> {
     const WHICH: &str = "This must be an attachment.";
     let email = existing(ctx, s).await?;
     let mut input = Input::new(body);
@@ -592,6 +589,63 @@ pub async fn sample_file(
     input.finish()?;
     let a = attachments::tidy(a.ok_or_else(|| ApiError::field("attachment", WHICH))?);
     let files = page_files::read_all(ctx, Owner::Email(email.id)).await?;
+    Ok((a, files))
+}
+
+/// `{attachment}`: its pages as the editor shows them, unless nobody can read its HTML. Nothing is
+/// saved.
+pub async fn view_attachment(
+    ctx: &AppContext,
+    place: &Place,
+    s: &Scenario,
+    body: Map<String, Value>,
+) -> Result<Value, ApiError> {
+    let (a, files) = attachment(ctx, s, body).await?;
+    let brand = place.brand(ctx).await?;
+    aside(move || {
+        let problems = attachments::check(std::slice::from_ref(&a), Some(&files));
+        let tells = attachments::tells(&a, &files);
+        let ready = Ready::of(a, &files, &brand);
+        json!({
+            "html": ready.ok().and_then(|ready| ready.view(&brand)),
+            "problems": problems,
+            "tells": tells,
+            "colour": brand.colour,
+        })
+    })
+    .await
+}
+
+/// `{attachment}`: the file as a made-up person would get it. Nothing is saved.
+pub async fn sample_file(
+    ctx: &AppContext,
+    place: &Place,
+    s: &Scenario,
+    body: Map<String, Value>,
+) -> Result<Made, ApiError> {
+    for_somebody(ctx, place, s, body, Ready::make).await
+}
+
+/// `{attachment}`: its pages as a made-up person would see them. Nothing is saved.
+pub async fn preview_attachment(
+    ctx: &AppContext,
+    place: &Place,
+    s: &Scenario,
+    body: Map<String, Value>,
+) -> Result<Value, ApiError> {
+    let html = for_somebody(ctx, place, s, body, Ready::preview).await?;
+    Ok(json!({"html": html}))
+}
+
+/// Makes something of an attachment for a made-up person.
+async fn for_somebody<T: Send + 'static>(
+    ctx: &AppContext,
+    place: &Place,
+    s: &Scenario,
+    body: Map<String, Value>,
+    make: fn(&Ready, &Reader<'_>) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let (a, files) = attachment(ctx, s, body).await?;
     let brand = place.brand(ctx).await?;
     let zone = place.company().map_or(Tz::UTC, |company| company.time_zone);
     aside(move || {
@@ -613,7 +667,7 @@ pub async fn sample_file(
             now: Utc::now(),
             zone,
         };
-        ready.make(&reader)
+        make(&ready, &reader)
     })
     .await?
 }
@@ -664,24 +718,30 @@ pub async fn delete_file(
 fn as_block(email: &Email) -> Around {
     Around {
         of: Owner::Email(email.id),
-        kind: Kind::Email,
         html: email.content.html.clone(),
     }
 }
 
-/// `{name, html}`: keeps a part of the email.
+/// `{name, html, for}`: keeps a part of the email, or of an attachment: for "email" or "file".
 pub async fn keep_block(
     ctx: &AppContext,
     place: &Place,
     s: &Scenario,
-    body: Map<String, Value>,
+    mut body: Map<String, Value>,
 ) -> Result<Value, ApiError> {
     place.require_change()?;
     let email = existing(ctx, s).await?;
-    blocks::keep(ctx, place, as_block(&email), body).await
+    let known = [For::Email, For::File];
+    let kind = match body.remove("for") {
+        None => Some(For::Email),
+        Some(name) => known.into_iter().find(|kind| name == kind.name()),
+    };
+    let kind = kind.ok_or_else(|| ApiError::field("for", "Choose one of: email, file."))?;
+    blocks::keep(ctx, place, as_block(&email), kind, body).await
 }
 
-/// The files of a block come to the email. The answer has its HTML for the email.
+/// The files of a block come to the email. The answer has its HTML for the email, or for an
+/// attachment.
 pub async fn use_block(
     ctx: &AppContext,
     place: &Place,
@@ -690,7 +750,7 @@ pub async fn use_block(
 ) -> Result<Value, ApiError> {
     scenarios::change(ctx, place, s).await?;
     let email = existing(ctx, s).await?;
-    let block = blocks::bring(ctx, place, as_block(&email), id).await?;
+    let block = blocks::bring(ctx, place, as_block(&email), &[For::Email, For::File], id).await?;
     if block.files > 0 {
         let details = json!({"changed": ["files"], "block": block.name});
         record(ctx, Event::EmailUpdated, place, s, details).await;

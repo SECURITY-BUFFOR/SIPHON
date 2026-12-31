@@ -1,4 +1,4 @@
-//! Parts of pages and emails that somebody keeps, as whoever works on a scenario meets them.
+//! Parts of pages, emails and attachments that somebody keeps, as whoever works on a scenario meets them.
 
 use axum::Json;
 use axum::extract::{Path, Request, State};
@@ -11,7 +11,7 @@ use super::support::{created, no_content, object, parse_id};
 use crate::error::ApiResult;
 use crate::extract::{ApiJson, AuthUser};
 
-/// `?for=page` or `?for=email`.
+/// `?for=page`, `?for=email` or `?for=file`.
 pub async fn list(
     State(ctx): State<AppContext>,
     auth: AuthUser,

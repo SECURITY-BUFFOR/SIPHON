@@ -7,6 +7,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::DbResult;
+pub use crate::attachments::{Attachment, AttachmentKind, Paper, PaperFont, PaperSize};
 use crate::page_files::{self, Owner};
 use crate::scenarios::{change, change_around};
 
@@ -15,56 +16,6 @@ use crate::scenarios::{change, change_around};
 pub struct Header {
     pub name: String,
     pub value: String,
-}
-
-/// What kind of file comes with an email.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttachmentKind {
-    Docx,
-    Xlsx,
-    Pptx,
-    Pdf,
-    Html,
-    Svg,
-    /// An invitation for a calendar.
-    Ics,
-    /// Somebody made it themselves. It is one of the files of the email.
-    Own,
-}
-
-/// A file that comes with an email. Everybody gets one of their own, with their link in it.
-/// Every text can have placeholders.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Attachment {
-    /// Agents tell with it which file was opened.
-    pub id: Uuid,
-    pub kind: AttachmentKind,
-    /// Of the file.
-    pub name: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub text: String,
-    /// What the link in it is called. Empty: it has none.
-    #[serde(default)]
-    pub button: String,
-    /// It has a QR code with the link.
-    #[serde(default)]
-    pub qrcode: bool,
-    /// It has the logo of the company.
-    #[serde(default)]
-    pub logo: bool,
-    /// The path of a file that somebody made themselves.
-    #[serde(default)]
-    pub file: String,
-    /// Of an invitation: so many working days after the email, when it begins, and how long it is.
-    #[serde(default)]
-    pub days: u16,
-    #[serde(default)]
-    pub time: String,
-    #[serde(default)]
-    pub minutes: u16,
 }
 
 #[derive(Clone, Debug, FromRow)]

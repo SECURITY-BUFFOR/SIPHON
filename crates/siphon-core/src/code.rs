@@ -57,6 +57,11 @@ impl Squares {
 
 /// A code as a picture, black on white with its frame.
 pub fn png(text: &str) -> Vec<u8> {
+    picture(text, [0; 3])
+}
+
+/// The same with squares of this colour.
+pub fn picture(text: &str, colour: [u8; 3]) -> Vec<u8> {
     let squares = Squares::of(text);
     let width = (squares.count() + 2 * FRAME) * SCALE;
     let mut dots = vec![255u8; width * width];
@@ -70,8 +75,14 @@ pub fn png(text: &str) -> Vec<u8> {
     let mut picture = Vec::new();
     let side = u32::try_from(width).unwrap_or(0);
     let mut encoder = png::Encoder::new(&mut picture, side, side);
-    encoder.set_color(png::ColorType::Grayscale);
     encoder.set_depth(png::BitDepth::Eight);
+    if colour == [0; 3] {
+        encoder.set_color(png::ColorType::Grayscale);
+    } else {
+        encoder.set_color(png::ColorType::Indexed);
+        dots.iter_mut().for_each(|dot| *dot = u8::from(*dot > 0));
+        encoder.set_palette([colour, [255; 3]].concat());
+    }
     let written = encoder
         .write_header()
         .and_then(|mut writer| writer.write_image_data(&dots));

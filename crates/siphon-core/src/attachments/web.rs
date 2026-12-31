@@ -4,68 +4,60 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use siphon_protocol::text::escaped;
 
-use super::fonts::{BOLD, REGULAR};
-use super::sheet::{Logo, Piece, Sheet};
-use crate::code::{self, FRAME, Squares};
+use super::design::model::{Image, Look, Picture};
+use super::design::tree::Node;
+use super::design::view::{Use, View, base};
+use super::design::{Filled, size};
+use super::draw::{Dash, Shape, shapes};
+use super::fonts::for_browsers;
+use super::layout::{Place, Sheet, lay};
+use crate::code::{FRAME, Squares};
 
-fn as_address(content_type: &str, data: &[u8]) -> String {
-    format!("data:{content_type};base64,{}", STANDARD.encode(data))
-}
-
-pub fn page(sheet: &Sheet<'_>) -> String {
-    let link = escaped(&sheet.link);
-    let colour = sheet.colour.hex();
-    let mut body = String::new();
-    if let Some(logo) = &sheet.logo {
-        let author = escaped(&sheet.author);
-        body += &match logo.for_browsers() {
-            Some((kind, data)) => {
-                let data = as_address(kind, data);
-                format!("<img class=\"logo\" src=\"{data}\" alt=\"{author}\">\n")
-            }
-            None => format!("<p class=\"name\">{author}</p>\n"),
-        };
-    }
-    if !sheet.title.is_empty() {
-        body += &format!("<h1>{}</h1>\n", escaped(&sheet.title));
-    }
-    if !sheet.lines().is_empty() {
-        let lines = sheet.lines().iter().map(|line| {
-            let pieces = line.iter().map(|piece| match piece {
-                Piece::Text(text) => escaped(text),
-                Piece::Link => format!("<a href=\"{link}\">{link}</a>"),
-            });
-            pieces.collect::<String>()
-        });
-        let lines: Vec<String> = lines.collect();
-        body += &format!("<p class=\"text\">{}</p>\n", lines.join("\n"));
-    }
-    if !sheet.button.is_empty() {
-        let name = escaped(&sheet.button);
-        body += &format!("<p><a class=\"button\" href=\"{link}\">{name}</a></p>\n");
-    }
-    if let Some(code) = &sheet.code {
-        let data = as_address("image/png", &code::png(code));
-        let more = "alt=\"QR code\" width=\"180\" height=\"180\"";
-        body += &format!("<p><img src=\"{data}\" {more}></p>\n");
-    }
+pub fn page(filled: &Filled<'_>) -> String {
+    let view = View {
+        paper: filled.paper,
+        pictures: filled.pictures(),
+        colour: filled.filling.colour,
+        company: filled.filling.company,
+        using: Use::Page(filled.filling, &filled.code),
+    };
+    let look = base(filled.paper);
     format!(
         "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" \
-         content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>\n\
-         body {{ margin: 0; background: #f0f2f5; color: #1f2933; font: 16px/1.5 Arial, \
-         Helvetica, sans-serif; }}\n\
-         main {{ box-sizing: border-box; max-width: 640px; margin: 48px auto; padding: 32px \
-         40px; background: #fff; border-top: 4px solid #{colour}; }}\n\
-         h1 {{ margin: 0 0 16px; font-size: 26px; line-height: 1.25; }}\n\
-         .logo {{ display: block; max-width: 200px; max-height: 56px; margin-bottom: 24px; }}\n\
-         .name {{ margin: 0 0 24px; color: #{colour}; font-weight: bold; }}\n\
-         .text {{ white-space: pre-wrap; overflow-wrap: anywhere; }}\n\
-         .button {{ display: inline-block; padding: 10px 20px; background: #{colour}; \
-         color: #{}; font-weight: bold; text-decoration: none; }}\n\
-         </style>\n</head>\n<body>\n<main>\n{body}</main>\n{}\n</body>\n</html>\n",
-        escaped(&sheet.title),
-        sheet.colour.text(),
-        teller(&sheet.picture),
+         content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>\n{look}\
+         body {{ margin: 0; padding: 24px 8px; background: #f0f2f5; }}\n\
+         section {{ max-width: 100%; margin: 0 auto 24px; box-shadow: 0 1px 6px \
+         rgba(0, 0, 0, 0.15); }}\n\
+         @media print {{ body {{ padding: 0; background: none; }} \
+         section {{ margin: 0; box-shadow: none; }} }}\n\
+         </style>\n</head>\n<body>\n{}{}\n</body>\n</html>\n",
+        escaped(&filled.title),
+        view.write(filled.tree),
+        teller(&filled.teller),
+    )
+}
+
+/// The pages for their editor. A line shows where the next sheet of paper begins, unless they are
+/// `endless`.
+pub fn editor(view: &View<'_>, tree: &Node, endless: bool) -> String {
+    let (width, height) = size(view.paper);
+    let ends = match endless {
+        true => String::new(),
+        false => format!(
+            "section {{ background-image: repeating-linear-gradient(to bottom, transparent 0 \
+             {:.2}pt, #b9a5e6 {0:.2}pt {height:.2}pt); }}\n",
+            height - 0.75
+        ),
+    };
+    format!(
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<style>\n{}\
+         body {{ box-sizing: border-box; width: fit-content; min-width: 100%; margin: 0; \
+         padding: 24px; background: #e4e7eb; }}\n\
+         section {{ width: {width:.2}pt; margin: 0 auto 24px; \
+         box-shadow: 0 1px 6px rgba(0, 0, 0, 0.2); }}\n{ends}\
+         </style>\n</head>\n<body>\n{}</body>\n</html>\n",
+        base(view.paper),
+        view.write(tree)
     )
 }
 
@@ -84,121 +76,186 @@ pub fn teller_of_drawing(address: &str) -> String {
     )
 }
 
-/// The drawing is so wide, and its text begins so far from its edge.
-const WIDTH: f64 = 720.0;
-const EDGE: f64 = 48.0;
+// ---- drawings ----
 
-struct Drawing {
-    shapes: String,
-    top: f64,
-}
-
-impl Drawing {
-    /// A text in the next line, which is so high.
-    fn text(&mut self, text: &str, size: f64, high: f64, more: &str) {
-        let y = self.top + size;
-        let text = escaped(text);
-        self.shapes.push_str(&format!(
-            "<text x=\"{EDGE}\" y=\"{y:.1}\" font-size=\"{size}\" xml:space=\"preserve\" \
-             {more}>{text}</text>\n"
-        ));
-        self.top += high;
-    }
-}
-
-pub fn drawing(sheet: &Sheet<'_>) -> String {
-    let link = escaped(&sheet.link);
-    let colour = sheet.colour.hex();
-    let coloured = format!("font-weight=\"bold\" fill=\"#{colour}\"");
-    let widest = WIDTH - 2.0 * EDGE;
-    let mut d = Drawing {
-        shapes: String::new(),
-        top: EDGE,
+fn stroke(width: f64, dash: Dash, colour: &str) -> String {
+    let dashes = match dash {
+        Dash::None => String::new(),
+        Dash::Dashes => format!(" stroke-dasharray=\"{0:.2} {0:.2}\"", width * 3.0),
+        Dash::Dots => format!(
+            " stroke-dasharray=\"0 {:.2}\" stroke-linecap=\"round\"",
+            width * 2.0
+        ),
     };
-    if let Some(logo) = &sheet.logo {
-        match logo.for_browsers() {
-            Some((kind, data)) => {
-                let (width, height) = match logo {
-                    Logo::Picture(picture) => picture.within(200.0, 56.0),
-                    Logo::Name { .. } => (200.0, 56.0),
-                };
-                let (data, top) = (as_address(kind, data), d.top);
-                let place =
-                    format!("x=\"{EDGE}\" y=\"{top}\" width=\"{width:.1}\" height=\"{height:.1}\"");
-                d.shapes += &format!(
-                    "<image href=\"{data}\" {place} preserveAspectRatio=\"xMinYMid meet\"/>\n"
-                );
-                d.top += height + 24.0;
-            }
-            None => d.text(&sheet.author, 16.0, 40.0, &coloured),
-        }
+    format!("stroke=\"#{colour}\" stroke-width=\"{width:.2}\"{dashes}")
+}
+
+fn at(place: &Place) -> String {
+    format!(
+        "x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\"",
+        place.x, place.y, place.width, place.height
+    )
+}
+
+fn letters(look: &Look) -> String {
+    let mut more = String::new();
+    if look.bold {
+        more += " font-weight=\"bold\"";
     }
-    let title = vec![Piece::Text(sheet.title.clone())];
-    if !sheet.title.is_empty() {
-        for row in BOLD.wrap(&title, "", 26.0, widest) {
-            let text: String = row.into_iter().map(|word| word.text).collect();
-            d.text(&text, 26.0, 34.0, "font-weight=\"bold\" fill=\"#1f2933\"");
-        }
-        d.top += 12.0;
+    if look.italic {
+        more += " font-style=\"italic\"";
     }
-    for line in sheet.lines() {
-        for row in REGULAR.wrap(line, &sheet.link, 16.0, widest) {
-            let words = row.iter().map(|word| match word.is_link {
-                true => format!(
-                    "<a href=\"{link}\" target=\"_blank\"><tspan fill=\"#0563c1\" \
-                     text-decoration=\"underline\">{}</tspan></a>",
-                    escaped(&word.text)
-                ),
-                false => escaped(&word.text),
-            });
-            let y = d.top + 16.0;
-            d.shapes += &format!(
-                "<text x=\"{EDGE}\" y=\"{y:.1}\" font-size=\"16\" xml:space=\"preserve\" \
-                 fill=\"#1f2933\">{}</text>\n",
-                words.collect::<String>()
-            );
-            d.top += 24.0;
-        }
-    }
-    if !sheet.button.is_empty() {
-        d.top += 20.0;
-        let long = BOLD.width(&sheet.button, 16.0);
-        let (top, width) = (d.top, long.min(widest - 40.0) + 40.0);
-        let size = 16.0 * (width - 40.0) / long.max(1.0);
-        let (line, middle) = (top + 22.0 + size * 0.35, EDGE + width / 2.0);
-        d.shapes += &format!(
-            "<a href=\"{link}\" target=\"_blank\"><rect x=\"{EDGE}\" y=\"{top:.1}\" \
-             width=\"{width:.1}\" height=\"44\" fill=\"#{colour}\"/><text x=\"{middle:.1}\" \
-             y=\"{line:.1}\" font-size=\"{size:.1}\" font-weight=\"bold\" text-anchor=\"middle\" \
-             fill=\"#{}\">{}</text></a>\n",
-            sheet.colour.text(),
-            escaped(&sheet.button)
-        );
-        d.top += 44.0;
-    }
-    if let Some(code) = &sheet.code {
-        d.top += 24.0;
-        let squares = Squares::of(code);
-        let each = 180.0 / (squares.count() + 2 * FRAME) as f64;
+    let font = for_browsers(look.font);
+    format!(
+        "font-family=\"{font}\" font-size=\"{:.2}\" fill=\"#{}\"{more}",
+        look.size,
+        look.colour.hex()
+    )
+}
+
+fn picture(filled: &Filled<'_>, place: &Place, picture: &Picture) -> String {
+    if picture.image == Image::Code {
+        let squares = Squares::of(&filled.code);
+        let each = place.width / (squares.count() + 2 * FRAME) as f64;
         let lines = squares.lines().into_iter();
-        let lines = lines.map(|(x, y, length)| format!("M{x} {y}h{length}v1h-{length}z"));
-        d.shapes += &format!(
-            "<path transform=\"translate({EDGE} {:.1}) scale({each:.4})\" fill=\"#000\" \
-             shape-rendering=\"crispEdges\" d=\"{}\"/>\n",
-            d.top,
+        let lines = lines.map(|(x, y, length)| {
+            let (x, y) = (x + FRAME, y + FRAME);
+            format!("M{x} {y}h{length}v1h-{length}z")
+        });
+        return format!(
+            "<rect {} fill=\"#fff\"/><path transform=\"translate({:.2} {:.2}) \
+             scale({each:.4})\" fill=\"#{}\" shape-rendering=\"crispEdges\" d=\"{}\"/>\n",
+            at(place),
+            place.x,
+            place.y,
+            picture.colour.hex(),
             lines.collect::<String>()
         );
-        d.top += 180.0;
     }
-    let height = d.top + EDGE;
+    let Some(stored) = filled.pictures().get(&picture.image) else {
+        return String::new();
+    };
+    let kind = if stored.is_png { "png" } else { "jpeg" };
+    let data = STANDARD.encode(&stored.data);
+    format!(
+        "<image {} preserveAspectRatio=\"none\" href=\"data:image/{kind};base64,{data}\"/>\n",
+        at(place)
+    )
+}
+
+fn drawn(filled: &Filled<'_>, shape: &Shape<'_>) -> String {
+    match shape {
+        Shape::Fill {
+            place,
+            radius,
+            colour,
+        } => format!(
+            "<rect {} rx=\"{radius:.2}\" fill=\"#{}\"/>\n",
+            at(place),
+            colour.hex()
+        ),
+        Shape::Outline {
+            place,
+            radius,
+            width,
+            dash,
+            colour,
+        } => format!(
+            "<rect {} rx=\"{radius:.2}\" fill=\"none\" {}/>\n",
+            at(place),
+            stroke(*width, *dash, &colour.hex())
+        ),
+        Shape::Line {
+            from,
+            to,
+            width,
+            dash,
+            colour,
+        } => format!(
+            "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" {}/>\n",
+            from.0,
+            from.1,
+            to.0,
+            to.1,
+            stroke(*width, *dash, &colour.hex())
+        ),
+        // Whatever font there is, the text is as wide as it was laid out.
+        Shape::Text {
+            x,
+            y,
+            width,
+            text,
+            look,
+        } => format!(
+            "<text x=\"{x:.2}\" y=\"{y:.2}\" textLength=\"{width:.2}\" \
+             lengthAdjust=\"spacingAndGlyphs\" xml:space=\"preserve\" {}>{}</text>\n",
+            letters(look),
+            escaped(text)
+        ),
+        Shape::Picture { place, picture: p } => picture(filled, place, p),
+        Shape::Link { place, address } => format!(
+            "<a href=\"{}\" target=\"_blank\"><rect {} fill=\"transparent\"/></a>\n",
+            escaped(address),
+            at(place)
+        ),
+    }
+}
+
+/// One page of a drawing, so far down.
+fn sheet(filled: &Filled<'_>, sheet: &Sheet<'_>, down: f64) -> String {
+    let (width, height) = (size(filled.paper).0, sheet.height);
+    let shapes = shapes(sheet).into_iter();
+    let shapes: String = shapes.map(|shape| drawn(filled, &shape)).collect();
+    // What stands beyond the edge is cut off there.
+    format!(
+        "<svg x=\"0\" y=\"{down:.2}\" width=\"{width:.2}\" height=\"{height:.2}\">\n\
+         <rect width=\"100%\" height=\"100%\" fill=\"#{}\"/>\n{shapes}</svg>\n",
+        filled.background().hex()
+    )
+}
+
+/// The space between two pages, in points.
+const APART: f64 = 12.0;
+
+pub fn drawing(filled: &Filled<'_>) -> String {
+    let (mut pages, mut down) = (String::new(), 0.0);
+    for page in &lay(&filled.pages, filled.paper, false) {
+        pages += &sheet(filled, page, down);
+        down += page.height + APART;
+    }
+    let (width, height) = (size(filled.paper).0, down - APART);
+    let pixels = |points: f64| (points / super::design::style::PX).round();
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" \
-         viewBox=\"0 0 {WIDTH} {height:.0}\" width=\"{WIDTH}\" height=\"{height:.0}\" \
-         font-family=\"Arial, 'Liberation Sans', Helvetica, sans-serif\">\n<title>{}</title>\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n\
-         <rect width=\"100%\" height=\"4\" fill=\"#{colour}\"/>\n{}{}\n</svg>\n",
-        escaped(&sheet.title),
-        d.shapes,
-        teller_of_drawing(&sheet.picture)
+         viewBox=\"0 0 {width:.2} {height:.2}\" width=\"{}\" height=\"{}\">\n<title>{}</title>\n\
+         <rect width=\"100%\" height=\"100%\" fill=\"#e4e7eb\"/>\n{pages}{}\n</svg>\n",
+        pixels(width),
+        pixels(height),
+        escaped(&filled.title),
+        teller_of_drawing(&filled.teller)
+    )
+}
+
+/// The pages of any design as people will see them, for the editor. Nothing in it tells anybody
+/// that it was opened. `endless`: each page is as long as what stands on it.
+pub fn preview(filled: &Filled<'_>, endless: bool) -> String {
+    let width = size(filled.paper).0;
+    let pages = lay(&filled.pages, filled.paper, endless);
+    let pages = pages.iter().map(|page| {
+        let height = page.height;
+        format!(
+            "<svg class=\"page\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width:.2} \
+             {height:.2}\" style=\"width: {width:.2}pt\">\n{}</svg>\n",
+            sheet(filled, page, 0.0)
+        )
+    });
+    let pages: String = pages.collect();
+    format!(
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>\n\
+         body {{ margin: 0; padding: 24px 8px; background: #e4e7eb; }}\n\
+         .page {{ display: block; max-width: 100%; height: auto; margin: 0 auto 24px; \
+         box-shadow: 0 1px 6px rgba(0, 0, 0, 0.2); }}\n\
+         </style>\n</head>\n<body>\n{pages}</body>\n</html>\n",
+        escaped(&filled.title)
     )
 }

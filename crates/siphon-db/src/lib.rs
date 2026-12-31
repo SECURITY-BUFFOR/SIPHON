@@ -9,6 +9,7 @@
 pub mod agent_events;
 pub mod agents;
 pub mod api_tokens;
+pub mod attachments;
 pub mod audit;
 pub mod axiom;
 pub mod backups;

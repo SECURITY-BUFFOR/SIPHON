@@ -81,6 +81,30 @@ pub async fn preview(
     Ok(Json(emails::preview(&ctx, &place, &s).await?))
 }
 
+/// The pages of an attachment as its editor shows them.
+pub async fn view_attachment(
+    State(ctx): State<AppContext>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<Value>,
+) -> ApiResult<Json<Value>> {
+    let (s, place) = reach(&ctx, &auth, &id).await?;
+    let shown = emails::view_attachment(&ctx, &place, &s, object(body)?).await?;
+    Ok(Json(shown))
+}
+
+/// The pages of an attachment as a made-up person would see them.
+pub async fn preview_attachment(
+    State(ctx): State<AppContext>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<Value>,
+) -> ApiResult<Json<Value>> {
+    let (s, place) = reach(&ctx, &auth, &id).await?;
+    let shown = emails::preview_attachment(&ctx, &place, &s, object(body)?).await?;
+    Ok(Json(shown))
+}
+
 /// A file that comes with the email, as a made-up person would get it.
 pub async fn sample(
     State(ctx): State<AppContext>,
