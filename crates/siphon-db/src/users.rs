@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{DbError, DbResult};
 
-/// One account, plus two facts derived from other tables (`has_mfa`, `has_identity`).
+/// One account, plus facts derived from other tables (`has_mfa`, `has_factor`, `has_identity`).
 #[derive(Clone, Debug, FromRow)]
 pub struct UserRow {
     pub id: Uuid,
@@ -33,11 +33,15 @@ pub struct UserRow {
     pub last_login: Option<DateTime<Utc>>,
     pub mfa_failures: i32,
     pub has_mfa: bool,
+    /// Something besides backup codes, which are no second factor of their own.
+    pub has_factor: bool,
     pub has_identity: bool,
 }
 
 const SELECT: &str = "SELECT u.*, \
      EXISTS (SELECT 1 FROM mfa_methods m WHERE m.user_id = u.id) AS has_mfa, \
+     EXISTS (SELECT 1 FROM mfa_methods m WHERE m.user_id = u.id AND m.kind <> 'backup') \
+         AS has_factor, \
      EXISTS (SELECT 1 FROM auth_identities i WHERE i.user_id = u.id) AS has_identity \
      FROM users u";
 

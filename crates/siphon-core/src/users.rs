@@ -42,7 +42,10 @@ pub struct User {
     pub can_login_local: bool,
     pub last_login: Option<DateTime<Utc>>,
     pub mfa_failures: i32,
+    /// Asked for a second step when they sign in.
     pub is_mfa_enabled: bool,
+    /// With an app or a key, and not only with backup codes that an older version gave them.
+    pub has_factor: bool,
     /// At least one SSO identity is linked.
     pub has_identity: bool,
     /// Stored hash in hasher notation (never serialised).
@@ -83,6 +86,7 @@ impl From<UserRow> for User {
             last_login: r.last_login,
             mfa_failures: r.mfa_failures,
             is_mfa_enabled: r.has_mfa,
+            has_factor: r.has_factor,
             has_identity: r.has_identity,
             password_hash: r.password_hash,
         }

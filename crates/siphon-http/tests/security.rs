@@ -8,6 +8,8 @@ use std::sync::Arc;
 use common::*;
 use http::StatusCode;
 use serde_json::{Value, json};
+use siphon_core::access::{self, Caller, CompanyRole};
+use siphon_core::users::UserService;
 
 const SELF: &str = "/api/v1/users/self/";
 
@@ -211,4 +213,92 @@ async fn parallel_wrong_codes_stop_at_the_limit() {
         .filter(|a| a.1["code"] == "mfa-locked")
         .count();
     assert_eq!((checked, locked), (3, 9), "{answers:?}");
+}
+
+const REGISTER: &str = "/api/v1/users/self/mfa/register";
+
+async fn factor_names(c: &mut Client) -> Vec<String> {
+    let (_, all) = c.get("/api/v1/users/self/mfa/").await;
+    let mut names: Vec<String> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The codes are for the day when somebody does not have their phone with them. On their own, they
+/// would be a second password that the browser keeps next to the first.
+#[tokio::test]
+async fn backup_codes_are_no_second_factor_of_their_own() {
+    let app = TestApp::new().await;
+    let company = app.company("Acme").await;
+    let mut member = app.member_without_mfa(company, &["reviewer"]).await;
+    let mut c = app.confirmed(&member.name, &member.password).await;
+    let (begin, complete) = (
+        format!("{REGISTER}/backup/begin"),
+        format!("{REGISTER}/backup/complete"),
+    );
+    let (status, v) = c.post(&begin, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["detail"].as_str().unwrap().contains("app"), "{v}");
+
+    // They take their phone away while they look at the codes.
+    app.add_totp(member.id).await;
+    let (status, v) = c.post(&begin, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let pool = &app.ctx.db.pool;
+    siphon_db::mfa::delete_all(pool, member.id).await.unwrap();
+    let (status, v) = c.post(&complete, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(c.get(SELF).await.1["is_mfa_enabled"], false);
+
+    // Whoever got such codes from an older version is still asked for one, but reviews nothing.
+    let codes = json!({"digests": []});
+    let sealed = app.ctx.cipher.enc_json(&codes).unwrap();
+    siphon_db::mfa::insert(pool, member.id, "backup", "Backup codes", true, &sealed)
+        .await
+        .unwrap();
+    let account = json!({"username": member.name, "password": member.password});
+    let (_, v) = member.client.post("/api/v1/auth/login", account).await;
+    assert_eq!(v["status"], "mfa-required", "{v}");
+    let user = UserService::get(&app.ctx, member.id).await.unwrap();
+    let caller = Caller::new(user.unwrap(), false);
+    let access = access::company(&app.ctx, &caller, company).await.unwrap();
+    let refused = access.require(CompanyRole::Reviewer).unwrap_err();
+    assert_eq!(refused.body["code"], "mfa-required");
+}
+
+#[tokio::test]
+async fn old_backup_codes_stay_until_new_ones_are_stored() {
+    let app = TestApp::new().await;
+    let (name, pw) = app.user(false).await;
+    let mut c = app.confirmed(&name, &pw).await;
+    let id = c.get(SELF).await.1["id"].as_str().unwrap().parse().unwrap();
+    app.add_totp(id).await;
+    let mut store = async |name: &str| {
+        let (status, _) = c.post(&format!("{REGISTER}/backup/begin"), json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        let named = json!({"name": name});
+        let url = format!("{REGISTER}/backup/complete");
+        let (status, _) = c.post(&url, named).await;
+        (status, factor_names(&mut c).await)
+    };
+    assert_eq!(store("First").await.1, ["First", "Phone"]);
+    siphon_db::sqlx::query("ALTER TABLE mfa_methods ADD CHECK (name <> 'Broken')")
+        .execute(&app.ctx.db.pool)
+        .await
+        .unwrap();
+    let (status, names) = store("Broken").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(names, ["First", "Phone"]);
+    assert_eq!(
+        store("Second").await,
+        (
+            StatusCode::CREATED,
+            vec!["Phone".to_string(), "Second".into()]
+        )
+    );
 }

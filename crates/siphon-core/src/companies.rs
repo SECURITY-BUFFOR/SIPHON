@@ -313,7 +313,7 @@ pub async fn logo(
 fn member_json(access: &CompanyAccess, user: &User, roles: &[impl AsRef<str>]) -> Value {
     let mut shown = user.short_json();
     if access.is_manager() {
-        shown["is_mfa_enabled"] = json!(user.is_mfa_enabled);
+        shown["is_mfa_enabled"] = json!(user.has_factor);
     }
     let roles: Vec<&str> = roles.iter().map(AsRef::as_ref).collect();
     json!({"user": shown, "roles": roles})

@@ -174,6 +174,7 @@ impl TestApp {
             last_login: None,
             mfa_failures: 0,
             has_mfa: false,
+            has_factor: false,
             has_identity: false,
         };
         siphon_db::sqlx::query(

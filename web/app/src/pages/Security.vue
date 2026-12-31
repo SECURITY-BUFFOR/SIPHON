@@ -17,7 +17,7 @@
         <v-spacer />
         <v-btn v-if="fido2" size="small" variant="outlined" prepend-icon="mdi-usb-flash-drive" class="mr-2" @click="addSecurityKey">Add security key</v-btn>
         <v-btn size="small" variant="outlined" prepend-icon="mdi-cellphone-key" class="mr-2" @click="startTotp">Add authenticator app</v-btn>
-        <v-btn size="small" variant="outlined" prepend-icon="mdi-shield-refresh" :disabled="mfa.some((m) => m.method_type === 'backup')" @click="startBackup">Backup codes</v-btn>
+        <v-btn size="small" variant="outlined" prepend-icon="mdi-shield-refresh" :disabled="!canHaveCodes" @click="startBackup">Backup codes</v-btn>
       </div>
       <v-table v-if="mfa.length" density="compact">
         <tbody>
@@ -112,7 +112,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { api } from '@/api/client';
 import { createCredential, webauthnSupported } from '@/util/webauthn';
 import type { ApiToken, MfaMethod } from '@/api/types';
@@ -131,6 +131,8 @@ const totpDialog = ref(false);
 const totp = ref<{ s: string; qrcode: string } | null>(null);
 const totpCode = ref('');
 const backupDialog = ref(false);
+/** They are for the day when somebody does not have their phone or key with them. */
+const canHaveCodes = computed(() => mfa.value.length > 0 && !mfa.value.some((m) => m.method_type === 'backup'));
 const backupCodes = ref<string[]>([]);
 const tokenDialog = ref(false);
 const tokenName = ref('');

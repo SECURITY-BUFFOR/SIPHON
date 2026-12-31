@@ -111,7 +111,7 @@ impl CompanyAccess {
                 role.as_str()
             )));
         }
-        if role == CompanyRole::Reviewer && !self.caller.user.is_mfa_enabled {
+        if role == CompanyRole::Reviewer && !self.caller.user.has_factor {
             return Err(ApiError::permission_denied_code(
                 "Reviewers need a second factor. Add one under Profile, Security.",
                 "mfa-required",
