@@ -45,6 +45,9 @@ opened it, so such a campaign does not start with them. See
 - Damaged or late pages are always fetched again.
 - Agents answer over IPv4 also on machines that keep IPv4 and IPv6 apart.
 - Backups can be restored also when a password review was closed or reopened before.
+- A campaign no longer waits until the next restart when the database was away just as the backup at its start was ready.
+- Settings are saved all together or not at all, and only with their entry in the audit log. With several servers, each also learns
+  about changes that were made while its connection to Redis was down.
 - When somebody cannot be signed out, SIPHON says so. When the database cannot be reached, it no longer says that nobody is
   signed in.
 
@@ -57,6 +60,12 @@ opened it, so such a campaign does not start with them. See
   passwords reset in an hour. Many tries at once no longer hold up everything else on the server.
 - Links on other websites that start single sign-on no longer sign people out.
 - The link for a forgotten password goes only to the address of the account, never to the one that was typed.
+- Backup codes are no second factor of their own any more. They can be made once an authenticator app or a security key is there,
+  and reviewers who have only codes add one of these. New codes replace the old ones only when they are stored.
+- When the identity provider says that an email address is not verified, nobody is signed in with it.
+- SIPHON asks for the password of a sender or of the mailbox for reported emails again also when the port or the certificate of the
+  authority changes. The same goes for the secret of a Microsoft 365 app and the certificate.
+- A small reported email that unpacks to something huge no longer keeps the mailbox busy.
 - Agents cut off visitors who send endless headers, delete the keys of web addresses that were removed, and keep nothing of
   their old server when they are set up for another one.
 
