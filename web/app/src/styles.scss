@@ -148,20 +148,9 @@ details > * { box-sizing: border-box; }
 // Utilities kept from earlier pages
 .mono { font-family: var(--ax-mono); }
 .code-editor textarea { font-family: var(--ax-mono); font-size: 13px; line-height: 1.55; white-space: pre; }
-.field-group { border-left: 1px solid var(--ax-line); padding-left: 14px; margin: 8px 0 16px; }
 .list-row { cursor: pointer; }
 .muted { color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); }
 .saving-indicator { font-size: 12px; }
-
-// Severity: a solid field with the score in it, or a small square where there is no room.
-// The text colour (on-sev-*) follows each colour, also when an instance sets its own.
-.sev-dot { display: inline-block; width: 10px; height: 10px; flex-shrink: 0; }
-.sev-badge {
-  @include machine; display: inline-flex; align-items: center; justify-content: center; min-width: 38px; height: 22px; padding: 0 5px; line-height: 1; flex-shrink: 0;
-}
-@each $level in critical, high, medium, low, info {
-  .sev-bg-#{$level} { background: rgb(var(--v-theme-sev-#{$level})); color: rgb(var(--v-theme-on-sev-#{$level})); }
-}
 
 // Data tables on pages: one framed block, row hover.
 .ax-table.v-table { border: 1px solid var(--ax-line); overflow: hidden; }
@@ -239,8 +228,3 @@ details > * { box-sizing: border-box; }
   .frame-header .v-btn .v-btn__prepend { margin: 0; }
 }
 
-// On a phone the list and the page it opens take turns on the screen.
-.phone-back { display: none; }
-@media (max-width: 760px) {
-  .phone-back { @include machine; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 16px; border-bottom: 1px solid var(--ax-line); color: inherit; text-decoration: none; }
-}

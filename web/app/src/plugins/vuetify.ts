@@ -4,7 +4,7 @@ import { aliases, mdi } from 'vuetify/iconsets/mdi';
 import { initialTheme } from '@/stores/settings';
 
 /** White where it reads well on the colour (4.5:1), black otherwise. */
-export function textOn(hex: string): string {
+function textOn(hex: string): string {
   const h = hex.replace('#', '');
   const [r, g, b] = (h.length < 6 ? [...h].map((c) => c + c) : (h.match(/../g) ?? [])).slice(0, 3).map((c) => {
     const v = parseInt(c, 16) / 255;
@@ -12,22 +12,12 @@ export function textOn(hex: string): string {
   });
   return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5 ? '#ffffff' : '#000000';
 }
-const SOLID = ['primary', 'secondary', 'error', 'warning', 'success', 'info', 'sev-critical', 'sev-high', 'sev-medium', 'sev-low', 'sev-info'];
+const SOLID = ['primary', 'secondary', 'error', 'warning', 'success', 'info'];
 const withText = (colors: Record<string, string>) => ({ ...colors, ...Object.fromEntries(SOLID.map((c) => [`on-${c}`, textOn(colors[c])])) });
-
-// A severity has the same colour in both modes, in lists, headers and tables alike.
-const severity = {
-  'sev-critical': '#b8175a',
-  'sev-high': '#cf3a28',
-  'sev-medium': '#f0922a',
-  'sev-low': '#e3c02f',
-  'sev-info': '#6f9bc8',
-};
 
 // AXIOM's look with another accent. The accent (primary) is only used as a solid field with text on
 // it: it marks what is current, selected or the main action. The frame
-// (top bar, navigation, company tabs) uses the dark theme in both modes. Severity colours (sev-*)
-// are the only other strong colours: they carry information, so nothing else competes with them.
+// (top bar, navigation, company tabs) uses the dark theme in both modes.
 export const vuetify = createVuetify({
   icons: { defaultSet: 'mdi', aliases, sets: { mdi } },
   theme: {
@@ -46,7 +36,6 @@ export const vuetify = createVuetify({
           warning: '#9a5a00',
           success: '#1f6e41',
           info: '#2f6190',
-          ...severity,
           'code-tag': '#6a3fc4',
           'code-keyword': '#9f1d4f',
         }),
@@ -65,7 +54,6 @@ export const vuetify = createVuetify({
           warning: '#f0a84a',
           success: '#74c99a',
           info: '#86aed6',
-          ...severity,
           'code-tag': '#b79df0',
           'code-keyword': '#e2588f',
         }),
