@@ -16,7 +16,7 @@
         <v-btn color="primary" block :loading="busy" prepend-icon="mdi-usb-flash-drive" @click="submitFido2">Use security key</v-btn>
       </template>
       <template v-else>
-        <v-text-field v-model="code" label="Code" autocomplete="one-time-code" inputmode="numeric" autofocus class="mb-4" />
+        <v-text-field v-model="code" label="Code" autocomplete="one-time-code" :inputmode="selectedMfa?.method_type === 'backup' ? 'text' : 'numeric'" autofocus class="mb-4" />
         <v-btn type="submit" color="primary" block :loading="busy">Verify</v-btn>
       </template>
       <v-btn variant="text" block class="mt-2" @click="reset">Back</v-btn>
@@ -40,19 +40,20 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
 import { api, ApiError } from '@/api/client';
 import { getCredential, webauthnSupported } from '@/util/webauthn';
 import type { LoginResponse, MfaMethod } from '@/api/types';
+import { useSignedIn } from '@/composables/signedIn';
 import { useAuthStore } from '@/stores/auth';
-import { useToastStore } from '@/stores/toast';
-import { keepWayBack, safePath } from '@/util/wayBack';
+import { keepWayBack, safePath, type WayBack } from '@/util/wayBack';
 import AuthFrame from '@/components/shell/AuthFrame.vue';
 
 const auth = useAuthStore();
-const toast = useToastStore();
 const route = useRoute();
-const router = useRouter();
+
+const signedIn = useSignedIn();
+const wayBack = (): WayBack => ({ to: safePath(route.query.redirect), admin: route.query.then === 'admin' });
 
 const reauth = computed(() => route.meta.reauth === true);
 /** Only the password is missing. */
@@ -91,11 +92,7 @@ async function handle(res: LoginResponse) {
   } else if (res.status === 'password-change-required') {
     step.value = 'change-password';
   } else if (res.status === 'success') {
-    await auth.finishLogin();
-    if (route.query.then === 'admin') {
-      if (await auth.enableAdmin()) toast.success('Administrator mode is on');
-    }
-    await router.replace(safePath(route.query.redirect));
+    await signedIn(wayBack());
   }
 }
 
@@ -116,7 +113,7 @@ const ssoProviders = computed(() => (auth.settings?.auth_providers ?? []).filter
 async function sso(p: { id: string; type: string }) {
   if (p.type === 'oidc') {
     const q = reauth.value ? '?reauth=1' : '';
-    keepWayBack(safePath(route.query.redirect));
+    keepWayBack(wayBack());
     window.location.href = `/api/v1/auth/login/oidc/${encodeURIComponent(p.id)}/begin${q}`;
     return;
   }

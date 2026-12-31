@@ -11,6 +11,8 @@ export const useAuthStore = defineStore('auth', {
     loaded: false,
     /** What single sign-on asks for before the sign-in is done. */
     asked: null as LoginResponse | null,
+    /** The session has ended, and the page is still open. */
+    ended: false,
   }),
   getters: {
     loggedIn: (s) => !!s.user,
@@ -68,6 +70,7 @@ export const useAuthStore = defineStore('auth', {
       return api<LoginResponse>('POST', '/api/v1/auth/login/change-password', { password });
     },
     async finishLogin() {
+      this.ended = false;
       await this.fetchUser();
       await this.fetchSettings();
     },

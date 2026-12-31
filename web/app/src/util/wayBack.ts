@@ -4,10 +4,17 @@
 export const safePath = (to: unknown) => (typeof to === 'string' && /^\/(?![/\\])/.test(to) ? to : '/');
 
 const KEY = 'after-sso';
+const ADMIN = 'after-sso-admin';
+/** `admin`: administrator mode was what somebody wanted. */
+export type WayBack = { to: string; admin: boolean };
 /** Single sign-on leaves this page, so the way back waits in this tab. */
-export const keepWayBack = (to: string) => sessionStorage.setItem(KEY, to);
-export function takeWayBack(): string {
-  const to = safePath(sessionStorage.getItem(KEY));
+export function keepWayBack({ to, admin }: WayBack) {
+  sessionStorage.setItem(KEY, to);
+  sessionStorage.setItem(ADMIN, String(admin));
+}
+export function takeWayBack(): WayBack {
+  const way = { to: safePath(sessionStorage.getItem(KEY)), admin: sessionStorage.getItem(ADMIN) === 'true' };
   sessionStorage.removeItem(KEY);
-  return to;
+  sessionStorage.removeItem(ADMIN);
+  return way;
 }

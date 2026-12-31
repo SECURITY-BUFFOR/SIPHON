@@ -15,6 +15,7 @@ import { onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, ApiError, qs } from '@/api/client';
 import type { LoginResponse } from '@/api/types';
+import { useSignedIn } from '@/composables/signedIn';
 import { useAuthStore } from '@/stores/auth';
 import { takeWayBack } from '@/util/wayBack';
 import AuthFrame from '@/components/shell/AuthFrame.vue';
@@ -22,19 +23,19 @@ import AuthFrame from '@/components/shell/AuthFrame.vue';
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
+const signedIn = useSignedIn();
 const error = ref('');
 
 onMounted(async () => {
   const q = Object.fromEntries(Object.entries(route.query).map(([k, v]) => [k, Array.isArray(v) ? String(v[0]) : String(v ?? '')]));
   try {
     const res = await api<LoginResponse>('GET', `/api/v1/auth/login/oidc/${encodeURIComponent(String(route.params.provider))}/complete${qs(q)}`);
-    const to = takeWayBack();
+    const way = takeWayBack();
     if (res.status !== 'success') {
       auth.asked = res;
-      return void (await router.replace({ name: auth.user ? 'reauth' : 'login', query: { redirect: to } }));
+      return void (await router.replace({ name: auth.user ? 'reauth' : 'login', query: { redirect: way.to, ...(way.admin ? { then: 'admin' } : {}) } }));
     }
-    await auth.finishLogin();
-    await router.replace(to);
+    await signedIn(way);
   } catch (e) {
     error.value = e instanceof ApiError ? e.messages.join(' ') : 'Signing in failed';
   }

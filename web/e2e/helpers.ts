@@ -56,7 +56,6 @@ export async function checkPhone(page: Page) {
   await page.setViewportSize(size);
 }
 
-/** With all the room that a page in Design needs. Playwright does not find its places in a page that is shown smaller. */
 /**
  * In a page that is opened after this, a minute goes by while the answer to a DELETE is on its way:
  * whatever the page does again and again happens then.
@@ -72,6 +71,7 @@ export async function slowDelete(page: Page) {
   });
 }
 
+/** With all the room that a page in Design needs. Playwright does not find its places in a page that is shown smaller. */
 export const largeWindow = (page: Page) => page.setViewportSize({ width: 1960, height: 1000 });
 
 export async function login(page: Page, name = username, secret = password) {

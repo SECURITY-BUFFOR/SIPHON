@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { answer, button, emailTo, linkIn, PATIENT, ready, signIn, start } from './campaigns';
-import { api, checkPhone, enableAdmin, expect, login, mailServer, newUser, secondFactor, totp } from './helpers';
+import { adminMode, api, checkPhone, enableAdmin, expect, login, mailServer, newUser, password, secondFactor, totp, username } from './helpers';
 import { test, world } from './machine';
 
 // This browser does not know who signed the certificates here.
@@ -177,4 +177,38 @@ test('single sign-on asks for the second factor and leads back', async ({ page, 
   await page.getByLabel('Code').fill('123456');
   await page.getByRole('button', { name: 'Verify' }).click();
   await expect(page).toHaveURL(/\/users\/self\/security\?from=sso$/);
+});
+
+test('administrator mode is on after single sign-on confirmed who somebody is', async ({ page }) => {
+  await login(page);
+  await page.route('**/api/public/utils/settings', async (route) => {
+    const answer = await route.fetch();
+    const settings = await answer.json();
+    await route.fulfill({ response: answer, json: { ...settings, auth_providers: [...settings.auth_providers, { id: 'idp', type: 'oidc', name: 'Company login' }] } });
+  });
+  // What the provider and SIPHON do: the session knows afterwards that somebody was there just now.
+  let asked: object | null = null;
+  await page.route('**/api/v1/auth/login/oidc/idp/begin*', (route) => route.fulfill({ contentType: 'text/html', body: '<script>location.replace("/login/oidc/idp/callback?code=1&state=2")</script>' }));
+  await page.route('**/api/v1/auth/login/oidc/idp/complete*', async (route) => route.fulfill({ json: asked ?? (await api(page, 'POST', '/api/v1/auth/login', { username, password })) }));
+  await page.route('**/api/v1/auth/login/code', async (route) => route.fulfill({ json: await api(page, 'POST', '/api/v1/auth/login', { username, password }) }));
+  const on = page.getByTitle('Administrator mode is on');
+  await page.goto('/users/self');
+  await adminMode(page, 'on').click();
+  await page.getByRole('button', { name: 'Sign in with Company login' }).click();
+  await expect(page).toHaveURL(/\/users\/self$/);
+  await expect(on).toBeVisible();
+
+  // Also when a second factor is asked for in between, and only for whoever wanted it.
+  await adminMode(page, 'off').click();
+  await page.goto('/login/reauth?redirect=/users/self');
+  await page.getByRole('button', { name: 'Sign in with Company login' }).click();
+  await expect(page).toHaveURL(/\/users\/self$/);
+  await expect(page.getByTitle('Administrator mode is off')).toBeVisible();
+  asked = { status: 'mfa-required', mfa: [{ id: 'm1', name: 'Authenticator app', method_type: 'totp', primary: true }] };
+  await page.goto('/login/reauth?redirect=/users/self&then=admin');
+  await page.getByRole('button', { name: 'Sign in with Company login' }).click();
+  await page.getByLabel('Code').fill('123456');
+  await page.getByRole('button', { name: 'Verify' }).click();
+  await expect(page).toHaveURL(/\/users\/self$/);
+  await expect(on).toBeVisible();
 });

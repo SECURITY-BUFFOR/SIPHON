@@ -413,6 +413,7 @@ test('a viewer sees campaigns and changes nothing', async ({ page, newPage }) =>
   await expect(button(page, 'New campaign')).toHaveCount(0);
   await part(page, 'Campaigns').getByRole('link', { name: 'Remote work' }).click();
   await expect(page).toHaveURL(new RegExp(`${url}$`));
+  await expect(page.locator('.v-navigation-drawer').getByRole('link', { name: 'Companies' })).toHaveClass(/v-list-item--active/);
   await expect(line(page, /is not connected/)).toBeVisible();
   await expect(row(page, 'Sent from')).toContainText('hr@acme-portal.example');
   await expect(page.getByRole('main').getByRole('button', { name: /Start|Choose|Change|Check again|Send me a test|More about/ })).toHaveCount(0);

@@ -1,4 +1,4 @@
-import { adminMode, checkPhone, enableAdmin, expect, login, newUser, password, test, totp, username } from './helpers';
+import { adminMode, api, checkPhone, enableAdmin, expect, login, newUser, password, pick, test, totp, unique, username } from './helpers';
 
 test('signing in and out', async ({ page }) => {
   await page.goto('/users/self');
@@ -93,6 +93,11 @@ test('a second factor is asked for once it is set up', async ({ page, newPage })
   await again.getByLabel('Code').fill('000000');
   await again.getByRole('button', { name: 'Verify' }).click();
   await expect(again.getByRole('alert')).toBeVisible();
+  // Backup codes have letters, which the keyboard of a phone for numbers does not.
+  await pick(again.getByRole('combobox', { name: 'Method' }), 'Backup codes');
+  await expect(again.getByLabel('Code')).toHaveAttribute('inputmode', 'text');
+  await pick(again.getByRole('combobox', { name: 'Method' }), 'Authenticator app');
+  await expect(again.getByLabel('Code')).toHaveAttribute('inputmode', 'numeric');
   // A code works once, so this is the next one.
   await again.getByLabel('Code').fill(totp(secret, 1));
   await again.getByRole('button', { name: 'Verify' }).click();
@@ -144,3 +149,90 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const)
     expect(Math.abs(to!.x + to!.width - from!.x - from!.width)).toBeLessThan(60);
     expect(to!.y).toBeGreaterThan(from!.y);
   });
+
+test('a new token is shown once, and it says when it was not copied', async ({ page }) => {
+  await login(page);
+  // Making one needs a second sign-in.
+  await api(page, 'POST', '/api/v1/auth/login', { username, password });
+  await page.goto('/users/self/security');
+  const open = page.getByRole('button', { name: 'New token' });
+  const dialog = page.getByRole('dialog');
+  await open.click();
+  await dialog.getByLabel('Name').fill(unique('script'));
+  await dialog.getByRole('button', { name: 'Create' }).click();
+  await expect(dialog).toContainText('It is shown only once.');
+  const refuses = (on: boolean) =>
+    page.evaluate((on) => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => (on ? Promise.reject(new Error('no')) : undefined) } }), on);
+  await refuses(true);
+  await dialog.locator('.mdi-content-copy').click();
+  await expect(page.getByText('The browser does not allow copying here. Select the token and copy it.')).toBeVisible();
+  await expect(page.getByText('Copied', { exact: true })).toHaveCount(0);
+  await refuses(false);
+  await dialog.locator('.mdi-content-copy').click();
+  await expect(page.getByText('Copied', { exact: true })).toBeVisible();
+
+  // However somebody closes it.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await open.click();
+  await expect(dialog.getByLabel('Name')).toHaveValue('');
+  await expect(dialog.getByRole('button', { name: 'Create' })).toBeDisabled();
+});
+
+test('whoever is signed out meanwhile is told so, and goes on where they were', async ({ page, context }) => {
+  await login(page);
+  await page.goto('/users/self');
+  const ended = page.getByRole('dialog', { name: 'You are signed out' });
+  await expect(page.getByLabel('Phone')).toBeVisible();
+  await context.clearCookies();
+  await page.getByLabel('Phone').fill('112');
+  await expect(ended).toBeVisible();
+  await expect(page.getByText('Authentication credentials were not provided.')).toHaveCount(0);
+  await checkPhone(page);
+
+  // In another tab, and nothing that was typed here is lost.
+  const [other] = await Promise.all([context.waitForEvent('page'), ended.getByRole('link', { name: 'Sign in in a new tab' }).click()]);
+  // It stays until somebody is there again.
+  const back = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await back();
+  await page.waitForTimeout(300);
+  await expect(ended).toBeVisible();
+  await other.getByLabel('Username').fill(username);
+  await other.getByLabel('Password').fill(password);
+  await other.getByRole('button', { name: 'Continue' }).click();
+  await expect(other).toHaveURL(/\/companies$/);
+  await other.close();
+  await back();
+  await expect(ended).toHaveCount(0);
+  await expect(page.getByLabel('Phone')).toHaveValue('112');
+  await page.getByLabel('Phone').fill('113');
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  expect((await api(page, 'GET', '/api/v1/users/self')).phone).toBe('113');
+
+  // Or here.
+  await context.clearCookies();
+  await page.getByRole('navigation').getByRole('link', { name: 'Companies' }).first().click();
+  await ended.getByRole('link', { name: 'Sign in here' }).click();
+  await expect(page).toHaveURL(/\/login\?redirect=(%2F|\/)companies$/);
+  await page.getByLabel('Username').fill(username);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page).toHaveURL(/\/companies$/);
+  await expect(ended).toHaveCount(0);
+});
+
+test('administrator mode leads back to the page, however early somebody clicks', async ({ page }) => {
+  await login(page);
+  // The page itself takes longer than the bar above it.
+  let goOn = () => {};
+  const go = new Promise<void>((done) => (goOn = done));
+  await page.route('**/assets/Self-*.js', async (route) => {
+    await go;
+    await route.continue();
+  });
+  await page.goto('/users/self', { waitUntil: 'commit' });
+  const early = await adminMode(page, 'on').click({ timeout: 2000 }).then(() => true, () => false);
+  goOn();
+  if (!early) await adminMode(page, 'on').click();
+  await expect(page).toHaveURL(/\/login\/reauth\?redirect=\/users\/self&then=admin$/);
+});

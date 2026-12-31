@@ -1,24 +1,15 @@
 <template>
   <div class="command">
     <pre>{{ command }}</pre>
-    <v-btn icon="mdi-content-copy" variant="text" size="small" aria-label="Copy command" @click="copy" />
+    <v-btn icon="mdi-content-copy" variant="text" size="small" aria-label="Copy command" @click="copy(command)" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { useToastStore } from '@/stores/toast';
+import { useCopy } from '@/composables/copy';
 
-const props = defineProps<{ command: string }>();
-const toast = useToastStore();
-async function copy() {
-  try {
-    await navigator.clipboard.writeText(props.command);
-    toast.success('Copied');
-  } catch {
-    // Browsers allow it only over HTTPS.
-    toast.push('The browser does not allow copying here. Select the command and copy it.', 'warning');
-  }
-}
+defineProps<{ command: string }>();
+const copy = useCopy('command');
 </script>
 
 <style scoped>

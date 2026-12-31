@@ -57,6 +57,7 @@
         <!-- Each page of a scenario, and each attachment, gets an editor of its own. -->
         <router-view :key="String(route.params.stageId ?? route.params.attachmentId ?? '')" />
       </v-main>
+      <signed-out />
     </template>
     <v-main v-else>
       <router-view />
@@ -76,6 +77,7 @@ import { initialTheme, uiSettings } from '@/stores/settings';
 import ToastQueue from '@/components/ToastQueue.vue';
 import NotificationBell from '@/components/NotificationBell.vue';
 import AdminModeButton from '@/components/shell/AdminModeButton.vue';
+import SignedOut from '@/components/shell/SignedOut.vue';
 import UpdateBar from '@/components/shell/UpdateBar.vue';
 import UserMenu from '@/components/shell/UserMenu.vue';
 import SiphonMark from '@/components/shell/SiphonMark.vue';
@@ -85,7 +87,8 @@ const route = useRoute();
 const theme = useTheme();
 const { smAndDown: mobile } = useDisplay();
 
-const showShell = computed(() => auth.loggedIn && !route.meta.public && !route.meta.bare);
+/** Only with a page: before there is one, nobody knows where to come back to. */
+const showShell = computed(() => auth.loggedIn && route.matched.length > 0 && !route.meta.public && !route.meta.bare);
 const drawer = ref(!mobile.value);
 const railMode = computed(() => !mobile.value && !uiSettings.navExpanded);
 const navOpen = computed(() => (mobile.value ? drawer.value : uiSettings.navExpanded));
@@ -113,7 +116,7 @@ const inLibrary = computed(() => {
   return route.name === 'library' || (typeof to === 'object' && 'name' in to && to.name === 'library');
 });
 const mainItems = computed<Item[]>(() => [
-  { title: 'Companies', icon: 'mdi-domain', to: { name: 'companies' }, active: crumbs.value.length > 0 && !inLibrary.value && at(/^\/(companies|engagements|scenarios)/) },
+  { title: 'Companies', icon: 'mdi-domain', to: { name: 'companies' }, active: crumbs.value.length > 0 && !inLibrary.value && at(/^\/(companies|engagements|campaigns|lists|scenarios)/) },
   ...(auth.can.library ? [{ title: 'Library', icon: 'mdi-bookshelf', to: { name: 'library' }, active: inLibrary.value }] : []),
 ]);
 const adminItems = computed<Item[]>(() =>
@@ -156,6 +159,7 @@ const ROUTE_TITLES: Record<string, Crumb[]> = {
   auditlog: [{ title: 'Audit log' }],
   tasks: [{ title: 'Tasks' }],
   countries: [{ title: 'Country data' }],
+  axiom: [{ title: 'AXIOM' }],
   backup: [{ title: 'Backup' }],
 };
 const crumbs = computed<Crumb[]>(() => appBar.crumbs ?? ROUTE_TITLES[String(route.name)] ?? []);
