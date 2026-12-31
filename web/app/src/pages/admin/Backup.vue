@@ -29,7 +29,7 @@
           hint="The value of BACKUP_KEY; it is checked, never stored."
           persistent-hint
           @click:append-inner="showKey = !showKey"
-          @keydown.enter="key && download()"
+          @keydown.enter="key && !busy && download()"
         />
         <div class="d-flex mt-5">
           <v-spacer />

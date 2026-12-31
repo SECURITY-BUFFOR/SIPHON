@@ -63,29 +63,39 @@ const isNew = computed(() => route.name === 'user-new');
 const userId = computed(() => String(route.params.userId || ''));
 const isOwn = computed(() => !isNew.value && userId.value === auth.user?.id);
 const canManage = computed(() => auth.can.admin);
-const form = ref<Form>({ username: '', email: '', is_active: true, is_superuser: false, is_manager: false, is_library_editor: false });
+const fresh = (): Form => ({ username: '', email: '', is_active: true, is_superuser: false, is_manager: false, is_library_editor: false });
+const form = ref(fresh());
 const formRef = ref<Form | null>(null);
 const password = ref('');
 const pwDialog = ref(false);
+watch(pwDialog, () => (password.value = ''));
 const busy = ref(false);
 
 const EDITABLE: (keyof User)[] = ['username', 'email', 'phone', 'mobile', 'title_before', 'first_name', 'middle_name', 'last_name', 'title_after', 'is_active', 'is_superuser', 'is_manager', 'is_library_editor'];
 const pickEditable = (u: User): Form => Object.fromEntries(EDITABLE.map((k) => [k, u[k]])) as Form;
 
+/** Whose data the form has. While somebody leaves, the address is another one already. */
+let shown = '';
 /** The own username and email are changed in `SignInDetails`. */
 function changes(f: Partial<Form>): Partial<Form> {
-  if (!isOwn.value) return f;
+  if (shown !== auth.user?.id) return f;
   const { username: _username, email: _email, ...rest } = f;
   return rest;
 }
-const save = useAutoSave(formRef, async (f, before) => pickEditable(await api<User>('PATCH', `/api/v1/users/${userId.value}`, changes(changedOnly(f, before)))), { readonly: computed(() => !canManage.value) });
+const save = useAutoSave(formRef, async (f, before) => pickEditable(await api<User>('PATCH', `/api/v1/users/${shown}`, changes(changedOnly(f, before)))), { readonly: computed(() => !canManage.value) });
 
 /** Also after creating a user: the address changes then, but the page stays. */
 async function load(id: string) {
+  await save.flush();
+  if (id !== userId.value) return;
+  shown = id;
   formRef.value = null;
-  if (!id) return;
+  password.value = '';
+  if (!id) return void (form.value = fresh());
   try {
-    form.value = pickEditable(await api<User>('GET', `/api/v1/users/${id}`));
+    const user = await api<User>('GET', `/api/v1/users/${id}`);
+    if (id !== userId.value) return;
+    form.value = pickEditable(user);
     formRef.value = form.value;
     save.markClean();
   } catch (e) {
@@ -111,18 +121,17 @@ async function resetPassword() {
   if (done === undefined) return;
   toast.success('Password set');
   pwDialog.value = false;
-  password.value = '';
 }
 const credentials = ref<{ load: () => Promise<void> } | null>(null);
 async function resetMfa() {
-  try {
+  const done = await guarded(async () => {
     const methods = await api<{ id: string }[]>('GET', `/api/v1/users/${userId.value}/mfa`);
     for (const m of methods) await api('DELETE', `/api/v1/users/${userId.value}/mfa/${m.id}`);
-    await credentials.value?.load();
-    toast.success('Second factors removed');
-  } catch (e) {
-    toast.error(e);
-  }
+    return true;
+  });
+  if (!done) return;
+  await credentials.value?.load();
+  toast.success('Second factors removed');
 }
 async function remove() {
   try {

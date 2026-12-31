@@ -14,7 +14,7 @@
         placeholder="All events"
         persistent-placeholder
       />
-      <v-btn icon="mdi-refresh" variant="text" :loading="loading" aria-label="Refresh" @click="load(true)" />
+      <v-btn icon="mdi-refresh" variant="text" :loading="loading" aria-label="Refresh" @click="load" />
     </div>
     <p class="ax-meta mb-2" style="max-width: 72ch">
       Sign-ins, accounts, companies, engagements, agents, backups and settings: who did what, and when. Each entry is linked to the one before it, so a change made behind SIPHON's back shows.
@@ -61,7 +61,7 @@
     </v-table>
     <div v-if="!entries.length && !loading" class="ax-empty">{{ filter ? 'No matching events.' : 'No events recorded yet.' }}</div>
     <div class="text-center pa-3">
-      <v-btn v-if="next" variant="text" :loading="loading" @click="load(false)">Load more</v-btn>
+      <v-btn v-if="next" variant="text" :loading="loadingMore" @click="loadMore">Load more</v-btn>
     </div>
   </div>
 </template>
@@ -71,6 +71,7 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router';
 import { api } from '@/api/client';
 import type { UserShort } from '@/api/types';
+import { usePages } from '@/composables/pages';
 import { useToastStore } from '@/stores/toast';
 import { AUDIT_AREAS, auditArea, auditLabel, auditTone } from '@/util/auditEvents';
 import { dateTime, relative } from '@/util/format';
@@ -106,11 +107,9 @@ const labelOf = (key: string) => {
 const route = useRoute();
 const router = useRouter();
 const toast = useToastStore();
-const entries = ref<Entry[]>([]);
-const next = ref<string | null>(null);
-const loading = ref(false);
 const check = ref<{ ok: boolean; entries: number; first_bad: number | null } | null>(null);
 const filter = ref<string | null>(typeof route.query.type === 'string' && route.query.type ? route.query.type : null);
+const { items: entries, next, loading, loadingMore, reload, loadMore } = usePages<Entry>(() => '/api/v1/utils/auditlog', () => ({ type: filter.value ?? undefined }));
 
 // Grouped by area; an area entry shows every event of that area.
 const filterItems = computed(() =>
@@ -158,18 +157,12 @@ function details(d: Record<string, unknown> | null): [string, string][] {
   return Object.entries(d).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [labelOf(k), plain(v)]);
 }
 
-async function load(reset: boolean) {
-  loading.value = true;
+async function load() {
+  await reload();
   try {
-    const url = reset || !next.value ? `/api/v1/utils/auditlog${filter.value ? `?type=${encodeURIComponent(filter.value)}` : ''}` : next.value.replace(/^https?:\/\/[^/]+/, '');
-    const res = await api<{ next: string | null; results: Entry[] }>('GET', url);
-    entries.value = reset ? res.results : [...entries.value, ...res.results];
-    next.value = res.next;
-    if (reset) check.value = await api('GET', '/api/v1/utils/auditlog/verify');
+    check.value = await api('GET', '/api/v1/utils/auditlog/verify');
   } catch (e) {
     toast.error(e);
-  } finally {
-    loading.value = false;
   }
 }
 
@@ -177,7 +170,7 @@ watch(
   filter,
   (value) => {
     void router.replace({ query: { ...route.query, type: value || undefined } });
-    void load(true);
+    void load();
   },
   { immediate: true },
 );
