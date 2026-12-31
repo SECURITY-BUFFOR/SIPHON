@@ -144,4 +144,12 @@ test('the mailbox says what is wrong, and only operators change it', async ({ pa
   await expect(dialog).toContainText('Empty keeps the stored one.');
   await expect(dialog.getByLabel('Mail server')).toHaveCount(0);
   await checkPhone(operator);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  // Whoever hears nothing does not know whether SIPHON still reads it.
+  await operator.route('**/mailbox', (route) => (route.request().method() === 'DELETE' ? route.fulfill({ status: 409, json: { detail: 'The mailbox is being read.' } }) : route.fallback()));
+  await part(operator, 'Mailbox for reported emails').getByRole('button', { name: 'Remove' }).click();
+  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await expect(operator.getByText('The mailbox is being read.')).toBeVisible();
+  await expect(dialog).toContainText('Remove the mailbox?');
 });

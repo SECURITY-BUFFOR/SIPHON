@@ -6,7 +6,7 @@
     <v-select v-model="form.agent" label="Agent" :items="choices" item-title="title" item-value="value" :error-messages="errors.agent" />
     <v-text-field v-model="form.host" label="Host name" placeholder="portal.example.com" :hint="hostHint" persistent-hint :error-messages="errors.host" />
     <v-text-field v-model="form.port" label="Port" type="number" min="1" max="65535" :error-messages="errors.port" />
-    <v-switch v-model="form.https" label="HTTPS" density="compact" :error-messages="errors.https" />
+    <v-switch v-model="form.https" label="HTTPS" density="compact" :error-messages="errors.https" @update:model-value="usualPort" />
     <template v-if="form.https">
       <p v-if="issued" class="ax-meta">
         <span>This address still has a certificate from SIPHON. Browsers warn about it until they trust SIPHON's authority. To replace it, choose the files of another one.</span>{{ ' ' }}
@@ -96,12 +96,10 @@ watch(open, async (now) => {
   }
 });
 // The usual port goes with the switch; one that somebody chose stays.
-watch(
-  () => form.value.https,
-  (https) => {
-    if (form.value.port === (https ? '80' : '443')) form.value.port = https ? '443' : '80';
-  },
-);
+function usualPort() {
+  const { https, port } = form.value;
+  if (port === (https ? '80' : '443')) form.value.port = https ? '443' : '80';
+}
 
 async function save() {
   const { agent, host, port, https, test_scenario } = form.value;

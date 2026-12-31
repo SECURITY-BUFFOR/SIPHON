@@ -1,4 +1,4 @@
-import { checkPhone, choose, day, enableAdmin, engagementState as state, expect, login, newAccounts, newCompany, pdf, running, test, slowDelete } from './helpers';
+import { api, checkPhone, choose, day, enableAdmin, engagementState as state, expect, login, newAccounts, newCompany, pdf, quietAgent, running, test, slowDelete } from './helpers';
 
 test('an operator changes the engagement header, takes it off and puts it back', async ({ page, newPage }) => {
   const { company, operator, viewer } = await newAccounts(newPage);
@@ -269,8 +269,43 @@ test('only an administrator deletes an engagement, by typing its name', async ({
   await page.getByRole('button', { name: 'Delete engagement' }).click();
   const confirm = page.getByRole('button', { name: 'Delete', exact: true });
   await expect(confirm).toBeDisabled();
-  await page.getByLabel(/^Type .* to confirm$/).fill('Staff test');
+  const typed = page.getByLabel(/^Type .* to confirm$/);
+  await typed.fill('Staff test');
+  // Whoever thinks better of it has to type it again.
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Delete engagement' }).click();
+  await expect(typed).toHaveValue('');
+  await expect(confirm).toBeDisabled();
+  await typed.fill('Staff test');
   await confirm.click();
   await expect(page).toHaveURL(new RegExp(`/companies/${company.id}/engagements$`));
   await expect(page.getByText('No engagements yet.')).toBeVisible();
+});
+
+test('a web address keeps its port when somebody only looks at it', async ({ page, newPage }) => {
+  const { admin, company, operator } = await newAccounts(newPage);
+  const agent = await quietAgent(admin);
+  await login(page, operator.username, operator.password);
+  const engagement = await running(page, company);
+  await api(page, 'POST', `/api/v1${engagement}/addresses`, { agent: agent.id, host: 'portal.example.com', port: 443, https: false });
+  await page.goto(engagement);
+  const dialog = page.getByRole('dialog');
+  const port = dialog.getByLabel('Port');
+  const https = dialog.getByLabel('HTTPS');
+  await page.getByRole('row').filter({ hasText: 'portal.example.com' }).getByRole('button', { name: 'Change' }).click();
+  await expect(https).not.toBeChecked();
+  await expect(dialog.getByRole('combobox', { name: 'Agent' })).toHaveValue(new RegExp(agent.name));
+  await expect(port).toHaveValue('443');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  // The usual port goes with the switch, and one that somebody chose stays.
+  await page.getByRole('button', { name: 'Add address' }).click();
+  await expect(port).toHaveValue('443');
+  await https.uncheck();
+  await expect(port).toHaveValue('80');
+  await https.check();
+  await expect(port).toHaveValue('443');
+  await port.fill('8443');
+  await https.uncheck();
+  await expect(port).toHaveValue('8443');
 });

@@ -417,3 +417,26 @@ test('scenarios have tags, and the lists can be filtered by them', async ({ page
   await expect(page.getByText('Nothing fits.')).toBeVisible();
   expect(await api(ed, 'GET', '/api/v1/library/tags')).not.toContain('Board only');
 });
+
+test('a scenario comes to the library once, however often somebody presses Enter', async ({ page, newPage }) => {
+  const { admin, company } = await newAccounts(newPage);
+  const editor = await editorOf(admin, company);
+  await login(page, editor.username, editor.password);
+  const name = unique('Parcel');
+  await page.goto(await newScenario(page, company, name));
+  await more(page);
+  await command(page, 'Save to the library').click();
+  let sent = 0;
+  await page.route('**/copy', async (route) => {
+    sent++;
+    await page.waitForTimeout(500);
+    await route.continue();
+  });
+  const field = dialog(page).getByLabel('Name', { exact: true });
+  await dialog(page).getByLabel(/^I have looked/).check();
+  await field.press('Enter');
+  await field.press('Enter');
+  await expect(dialog(page)).toHaveCount(0);
+  expect(sent).toBe(1);
+  expect((await api(page, 'GET', '/api/v1/library')).filter((s: { name: string }) => s.name === name)).toHaveLength(1);
+});

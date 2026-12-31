@@ -129,6 +129,8 @@ async function send() {
   return api<Scenario>('POST', `${url.value}/copy`, { company: null, ...form.value, ...seen });
 }
 async function save() {
+  // Enter in a field works, too, also while the button waits for an answer.
+  if (busy.value) return;
   changed.value = '';
   const made = await submit(async () => {
     try {

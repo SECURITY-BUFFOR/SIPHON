@@ -137,3 +137,23 @@ test('a viewer sees lists and cannot change them', async ({ page, newPage }) => 
   await expect(page.getByRole('button', { name: 'Export' })).toBeVisible();
   await checkPhone(page);
 });
+
+test('a list is made once, however often somebody presses Enter', async ({ page, newPage }) => {
+  const { company, operator } = await newAccounts(newPage);
+  await login(page, operator.username, operator.password);
+  await page.route(`**/companies/${company.id}/lists`, async (route) => {
+    if (route.request().method() === 'POST') await page.waitForTimeout(500);
+    await route.continue();
+  });
+  await page.goto(`/companies/${company.id}/lists`);
+  await page.getByRole('button', { name: 'New list' }).click();
+  const name = dialog(page).getByLabel('Name');
+  await name.fill('All staff');
+  await name.press('Enter');
+  await name.press('Enter');
+  await expect(page).toHaveURL(/\/lists\/[^/]+$/);
+  await page.waitForTimeout(700);
+  expect(await api(page, 'GET', `/api/v1/companies/${company.id}/lists`)).toHaveLength(1);
+  // The path at the top begins with the companies, and so does the navigation.
+  await expect(page.locator('.v-navigation-drawer').getByRole('link', { name: 'Companies' })).toHaveClass(/v-list-item--active/);
+});
