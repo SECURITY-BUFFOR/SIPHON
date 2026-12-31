@@ -41,6 +41,10 @@ test('rows and columns of a table, also with cells over several columns', () => 
   // The width of a column stands in the cell that says it already.
   expect(widthOf(source(html), at('2'))).toBe(at('B'));
   expect(widthOf(source(html), at('1'))).toBe(at('A'));
+  // Whoever pulls at the edge of a cell over several columns pulls at the last of them.
+  expect(widthOf(source(html), at('Sum'))).toBe(at('B'));
+  const all = '<table><tr><td colspan="2">Sum</td><td>x</td></tr></table>';
+  expect(widthOf(source(all), all.indexOf('<td'))).toBe(all.indexOf('<td'));
 });
 
 test('something goes from the text to any place on the page, and back', () => {

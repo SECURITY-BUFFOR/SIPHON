@@ -51,6 +51,7 @@ pub fn build_router(ctx: AppContext) -> Router {
             ctx.clone(),
             headers::security_headers_middleware,
         ))
+        .layer(middleware::from_fn(query::name_host))
         .layer(middleware::from_fn(finish_changes))
         .layer(TraceLayer::new_for_http())
         .with_state(ctx)

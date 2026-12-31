@@ -467,3 +467,40 @@ async fn some_administrator_can_always_sign_in() {
     assert_eq!(admin.patch(settings, both).await.0, StatusCode::OK);
     assert_eq!(admin.delete(&link).await.0, StatusCode::NO_CONTENT);
 }
+
+/// Otherwise two people would know it, and nobody could tell what each of them did.
+#[tokio::test]
+async fn a_password_from_an_administrator_is_only_for_the_next_sign_in() {
+    let app = TestApp::new().await;
+    let (admin_name, admin_password) = app.user(true).await;
+    let mut admin = app.confirmed(&admin_name, &admin_password).await;
+    let enable = "/api/v1/users/self/admin/enable";
+    assert_eq!(admin.post(enable, json!({})).await.0, StatusCode::OK);
+    let id = async |name: &str| {
+        let user = UserService::by_username(&app.ctx, name).await;
+        user.unwrap().unwrap().id
+    };
+    let (name, _) = app.user(false).await;
+    let url = format!("/api/v1/users/{}/reset-password", id(&name).await);
+    let login = async |name: &str, password: &str| {
+        let account = json!({"username": name, "password": password});
+        let answer = app.client().post("/api/v1/auth/login", account).await;
+        answer.1["status"].clone()
+    };
+    let new = json!({"password": "From-An-Admin-1!"});
+    let (status, v) = admin.post(&url, new).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let asked = login(&name, "From-An-Admin-1!").await;
+    assert_eq!(asked, "password-change-required");
+
+    // Programs can say something else.
+    let new = json!({"password": "From-An-Admin-2!", "must_change_password": false});
+    assert_eq!(admin.post(&url, new).await.0, StatusCode::OK);
+    assert_eq!(login(&name, "From-An-Admin-2!").await, "success");
+    // An own one is not known to anybody else.
+    let url = format!("/api/v1/users/{}/reset-password", id(&admin_name).await);
+    let new = json!({"password": "My-Own-New-One-3!"});
+    let (status, v) = admin.post(&url, new).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(login(&admin_name, "My-Own-New-One-3!").await, "success");
+}

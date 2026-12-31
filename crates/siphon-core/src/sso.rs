@@ -13,7 +13,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::{Map, Value, json};
 use siphon_db::users::SignInWays;
 
-use crate::login::Outcome;
+use crate::login::{Outcome, Proof};
 use crate::session::OIDC_LOGIN_KEY;
 use crate::{ApiError, AppContext, SessionData};
 
@@ -21,6 +21,7 @@ use crate::{ApiError, AppContext, SessionData};
 pub const REMOTE_USER: &str = "remoteuser";
 /// Time allowed between starting an OIDC sign-in and the provider's answer.
 const OIDC_PENDING_MINUTES: i64 = 15;
+const CLOCKS_DIFFER_SECONDS: i64 = 30;
 
 /// One configured OIDC provider.
 #[derive(Clone, Debug)]
@@ -246,6 +247,22 @@ fn check_id_token(
     Ok(())
 }
 
+/// What the provider says about when somebody signed in there. It was asked at `started` to let
+/// them do it again, but the browser carried that question and could leave it out.
+fn proof(claims: &Map<String, Value>, started: DateTime<Utc>) -> Result<Proof, ApiError> {
+    let Some(at) = claims.get("auth_time").and_then(Value::as_f64) else {
+        return Ok(Proof::Unknown);
+    };
+    // The clocks can differ a little.
+    if at as i64 >= started.timestamp() - CLOCKS_DIFFER_SECONDS {
+        return Ok(Proof::Now);
+    }
+    Err(ApiError::permission_denied(
+        "The identity provider did not ask you to sign in again, so nobody knows whether it is \
+         really you now. Try again.",
+    ))
+}
+
 /// Finish an OIDC sign-in with the `code` and `state` the provider sent back.
 pub async fn oidc_complete(
     ctx: &AppContext,
@@ -322,6 +339,11 @@ pub async fn oidc_complete(
         &field("nonce"),
     )
     .map_err(|what| provider_error("id_token", what))?;
+    let proof = if reauth {
+        proof(&claims, started)?
+    } else {
+        Proof::NotAsked
+    };
     // Claims missing from the ID token may come from the userinfo endpoint.
     if let (Some(url), Some(access)) = (
         meta["userinfo_endpoint"].as_str(),
@@ -372,7 +394,7 @@ pub async fn oidc_complete(
             "Confirm your identity with the account you are signed in with.",
         ));
     }
-    crate::login::with_external_identity(ctx, session, user, &p.id).await
+    crate::login::with_external_identity(ctx, session, user, &p.id, proof).await
 }
 
 /// Sign in from the reverse proxy's header (`REMOTE_USER_AUTH_HEADER`).
@@ -393,7 +415,9 @@ pub async fn remote_user_login(
     let user = crate::identities::find_user(ctx, REMOTE_USER, name)
         .await?
         .ok_or_else(|| ApiError::auth_failed("No account is linked to this identity."))?;
-    crate::login::with_external_identity(ctx, session, user, REMOTE_USER).await
+    // The proxy says the same in every request, whoever sits there.
+    let proof = Proof::Unknown;
+    crate::login::with_external_identity(ctx, session, user, REMOTE_USER, proof).await
 }
 
 /// Name of the request header for the remote-user sign-in.

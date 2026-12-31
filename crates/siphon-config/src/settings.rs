@@ -344,7 +344,10 @@ impl Settings {
 
     /// Host header allowed? Supports exact names and leading-dot wildcards (`.example.com`).
     pub fn host_allowed(&self, host: &str) -> bool {
-        let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+        // The address of IPv6 has colons of its own: `[::1]:8100`.
+        let end = host.find(']').map_or(0, |at| at + 1);
+        let end = host[end..].find(':').map_or(host.len(), |at| end + at);
+        let host = host[..end].to_ascii_lowercase();
         self.allowed_hosts.iter().any(|h| {
             let h = h.to_ascii_lowercase();
             h == "*" || h == host || (h.starts_with('.') && (host.ends_with(&h) || host == h[1..]))
@@ -404,6 +407,34 @@ mod tests {
         assert_eq!(s.public_url().unwrap(), "https://siphon.example.com");
         s.configured_url = Some("https://localhost:8100".into());
         assert_eq!(s.public_url().unwrap(), "https://localhost:8100");
+    }
+
+    #[test]
+    fn hosts_are_allowed_with_and_without_a_port() {
+        let mut s = Settings::from_env().unwrap();
+        s.allowed_hosts = ["siphon.example.com", ".example.org", "[::1]"]
+            .map(String::from)
+            .into();
+        for host in [
+            "siphon.example.com",
+            "SIPHON.example.com:8100",
+            "a.example.org:443",
+            "example.org",
+            "[::1]",
+            "[::1]:8100",
+        ] {
+            assert!(s.host_allowed(host), "{host}");
+        }
+        for host in [
+            "example.com",
+            "badexample.org",
+            "[::2]:8100",
+            "[::1",
+            "[",
+            "",
+        ] {
+            assert!(!s.host_allowed(host), "{host}");
+        }
     }
 
     #[test]

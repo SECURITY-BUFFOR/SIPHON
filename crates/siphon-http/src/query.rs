@@ -1,8 +1,10 @@
 //! Query-string parsing with repeated keys (`?tag=a&tag=b`), pagination helpers and absolute URL building.
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
+use axum::middleware::Next;
+use axum::response::Response;
 use siphon_core::AppContext;
 use siphon_core::pagination::PageRequest;
 
@@ -48,20 +50,30 @@ impl<S: Send + Sync> FromRequestParts<S> for QueryParams {
     }
 }
 
+/// Under which name, and which port, this request reached the server. A reverse proxy says it in a
+/// header of its own if the operator said so.
+pub fn host<'a>(ctx: &AppContext, headers: &'a HeaderMap) -> Option<&'a str> {
+    let text = |name: HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
+    let forwarded = HeaderName::from_static("x-forwarded-host");
+    let forwarded = ctx.settings.use_x_forwarded_host.then(|| text(forwarded));
+    forwarded.flatten().or_else(|| text(header::HOST))
+}
+
+/// With HTTP/2 the name stands in the address of the request. This puts it where everything looks
+/// for it.
+pub async fn name_host(mut request: Request, next: Next) -> Response {
+    if !request.headers().contains_key(header::HOST)
+        && let Some(host) = request.uri().authority()
+        && let Ok(host) = HeaderValue::from_str(host.as_str())
+    {
+        request.headers_mut().insert(header::HOST, host);
+    }
+    next.run(request).await
+}
+
 /// `scheme://host` of the current request, honouring the reverse-proxy headers the operator enabled.
 pub fn base_url(ctx: &AppContext, headers: &HeaderMap) -> String {
-    let forwarded_host = ctx
-        .settings
-        .use_x_forwarded_host
-        .then(|| {
-            headers
-                .get("x-forwarded-host")
-                .and_then(|v| v.to_str().ok())
-        })
-        .flatten();
-    let host = forwarded_host
-        .or_else(|| headers.get(header::HOST).and_then(|v| v.to_str().ok()))
-        .unwrap_or("localhost");
+    let host = host(ctx, headers).unwrap_or("localhost");
     let proto = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())

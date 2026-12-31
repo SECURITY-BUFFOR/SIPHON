@@ -319,20 +319,22 @@ function designer(tell) {
 
   // ---- size ----
 
-  /** What says how wide the column of a cell is. */
+  /** What says how wide the last column of a cell is, where somebody pulls, and a cell that stands only there. */
   function columnOf(cell) {
     const table = cell.closest('table');
-    const before = [...cell.parentElement.cells].slice(0, cell.cellIndex).reduce((sum, c) => sum + c.colSpan, 0);
+    const last = (c) => [...c.parentElement.cells].slice(0, c.cellIndex + 1).reduce((sum, x) => sum + x.colSpan, -1);
+    const like = cell.colSpan === 1 ? cell : [...table.rows].flatMap((row) => [...row.cells]).find((c) => c.colSpan === 1 && last(c) === last(cell));
+    if (!like) return [cell, cell];
     if (!table.querySelector('colgroup')) table.prepend(document.createElement('colgroup'));
     const columns = table.querySelector('colgroup');
     const count = Math.max(...[...table.rows].map((row) => [...row.cells].reduce((sum, c) => sum + c.colSpan, 0)));
     while (columns.childElementCount < count) columns.append(document.createElement('col'));
-    return columns.children[before + cell.colSpan - 1];
+    return [columns.children[last(cell)], like];
   }
   function resize(e, side) {
     const [chosenOne] = chosen();
     if (!chosenOne || e.button) return;
-    const element = rules.paper && isCell(chosenOne) ? columnOf(chosenOne) : chosenOne;
+    const [element, like] = rules.paper && isCell(chosenOne) ? columnOf(chosenOne) : [chosenOne, chosenOne];
     e.preventDefault();
     e.target.setPointerCapture(e.pointerId);
     tell({ busy: true });
@@ -341,7 +343,7 @@ function designer(tell) {
     const sum = (...names) => (style.boxSizing === 'border-box' ? 0 : names.reduce((all, name) => all + parseFloat(style[name]), 0));
     sizing = {
       element, side, at: atOf(chosenOne), seen: chosenOne, x: e.clientX, y: e.clientY, before: element.getAttribute('style'), picture: element.localName === 'img',
-      width: box.width - sum('paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'),
+      width: like.getBoundingClientRect().width - sum('paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'),
       height: box.height - sum('paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'),
     };
   }

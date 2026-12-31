@@ -97,3 +97,98 @@ async fn password_guessing_is_limited() {
     let (other, opw) = app.user(false).await;
     assert_eq!(attempt(&app, &attacker, &other, &opw).await, StatusCode::OK);
 }
+
+/// A server behind a reverse proxy that reports the client address.
+async fn behind_a_proxy() -> TestApp {
+    TestApp::with(|s| s.use_x_forwarded_for = true).await
+}
+
+/// Whoever has one IPv6 connection can take another address for every try.
+#[tokio::test]
+async fn a_whole_ipv6_network_counts_as_one_client() {
+    let app = behind_a_proxy().await;
+    let (name, password) = app.user(false).await;
+    for n in 1..=10 {
+        let from = format!("2001:db8:77:1::{n}");
+        let status = attempt(&app, &from, &name, "wrong").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let same = attempt(&app, "2001:db8:77:1:ab::1", &name, &password).await;
+    assert_eq!(same, StatusCode::TOO_MANY_REQUESTS);
+    let other = attempt(&app, "2001:db8:77:2::1", &name, &password).await;
+    assert_eq!(other, StatusCode::OK);
+
+    // The same IPv4 address in two spellings.
+    for n in 0..10 {
+        let from = ["192.0.2.177", "::ffff:192.0.2.177"][n % 2];
+        let status = attempt(&app, from, &name, "wrong").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let same = attempt(&app, "192.0.2.177", &name, &password).await;
+    assert_eq!(same, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn proxies_can_add_the_port_of_the_client() {
+    let app = behind_a_proxy().await;
+    let (name, password) = app.user(false).await;
+    for (one, other) in [
+        ("203.0.113.177", "203.0.113.178"),
+        ("[2001:db8:78:1::1]", "[2001:db8:78:2::1]"),
+    ] {
+        for port in 50_000..50_010 {
+            let status = attempt(&app, &format!("{one}:{port}"), &name, "wrong").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{one}");
+        }
+        let same = attempt(&app, one, &name, &password).await;
+        assert_eq!(same, StatusCode::TOO_MANY_REQUESTS, "{one}");
+        // Not everybody behind the proxy is meant.
+        let other = attempt(&app, &format!("{other}:443"), &name, &password).await;
+        assert_eq!(other, StatusCode::OK, "{one}");
+    }
+}
+
+/// Every try takes a while and a lot of memory, whatever the name is.
+#[tokio::test]
+async fn one_client_cannot_try_out_any_number_of_names() {
+    let app = behind_a_proxy().await;
+    let (name, password) = app.user(false).await;
+    let from = "198.51.100.77";
+    // Right passwords do not count: a whole company can have one address.
+    for _ in 0..5 {
+        assert_eq!(attempt(&app, from, &name, &password).await, StatusCode::OK);
+    }
+    let names: Vec<String> = (0..200).map(|n| format!("nobody-{n}")).collect();
+    for some in names.chunks(20) {
+        let tries = some.iter().map(|name| attempt(&app, from, name, "x"));
+        for status in futures_util::future::join_all(tries).await {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+    }
+    let more = attempt(&app, from, "nobody-else", "x").await;
+    assert_eq!(more, StatusCode::TOO_MANY_REQUESTS);
+    let other = attempt(&app, "198.51.100.78", &name, &password).await;
+    assert_eq!(other, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn one_client_cannot_ask_for_any_number_of_new_passwords() {
+    let app = behind_a_proxy().await;
+    app.ctx
+        .config
+        .set_db_values([("FORGOT_PASSWORD_ENABLED", json!(true))]);
+    let ask = async |from: &str, n: usize| {
+        let body = json!({"email": format!("nobody-{n}@example.com")});
+        let header = [("x-forwarded-for", from)];
+        let mut client = app.client();
+        let url = "/api/v1/auth/forgot-password";
+        let answer = client.call(Method::POST, url, Some(body), &header);
+        answer.await.0
+    };
+    for n in 0..20 {
+        assert_eq!(ask("198.51.100.87", n).await, StatusCode::OK);
+    }
+    let more = ask("198.51.100.87", 20).await;
+    assert_eq!(more, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(ask("198.51.100.88", 21).await, StatusCode::OK);
+}

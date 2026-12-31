@@ -246,6 +246,28 @@ test('texts, buttons and tables look as somebody wants', async ({ page, newPage 
   expect(await html()).toMatch(/<td style="width: (49|50)(\.\d)?mm">Item<\/td>/);
 });
 
+test('a cell over several columns makes the last of them wider', async ({ page, newPage }) => {
+  const table = '<table>\n<tr><th>Description</th><th style="width: 30mm">Quantity</th><th style="width: 40mm">Amount</th></tr>\n<tr><td colspan="2">Total</td><td>10</td></tr>\n</table>';
+  const { email } = await designer(page, newPage, `<h1>Invoice</h1>\n${LINK}\n${table}`);
+  const cell = (name: string) => frame(page).getByRole(name === 'Total' ? 'cell' : 'columnheader', { name });
+  const width = async (name: string) => (await on(page, cell(name))).width;
+  const second = await width('Quantity');
+  await select(page, cell('Total'));
+  const box = await still(cell('Total'));
+  await page.mouse.move(box.x + box.width, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width + 10 * MM, box.y + box.height / 2, { steps: 5 });
+  // Already while somebody pulls, and afterwards.
+  await expect.poll(() => width('Quantity')).toBeCloseTo(second + 10, 0);
+  await page.mouse.up();
+  await expect.poll(() => width('Quantity')).toBeCloseTo(second + 10, 0);
+  await save(page);
+  const html = (await saved(page, email)).html as string;
+  expect(html).toContain('<th>Description</th>');
+  expect(html).toMatch(/<th style="width: (39|40)(\.\d+)?mm">Quantity<\/th>/);
+  expect(html).toContain('<td colspan="2">Total</td>');
+});
+
 test('blocks, pictures and pages come to an attachment', async ({ page, newPage }) => {
   const { email, scenario } = await designer(page, newPage, `<h1>Card</h1>\n${LINK}`);
   const html = async () => {

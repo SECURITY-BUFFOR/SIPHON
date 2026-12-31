@@ -114,8 +114,8 @@ pub fn available(ctx: &AppContext) -> bool {
 }
 
 /// Handle a forgot-password request. Always answers the same way whether or not an account
-/// exists; mails are sent in the background.
-pub async fn request(ctx: &AppContext, email: &str) -> Result<(), ApiError> {
+/// exists; mails are sent in the background. `client` is the address of whoever asks.
+pub async fn request(ctx: &AppContext, email: &str, client: &str) -> Result<(), ApiError> {
     if !ctx.config.get_bool("FORGOT_PASSWORD_ENABLED") {
         return Err(ApiError::permission_denied(
             "Password reset by email is disabled on this instance.",
@@ -125,6 +125,7 @@ pub async fn request(ctx: &AppContext, email: &str) -> Result<(), ApiError> {
     if email.is_empty() || !email.contains('@') {
         return Err(ApiError::field("email", "Enter a valid email address."));
     }
+    throttle::attempt(ctx, &throttle::RESET_CLIENT, &throttle::client(client)).await?;
     throttle::attempt(ctx, &throttle::RESET_EMAIL, email).await?;
     if !available(ctx) {
         tracing::warn!(

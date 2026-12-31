@@ -18,7 +18,7 @@
           <template #activator="{ props: p }"><v-btn v-bind="p" variant="outlined" prepend-icon="mdi-key">Reset password</v-btn></template>
           <v-card>
             <v-card-title>Reset password</v-card-title>
-            <v-card-text><v-text-field v-model="password" label="New password" type="password" autofocus /></v-card-text>
+            <v-card-text><v-text-field v-model="password" label="New password" type="password" autofocus :hint="isOwn ? '' : 'They choose another one when they sign in.'" persistent-hint /></v-card-text>
             <v-card-actions><v-spacer /><v-btn variant="text" @click="pwDialog = false">Cancel</v-btn><v-btn color="primary" :disabled="!password" @click="resetPassword">Set</v-btn></v-card-actions>
           </v-card>
         </v-dialog>

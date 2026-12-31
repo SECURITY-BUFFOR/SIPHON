@@ -8,7 +8,7 @@ use futures_util::{SinkExt, StreamExt};
 use siphon_core::agents;
 use siphon_protocol::identity::{Nonce, Purpose, SigningKey, VerifyingKey, handshake};
 use siphon_protocol::message::{AgentMessage, PROTOCOL, ServerMessage};
-use siphon_protocol::state::WantedState;
+use siphon_protocol::state::{SignedState, WantedState};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -149,6 +149,11 @@ impl Scripted {
     pub async fn listen_for(&mut self, time: Duration) {
         let read = async { while let Some(Ok(_)) = self.socket.next().await {} };
         let _ = tokio::time::timeout(time, read).await;
+    }
+
+    /// Checks a state as an agent does it.
+    pub fn open_state(&self, state: SignedState, agent: Uuid) -> WantedState {
+        state.open(&self.server, agent).unwrap()
     }
 
     /// The next state, checked as an agent does it.

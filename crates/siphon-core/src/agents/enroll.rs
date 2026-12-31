@@ -130,7 +130,8 @@ pub async fn enroll(
     from: &str,
     request: Enrollment,
 ) -> Result<Enrolled, ApiError> {
-    throttle::attempt(ctx, &throttle::ENROLL, from).await?;
+    let client = throttle::client(from);
+    throttle::attempt(ctx, &throttle::ENROLL, &client).await?;
     let version: String = request.version.chars().take(40).collect();
     let key = request.public_key.as_bytes();
     let (agent, first) = db::enroll(&ctx.db.pool, &hash(&request.code), key, &version, from)
@@ -138,7 +139,7 @@ pub async fn enroll(
         .ok_or_else(|| {
             ApiError::bad_request("This code is not valid any more. Get a new one in SIPHON.")
         })?;
-    throttle::clear(ctx, &throttle::ENROLL, from).await;
+    throttle::clear(ctx, &throttle::ENROLL, &client).await;
     if first {
         let details = json!({"address": from, "version": version});
         let who = Some(subject(&agent));

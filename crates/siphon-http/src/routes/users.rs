@@ -172,8 +172,10 @@ pub async fn reset_password(
 ) -> ApiResult<Json<Value>> {
     let target = path_user(&ctx, &auth, &id).await?;
     let password = required_str(&body, "password")?;
-    let must_change = optional_bool(&body, "must_change_password")?.unwrap_or(false);
-    if target.id == auth.user.id {
+    let is_own = target.id == auth.user.id;
+    // Otherwise two people would know it from now on.
+    let must_change = optional_bool(&body, "must_change_password")?.unwrap_or(!is_own);
+    if is_own {
         // The same rule as for `change-password`.
         require_confirmed_identity(&ctx, &auth, &session).await?;
     }

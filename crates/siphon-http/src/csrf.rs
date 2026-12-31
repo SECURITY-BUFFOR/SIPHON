@@ -12,6 +12,7 @@ use cookie::{Cookie, SameSite};
 use siphon_core::{ApiError, AppContext};
 
 use crate::error::HttpError;
+use crate::query::host;
 use crate::session::{cookie_value, set_cookie};
 
 pub const CSRF_COOKIE: &str = "siphon_csrf";
@@ -66,21 +67,14 @@ fn origin_allowed(ctx: &AppContext, headers: &http::HeaderMap) -> bool {
     if origin == "null" {
         return false;
     }
+    let Some((_, from)) = origin.split_once("://") else {
+        return false;
+    };
     if ctx.settings.allowed_hosts_wildcard() {
-        // Same-origin check against the Host header.
-        let host = headers
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        return origin
-            .split("://")
-            .nth(1)
-            .is_some_and(|h| h.eq_ignore_ascii_case(host));
+        // Then it must be the name under which this request came.
+        return host(ctx, headers).is_some_and(|host| from.eq_ignore_ascii_case(host));
     }
-    origin
-        .split("://")
-        .nth(1)
-        .is_some_and(|h| ctx.settings.host_allowed(h))
+    ctx.settings.host_allowed(from)
 }
 
 pub async fn csrf_middleware(State(ctx): State<AppContext>, req: Request, next: Next) -> Response {

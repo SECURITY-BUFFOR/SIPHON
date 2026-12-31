@@ -83,11 +83,12 @@ export function setHead(source: Source, { at, rows, row, cell }: InTable, on: bo
   const change = { edits: steps.edits(), at };
   return row === null ? change : select(source, change, at, row, cell);
 }
-/** The cell that says how wide a column is: the first one that does, or the uppermost. */
+/** The cell that says how wide a column is: the first one that does, or the uppermost. Whoever pulls at a cell over several columns pulls at the last of them. */
 export function widthOf(source: Source, at: number): number {
   const table = tableAt(source, at);
   if (!table || table.row === null || table.cell === null) return at;
-  const column = columnOf(table.rows[table.row].cells, table.cell);
+  const { cells } = table.rows[table.row];
+  const column = columnOf(cells, table.cell) + cells[table.cell].span - 1;
   const all = table.rows.map(({ cells }) => inColumn(cells, column)).filter((c) => c?.span === 1);
   return (all.find((c) => /(^|;)\s*width\s*:/i.test(c!.style)) ?? all[0])?.at ?? at;
 }

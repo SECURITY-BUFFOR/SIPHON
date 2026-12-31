@@ -135,6 +135,10 @@ impl Drop for Blocked {
 
 /// A scenario with one picture, and that picture.
 async fn scenario_with_picture(w: &World, operator: &mut Client) -> (String, PathBuf) {
+    scenario_with(w, operator, b"PNG").await
+}
+
+async fn scenario_with(w: &World, operator: &mut Client, picture: &[u8]) -> (String, PathBuf) {
     let scenarios = format!("/api/v1/companies/{}/scenarios", w.company);
     let body = json!({"name": "Pictures"});
     let (_, s) = operator.post(&scenarios, body).await;
@@ -145,7 +149,7 @@ async fn scenario_with_picture(w: &World, operator: &mut Client) -> (String, Pat
     assert_eq!(status, StatusCode::CREATED, "{page}");
     let page = page["id"].as_str().unwrap();
     let files = format!("/api/v1/scenarios/{id}/stages/{page}/files?path=a.png");
-    let (status, v) = operator.upload(&files, "file", "a.png", b"PNG").await;
+    let (status, v) = operator.upload(&files, "file", "a.png", picture).await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let key: String = sqlx::query_scalar(
         "SELECT storage_key FROM stored_files f JOIN stage_files s ON s.file_id = f.id",
@@ -703,6 +707,87 @@ async fn a_stop_never_waits_for_pages() {
     assert!(serves(&state).contains(&(other, true)), "{state:?}");
     let campaign = state.campaigns.iter().find(|c| c.engagement == other);
     assert_eq!(campaign.unwrap().stages[0].slug, "one");
+}
+
+/// Another campaign with a large page, for an agent that connects afterwards.
+async fn large_page(w: &World) {
+    let mut operator = w.app.member(w.company, &["operator"]).await;
+    let (scenario, _) = scenario_with(w, &mut operator, &vec![7; 1_900_000]).await;
+    let other = w.app.engagement(w.company).await;
+    let addresses = format!("/api/v1/engagements/{other}/addresses");
+    let body = json!({"agent": w.agent, "host": "new.example.com", "port": 8444, "https": false, "test_scenario": scenario});
+    let (status, v) = operator.post(&addresses, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+}
+
+/// Asks for the largest page so many times. Nothing of it was read yet.
+async fn ask_for_much(w: &World, agent: &mut Scripted, times: usize) {
+    let state = agent.state(w.agent).await;
+    assert!(state.campaigns.iter().any(|c| c.serve));
+    let largest = state.blobs().max_by_key(|b| b.size).unwrap();
+    assert!(largest.size > 1_900_000, "{largest:?}");
+    let sha256 = vec![largest.sha256; times];
+    agent.say(&AgentMessage::NeedBlobs { sha256 }).await;
+}
+
+/// On a slow line it would take minutes until the pages are gone.
+#[tokio::test]
+async fn a_stop_overtakes_pages_that_are_on_their_way() {
+    let w = world().await;
+    large_page(&w).await;
+    let mut operator = w.app.member(w.company, &["operator"]).await;
+    let mut agent = w.connect().await;
+    ask_for_much(&w, &mut agent, 60).await;
+    let (status, v) = operator.post(&w.url("/stop"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let mut before = 0;
+    let state = loop {
+        match agent.hear().await {
+            Heard::Blob(_) => before += 1,
+            Heard::Message(ServerMessage::State(s)) => break agent.open_state(s, w.agent),
+            other => panic!("{other:?}"),
+        }
+    };
+    let stopped = state
+        .campaigns
+        .iter()
+        .find(|c| c.engagement == w.engagement);
+    assert!(!stopped.unwrap().serve);
+    // Some were on the line already.
+    assert!(before < 30, "{before}");
+
+    // It asks again for what it still needs, so nothing comes twice.
+    let asked = state.blobs().next().unwrap().sha256;
+    let sha256 = vec![asked];
+    agent.say(&AgentMessage::NeedBlobs { sha256 }).await;
+    let Heard::Blob(data) = agent.hear().await else {
+        panic!("no blob");
+    };
+    assert_eq!(Digest::of(&data), asked);
+}
+
+/// The server hears nothing while it sends, and whoever takes everything is not gone.
+#[tokio::test]
+async fn a_long_transfer_is_no_silence() {
+    let mut w = world().await;
+    // Before the agent connects: it answers no ping while it does not read.
+    large_page(&w).await;
+    let hub = Hub::new(Timing {
+        ping: Duration::from_millis(100),
+        silence: Duration::from_millis(1000),
+        ..Timing::default()
+    });
+    w.app.ctx.agents = Arc::new(hub);
+    w.server = w.app.listen().await;
+    let mut agent = w.connect().await;
+    ask_for_much(&w, &mut agent, 60).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for n in 0..60 {
+        let heard = agent.hear().await;
+        assert!(matches!(heard, Heard::Blob(_)), "{n} {heard:?}");
+    }
+    agent.listen_for(Duration::from_millis(300)).await;
+    assert!(w.app.ctx.agents.online(w.agent));
 }
 
 #[tokio::test]

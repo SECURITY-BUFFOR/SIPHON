@@ -101,11 +101,13 @@ async fn note_seen(session: &Session, heard: Instant) -> Result<(), ApiError> {
     session.seen(Utc::now() - heard.elapsed()).await
 }
 
-async fn tell_news(session: &mut Session, socket: &mut WebSocket) -> Result<(), Ended> {
-    for message in session.news().await? {
-        say(socket, &message).await?;
+/// Whether there was anything to tell.
+async fn tell_news(session: &mut Session, socket: &mut WebSocket) -> Result<bool, Ended> {
+    let news = session.news().await?;
+    for message in &news {
+        say(socket, message).await?;
     }
-    Ok(())
+    Ok(!news.is_empty())
 }
 
 async fn converse(
@@ -142,6 +144,16 @@ async fn converse(
                                 Answer::Message(m) => say(socket, &m).await?,
                                 Answer::Blob(data) => {
                                     send(socket, Message::Binary(Bytes::from_owner(data))).await?;
+                                    // Whoever takes everything is there, also without a word.
+                                    *heard = Instant::now();
+                                }
+                            }
+                            // A stop does not wait for the rest. The agent asks again for what it
+                            // still needs.
+                            if changes.has_changed().map_err(|_| Ended::Lost)? {
+                                changes.mark_unchanged();
+                                if tell_news(session, socket).await? {
+                                    break;
                                 }
                             }
                         }

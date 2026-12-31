@@ -72,11 +72,8 @@ export const useAuthStore = defineStore('auth', {
       await this.fetchSettings();
     },
     async logout() {
-      try {
-        await api('POST', '/api/v1/auth/logout', {});
-      } catch {
-        // ignore
-      }
+      // Whoever hears of an error is still signed in, and can try again.
+      await api('POST', '/api/v1/auth/logout', {});
       this.user = null;
       await this.fetchSettings();
     },

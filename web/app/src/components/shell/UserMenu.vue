@@ -40,8 +40,10 @@ import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
 import { uiSettings } from '@/stores/settings';
+import { useToastStore } from '@/stores/toast';
 
 const auth = useAuthStore();
+const toast = useToastStore();
 const router = useRouter();
 
 const displayName = computed(() => auth.user?.name || auth.user?.username || '');
@@ -52,7 +54,11 @@ const initials = computed(() => {
 });
 
 async function logout() {
-  await auth.logout();
+  try {
+    await auth.logout();
+  } catch (e) {
+    return void toast.error(e);
+  }
   await router.push({ name: 'login' });
 }
 </script>

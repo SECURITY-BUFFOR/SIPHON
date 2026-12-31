@@ -27,9 +27,25 @@ opened it, so such a campaign does not start with them. See
 
 ### Changed
 - The report design for AXIOM has fields for QR codes and attachments. Download the design and the plugin again to use them.
+- Whoever gets a new password from an administrator chooses another one when they sign in.
 
 ### Fixed
 - In saved files, "Opened the email" no longer says that it happened on the website at the end.
+- A stop reaches agents at once, also while they are loading large pages and pictures, and long transfers no longer end their
+  connection.
+- Uploads work behind a proxy that says the name in `X-Forwarded-Host`.
+- Addresses of clients are read from `X-Forwarded-For` also when the proxy adds a port.
+- When somebody cannot be signed out, SIPHON says so. When the database cannot be reached, it no longer says that nobody is
+  signed in.
+
+### Security
+- Sessions that ended stay ended, also when another request of theirs was still running.
+- Single sign-on confirms an identity only if the provider asked for it again. If the provider does not say so, or a proxy signs
+  people in, SIPHON asks for the password, or for the second factor. Accounts that have neither here can still confirm it this
+  way.
+- From one address, or one IPv6 network, 200 wrong passwords can be tried in 15 minutes over all accounts, and 20 forgotten
+  passwords reset in an hour. Many tries at once no longer hold up everything else on the server.
+- Links on other websites that start single sign-on no longer sign people out.
 
 ## [0.11.0] - 2026-12-30
 

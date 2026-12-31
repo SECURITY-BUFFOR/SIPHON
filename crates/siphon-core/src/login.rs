@@ -9,7 +9,8 @@
 //! only once [`AUTH_USER_KEY`] is set, so a half-finished sign-in never authenticates.
 //! Signing in again with the account that is already signed in is a *re-authentication*: it
 //! refreshes the time used by sensitive operations ([`require_recent_auth`]) and keeps the
-//! session. Single sign-on (OIDC, remote user) skips the local second factor.
+//! session. Single sign-on (OIDC, remote user) skips the local second factor when somebody signs
+//! in. It confirms an identity only as far as the provider asked for it ([`Proof`]).
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -123,7 +124,9 @@ pub async fn with_password(
             "Signing in with a password is disabled on this instance.",
         ));
     }
-    let (per_client, per_account) = throttle_subjects(username, client);
+    let network = throttle::client(client);
+    let (per_client, per_account) = throttle_subjects(username, &network);
+    throttle::attempt(ctx, &throttle::LOGIN_CLIENT, &network).await?;
     throttle::attempt(ctx, &throttle::LOGIN, &per_client).await?;
     throttle::attempt(ctx, &throttle::LOGIN_ACCOUNT, &per_account).await?;
 
@@ -152,11 +155,30 @@ pub async fn with_password(
         }
     };
     throttle::clear(ctx, &throttle::LOGIN, &per_client).await;
+    throttle::give_back(ctx, &throttle::LOGIN_CLIENT, &network).await;
     if check.needs_rehash {
         let new_hash = crate::password::hash_async(password.to_string()).await?;
         siphon_db::users::replace_hash(&ctx.db.pool, user.id, &new_hash).await?;
     }
-    begin_after_first_factor(ctx, session, user, "local", true).await
+    begin_after_first_factor(ctx, session, user, "local", Proof::Now).await
+}
+
+/// What a sign-in says about who sits there now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proof {
+    /// They showed a moment ago who they are.
+    Now,
+    /// They should have, and nobody says whether they did.
+    Unknown,
+    /// Nobody asked them. The provider remembers them from before.
+    NotAsked,
+}
+
+/// Whether the account has a password that it can sign in with.
+fn has_password(ctx: &AppContext, user: &User) -> bool {
+    ctx.config.get_bool("LOCAL_USER_AUTH_ENABLED")
+        && user.can_login_local
+        && user.password_hash.is_some()
 }
 
 /// After the first factor: start the second-factor step, the password step or finish.
@@ -165,8 +187,9 @@ async fn begin_after_first_factor(
     session: &mut SessionData,
     user: User,
     provider: &str,
-    local: bool,
+    proof: Proof,
 ) -> Result<Outcome, ApiError> {
+    let local = provider == "local";
     let reauth = session.user_id() == Some(user.id);
     if !reauth {
         // Another account (or none) was signed in to this session: start over.
@@ -191,6 +214,16 @@ async fn begin_after_first_factor(
             },
         );
         return Ok(Outcome::SecondFactorNeeded(methods));
+    }
+    if reauth && proof == Proof::NotAsked {
+        // They stay signed in, and that is all.
+        return Ok(Outcome::Done { first_login: None });
+    }
+    // Without a password, nothing better can be asked for here.
+    if reauth && proof == Proof::Unknown && has_password(ctx, &user) {
+        return Err(ApiError::permission_denied(
+            "Single sign-on does not say whether it is really you now. Enter your password.",
+        ));
     }
     after_second_factor(ctx, session, user, provider, reauth, local, false).await
 }
@@ -397,11 +430,12 @@ pub async fn with_external_identity(
     session: &mut SessionData,
     user: User,
     provider: &str,
+    proof: Proof,
 ) -> Result<Outcome, ApiError> {
     if !user.is_active {
         return Err(ApiError::auth_failed("The account is disabled."));
     }
-    begin_after_first_factor(ctx, session, user, provider, false).await
+    begin_after_first_factor(ctx, session, user, provider, proof).await
 }
 
 /// End the session.
