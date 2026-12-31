@@ -612,16 +612,17 @@ export class Source {
     if (this.places === PAPER && parent.tagName === 'body' && tag !== 'section' && !this.sheets().length) return this.places.takes('section', tag);
     return this.places.takes(parent.tagName, tag);
   }
-  /** The rows of a table, with their cells. */
-  rows(at: number): { at: number; cells: { at: number; tag: string; style: string; span: number }[] }[] {
+  /** The rows of a table, with their cells. `head`: where the head of the table is, if the row stands in it. */
+  rows(at: number): { at: number; head: number | null; cells: { at: number; tag: string; style: string; span: number }[] }[] {
     const own = (e: Element, tags: string[]) => e.childNodes.filter(isElement).filter((x) => tags.includes(x.tagName) && x.sourceCodeLocation?.startTag);
     const table = this.known.get(at);
     // The browser puts rows into a part of the table, also where that is not in the text.
     const parts = table?.childNodes.filter(isElement).filter((x) => ['tbody', 'thead', 'tfoot'].includes(x.tagName)) ?? [];
-    return parts.flatMap((part) => own(part, ['tr'])).map((tr) => ({
+    return parts.flatMap((part) => own(part, ['tr']).map((tr) => ({
       at: this.place(tr).from,
+      head: part.tagName === 'thead' && part.sourceCodeLocation?.startTag ? this.place(part).from : null,
       cells: own(tr, ['td', 'th']).map((c) => ({ at: this.place(c).from, tag: c.tagName, style: valueOf(c, 'style') ?? '', span: Math.max(1, Math.trunc(Number(valueOf(c, 'colspan'))) || 1) })),
-    }));
+    })));
   }
   /** Makes it an element of another kind, with everything that it has. */
   turnInto(at: number, tag: string): Change | null {

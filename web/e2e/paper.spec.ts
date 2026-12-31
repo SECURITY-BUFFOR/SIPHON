@@ -5,6 +5,7 @@ import { asButton, leadTo } from '../app/src/editor/link';
 import { freeAt, nudge, placeOf, placesFor, styleAround, toPlace, type Place } from '../app/src/editor/place';
 import { apply, Source, type Change } from '../app/src/editor/source';
 import { addColumn, addRow, hasHead, removeColumn, removeRow, setHead, tableAt, widthOf } from '../app/src/editor/table';
+import { fresh, paperOf, turned } from '../app/src/util/attachments';
 import { inUnit, millimetres, withUnit } from '../app/src/util/units';
 
 const source = (html: string) => new Source(html, PAPER);
@@ -45,6 +46,31 @@ test('rows and columns of a table, also with cells over several columns', () => 
   expect(widthOf(source(html), at('Sum'))).toBe(at('B'));
   const all = '<table><tr><td colspan="2">Sum</td><td>x</td></tr></table>';
   expect(widthOf(source(all), all.indexOf('<td'))).toBe(all.indexOf('<td'));
+});
+
+test('a new row has a heading where the one before it has one', () => {
+  const added = (html: string, text: string) => after(html, addRow(source(html), tableAt(source(html), html.lastIndexOf('<t', html.indexOf(`>${text}<`)))!));
+  const sums = '<table><tr><th>Total</th><td>5</td></tr></table>';
+  expect(added(sums, '5')).toBe('<table><tr><th>Total</th><td>5</td></tr><tr><th>Text</th><td>Text</td></tr></table>');
+  // A row of names is there once, also when nothing is below it yet.
+  const names = '<tr><th>A</th><th>B</th></tr>';
+  const row = '<tr><td>Text</td><td>Text</td></tr>';
+  expect(added(`<table>${names}</table>`, 'A')).toBe(`<table>${names}${row}</table>`);
+  // What is below the names is no part of them.
+  const first = '<tr><td>1</td><td>2</td></tr>';
+  expect(added(`<table><thead>${names}</thead><tbody>${first}</tbody></table>`, 'A')).toBe(`<table><thead>${names}</thead><tbody>${row}${first}</tbody></table>`);
+  expect(added(`<table>\n  <thead>${names}</thead>\n  <tbody>\n    ${first}\n  </tbody>\n</table>`, 'A')).toBe(`<table>\n  <thead>${names}</thead>\n  <tbody>\n    ${row}\n    ${first}\n  </tbody>\n</table>`);
+  expect(added(`<table><thead>${names}</thead></table>`, 'A')).toBe(`<table><thead>${names}</thead><tbody>${row}</tbody></table>`);
+});
+
+test('slides lie on their side, whatever the paper did before', () => {
+  const like = (kind: 'docx' | 'pptx', sideways: boolean) => ({ ...fresh(), kind, paper: { ...paperOf(kind), sideways } });
+  // `sideways` is about the usual way of a size, and that of slides is the other one.
+  expect(turned(like('docx', true), 'pptx').paper).toMatchObject({ size: 'wide', sideways: false });
+  expect(turned(like('docx', false), 'pptx').paper).toMatchObject({ size: 'wide', sideways: false });
+  expect(turned(like('pptx', true), 'docx').paper).toMatchObject({ size: 'a4', sideways: false });
+  // Between two kinds with the same paper nothing changes.
+  expect(turned(like('docx', true), 'pdf').paper).toMatchObject({ size: 'a4', sideways: true });
 });
 
 test('something goes from the text to any place on the page, and back', () => {

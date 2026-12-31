@@ -399,3 +399,54 @@ test('an operator sends the email of a scenario to themselves', async ({ page, n
   expect(mail.emails[0]).toContain('Hello Jan,');
   mail.close();
 });
+
+test('an invitation has only numbers that make a meeting', async ({ page, newPage }) => {
+  const { operator, company } = await newAccounts(newPage);
+  await largeWindow(page);
+  await login(page, operator.username, operator.password);
+  const scenario = await newScenario(page, company, 'Meeting');
+  await page.goto(scenario);
+  await button(page, 'Write an email').click();
+  await add(page);
+  const dialog = page.getByRole('dialog');
+  await pick(dialog.getByRole('combobox', { name: 'Kind of file' }), 'Calendar invitation');
+  const [days, minutes] = [dialog.getByLabel('Working days after the email'), dialog.getByLabel('Minutes')];
+  // What cannot be is changed at once, where somebody sees it.
+  await days.fill('-1');
+  await minutes.fill('2000');
+  await minutes.press('Tab');
+  await expect(days).toHaveValue('0');
+  await expect(minutes).toHaveValue('1440');
+  await minutes.fill('');
+  await days.fill('99');
+  await days.press('Tab');
+  await expect(days).toHaveValue('60');
+  await expect(minutes).toHaveValue('30');
+  // Also without leaving the field.
+  await minutes.fill('0.6');
+  await minutes.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await subject(page).fill('Please come');
+  await button(page, 'Save').click();
+  await expect(button(page, 'Save')).toBeDisabled();
+  expect((await api(page, 'GET', `/api/v1${scenario}/email`)).attachments).toMatchObject([{ kind: 'ics', days: 60, minutes: 1 }]);
+});
+
+test('whoever leaves with the keyboard is asked about what they are typing', async ({ page, newPage }) => {
+  const { operator, company } = await newAccounts(newPage);
+  await largeWindow(page);
+  await login(page, operator.username, operator.password);
+  const scenario = await newScenario(page, company, 'News');
+  await page.goto(scenario);
+  await button(page, 'Write an email').click();
+  await subject(page).fill('Old news');
+  await button(page, 'Save').click();
+  await expect(button(page, 'Save')).toBeDisabled();
+  await subject(page).fill('New news');
+  // The cursor is still in the field.
+  await page.goBack();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(page).toHaveURL(new RegExp(`${scenario}$`));
+  expect((await api(page, 'GET', `/api/v1${scenario}/email`)).subject).toBe('New news');
+});

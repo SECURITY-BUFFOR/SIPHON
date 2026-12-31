@@ -1071,7 +1071,11 @@ async function filesChanged(path: string | null) {
 const leaving = ref(false);
 let answer: (choice: 'stay' | 'leave' | 'save') => void = () => {};
 async function mayLeave(): Promise<boolean> {
-  if (!dirty.value || !canChange.value) return true;
+  if (!canChange.value) return true;
+  // With the keys of the browser, the cursor is still where somebody types.
+  leaveField();
+  design.take();
+  if (!dirty.value) return true;
   leaving.value = true;
   const choice = await new Promise<'stay' | 'leave' | 'save'>((resolve) => (answer = resolve));
   leaving.value = false;

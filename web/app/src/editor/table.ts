@@ -5,7 +5,7 @@ import { apply, type Change, type Source } from './source';
 
 export type Cell = { at: number; tag: string; style: string; span: number };
 /** Where something stands in its table. `cell` is null for a whole row or the table itself. */
-export type InTable = { at: number; rows: { at: number; cells: Cell[] }[]; row: number | null; cell: number | null };
+export type InTable = { at: number; rows: { at: number; head: number | null; cells: Cell[] }[]; row: number | null; cell: number | null };
 
 /** The table around this element. */
 export function tableAt(source: Source, at: number): InTable | null {
@@ -36,9 +36,19 @@ function select(source: Source, change: Change | null, at: number, row: number, 
 export function addRow(source: Source, { at, rows, row, cell }: InTable): Change | null {
   const own = rows[row ?? rows.length - 1];
   if (!own) return null;
-  const like = own.cells.every((c) => c.tag === 'th') ? (rows[rows.indexOf(own) + 1] ?? own) : own;
-  const cells = like.cells.map((c) => written(like === own && c.tag === 'th' ? { ...c, tag: 'td' } : c, 'Text', c.span > 1 ? ` colspan="${c.span}"` : ''));
-  return select(source, source.paste(own.at, 'tr', `<tr>${cells.join('')}</tr>`), at, rows.indexOf(own) + 1, cell);
+  const below = rows[rows.indexOf(own) + 1];
+  const names = own.cells.every((c) => c.tag === 'th');
+  const like = (names && below) || own;
+  const cells = like.cells.map((c) => written(names && like === own ? { ...c, tag: 'td' } : c, 'Text', c.span > 1 ? ` colspan="${c.span}"` : ''));
+  const text = `<tr>${cells.join('')}</tr>`;
+  const last = names && own.head !== null && below?.head !== own.head;
+  return select(source, last ? behindHead(source, own.head!, below?.at, text) : source.paste(own.at, 'tr', text), at, rows.indexOf(own) + 1, cell);
+}
+/** What is below the names stands behind the head of the table and not in it. `next`: the row that is there now. */
+function behindHead(source: Source, head: number, next: number | undefined, text: string): Change | null {
+  if (next === undefined) return source.paste(head, 'tbody', `<tbody>${text}</tbody>`);
+  const line = /\n[ \t]*$/.exec(source.html.slice(0, next))?.[0] ?? '';
+  return { edits: [{ from: next, to: next, insert: text + line }], at: next };
 }
 /** One more column behind the one of this cell. */
 export function addColumn(source: Source, { at, rows, row, cell }: InTable): Change | null {

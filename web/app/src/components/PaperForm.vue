@@ -1,7 +1,7 @@
 <template>
   <div class="paper">
     <h3 class="ax-h4">Paper</h3>
-    <v-select label="Size" :model-value="paper.size" :items="SIZES" v-bind="look" @update:model-value="(size: Paper['size']) => emit('change', { size })" />
+    <v-select label="Size" :model-value="paper.size" :items="SIZES" v-bind="look" @update:model-value="turn" />
     <v-btn-toggle :model-value="lies" mandatory density="compact" variant="outlined" divided role="group" aria-label="How the paper lies" @update:model-value="(on: boolean) => on !== lies && emit('change', { sideways: on !== isSlide })">
       <v-btn :value="false" size="small" prepend-icon="mdi-crop-portrait">Upright</v-btn>
       <v-btn :value="true" size="small" prepend-icon="mdi-crop-landscape">Sideways</v-btn>
@@ -23,7 +23,7 @@
 // What all pages of a file have in common.
 import { computed } from 'vue';
 import type { Paper } from '@/api/types';
-import { isSlide as liesAlready } from '@/util/attachments';
+import { isSlide as liesAlready, resized } from '@/util/attachments';
 
 const props = defineProps<{ paper: Paper }>();
 const emit = defineEmits<{ change: [change: Partial<Paper>] }>();
@@ -35,6 +35,10 @@ const SIZES: { value: Paper['size']; title: string }[] = [
 const FONTS: { value: Paper['font']; title: string }[] = [{ value: 'calibri', title: 'Calibri' }, { value: 'arial', title: 'Arial' }, { value: 'times', title: 'Times New Roman' }, { value: 'courier', title: 'Courier New' }];
 const isSlide = computed(() => liesAlready(props.paper));
 const lies = computed(() => props.paper.sideways !== isSlide.value);
+function turn(to: Paper['size']) {
+  const { size, sideways } = resized(props.paper, to);
+  emit('change', { size, sideways });
+}
 function size(what: 'margin' | 'text', e: Event, least: number, most: number) {
   const input = e.target as HTMLInputElement;
   const now = input.value.trim() === '' ? NaN : Math.round(Math.min(most, Math.max(least, Number(input.value))) * 10) / 10;

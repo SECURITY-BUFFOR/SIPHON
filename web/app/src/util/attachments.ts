@@ -57,6 +57,8 @@ export const paperOf = (kind: AttachmentKind): Paper => ({
 const UPRIGHT: Record<Paper['size'], [width: number, height: number]> = { a4: [210, 297], a5: [148, 210], letter: [215.9, 279.4], wide: [190.5, 338.7], slide: [190.5, 254] };
 /** Slides lie on their side already. */
 export const isSlide = ({ size }: Pick<Paper, 'size'>) => size === 'wide' || size === 'slide';
+/** Other sizes lie as they usually do: `sideways` means another thing for slides than for paper. */
+export const resized = (paper: Paper, size: Paper['size']): Paper => ({ ...paper, size, sideways: isSlide({ size }) === isSlide(paper) && paper.sideways });
 /** So many pixels its pages need on the screen, with what is around them. */
 export const roomFor = (paper: Paper) => Math.ceil(UPRIGHT[paper.size][paper.sideways !== isSlide(paper) ? 1 : 0] * (96 / 25.4)) + 64;
 /** The same file as another kind. Slides are larger than paper, and so is their text. */
@@ -64,8 +66,9 @@ export function turned<T extends Omit<Attachment, 'html'>>(a: T, kind: Attachmen
   const now = { ...a, kind };
   const { size, text } = paperOf(kind);
   const was = paperOf(a.kind);
-  const paper = size === was.size ? a.paper : { ...a.paper, ...(a.paper.size === was.size ? { size } : {}), ...(a.paper.text === was.text ? { text } : {}) };
-  return { ...now, paper, name: named(now) };
+  if (size === was.size) return { ...now, name: named(now) };
+  const paper = a.paper.size === was.size ? resized(a.paper, size) : a.paper;
+  return { ...now, paper: { ...paper, text: a.paper.text === was.text ? text : a.paper.text }, name: named(now) };
 }
 
 /** A new one, with words that somebody changes. */

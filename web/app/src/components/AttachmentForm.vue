@@ -29,9 +29,9 @@
       <v-text-field v-model="form.title" label="Heading" maxlength="200" hide-details />
       <v-textarea v-model="form.text" label="Text" rows="5" max-rows="14" auto-grow maxlength="20000" :hint="TEXT_HINT" persistent-hint />
       <div class="time">
-        <v-text-field v-model="form.days" label="Working days after the email" type="number" min="0" max="60" hide-details />
+        <v-text-field v-model="form.days" label="Working days after the email" type="number" min="0" max="60" hide-details @change="form = numbers(form)" />
         <v-text-field v-model="form.time" label="Begins at" type="time" hide-details />
-        <v-text-field v-model="form.minutes" label="Minutes" type="number" min="1" max="1440" hide-details />
+        <v-text-field v-model="form.minutes" label="Minutes" type="number" min="1" max="1440" hide-details @change="form = numbers(form)" />
       </div>
       <v-text-field v-model="form.button" label="Name of the link" maxlength="200" hint="Without a name the invitation shows the address." persistent-hint />
     </template>
@@ -104,7 +104,9 @@ async function upload(file: File) {
   await drop(had);
 }
 
-const numbers = ({ days, minutes, ...rest }: Attachment): Attachment => ({ ...rest, days: Number(days) || 0, minutes: Number(minutes) || 0 });
+/** Fields hand over texts, and the server takes only whole numbers that make a meeting. */
+const whole = (typed: unknown, least: number, most: number, usual: number) => (typed === '' ? usual : Math.min(most, Math.max(least, Math.round(Number(typed)) || 0)));
+const numbers = ({ days, minutes, ...rest }: Attachment): Attachment => ({ ...rest, days: whole(days, 0, 60, 1), minutes: whole(minutes, 1, 1440, 30) });
 /** Only what its kind has. */
 function clean(): Attachment {
   const a = numbers({ ...form.value, name: named(form.value) });

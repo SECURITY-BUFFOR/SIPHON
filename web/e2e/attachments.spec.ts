@@ -441,3 +441,20 @@ test('two people work on an email and its attachments', async ({ page, newPage }
   await page.goto(url);
   await page.getByRole('heading', { name: 'Page not found' }).waitFor();
 });
+
+test('another size of the paper does not turn its pages over', async ({ page, newPage }) => {
+  await designer(page, newPage, LINK);
+  await tab(page, 'Page');
+  const paper = part(page, /^Change the attachment/);
+  const lies = (how: 'Upright' | 'Sideways') => expect(paper.getByRole('button', { name: how })).toHaveClass(/v-btn--active/);
+  const size = (name: string) => pick(paper.getByRole('combobox', { name: 'Size' }), name);
+  await paper.getByRole('button', { name: 'Sideways' }).click();
+  await lies('Sideways');
+  await size('A5, 148 × 210 mm');
+  await lies('Sideways');
+  await size('Slide, 16:9');
+  await lies('Sideways');
+  await expect.poll(async () => Math.round((await still(sheet(page))).width / MM)).toBe(339);
+  await size('Slide, 4:3');
+  await lies('Sideways');
+});
