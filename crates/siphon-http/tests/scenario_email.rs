@@ -642,32 +642,82 @@ async fn files_that_nobody_saved_go_with_the_next_save() {
     assert_eq!(w.app.files_on_disk(), 2);
 }
 
-/// Each attachment has its own copy of a picture, and mail servers count all of them.
+/// Attachments that all show the picture `img/a.jpg`.
+fn with_picture(count: usize) -> Value {
+    let html = "<section><p>{{ link }}</p><img src=\"img/a.jpg\"></section>";
+    let all = (0..count).map(|n| {
+        json!({"id": Uuid::new_v4(), "kind": "docx", "name": format!("Rules {n}"), "html": html})
+    });
+    json!({"version": 1, "attachments": all.collect::<Vec<_>>()})
+}
+
+/// Pictures are in the attachments, and those can be changed without the email.
 #[tokio::test]
-async fn an_email_that_no_mail_server_takes_is_a_problem() {
+async fn an_email_stays_as_small_as_mail_servers_take_it() {
     let mut w = World::new(false).await;
     w.written().await;
+    let (status, v) = w.give("img/a.jpg", &jpeg(1_200_000)).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let (status, saved) = w.put(with_picture(5)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    let large = jpeg(1_900_000);
+    let (status, v) = w.give("img/a.jpg", &large).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let said = text(&v["file"][0]);
+    assert!(said.contains("13 MB") || said.contains("12."), "{said}");
+    assert!(said.contains("10 MB"), "{said}");
+    // Nobody sees this one.
+    let (status, v) = w.give("img/b.jpg", &large).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+
+    let page = "<p>Hi</p><img src=\"c.jpg\"><a href=\"https://a.example/\">Go</a>";
+    let data = zip(&[("index.html", page.as_bytes()), ("c.jpg", &large)]);
+    let (status, v) = w.import("a.zip", &data, Some(&json!(2))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert!(text(&v["detail"]).contains("10 MB"), "{v}");
+    let (_, now) = w.operator.get(&w.email()).await;
+    assert_eq!(
+        (&now["version"], &now["html"]),
+        (&saved["version"], &saved["html"])
+    );
+
+    // An email that grew in another way can be made smaller, step by step.
+    for sql in [
+        "DELETE FROM email_files WHERE path = 'img/a.jpg'",
+        "UPDATE email_files SET path = 'img/a.jpg'",
+    ] {
+        let pool = &w.app.ctx.db.pool;
+        siphon_db::sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    let (status, v) = w.give("img/a.jpg", &jpeg(1_800_000)).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+}
+
+/// Something that looks like a picture and does not get smaller in a ZIP.
+fn jpeg(size: usize) -> Vec<u8> {
     let mut seed = 1_u32;
     let noise = std::iter::repeat_with(|| {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (seed >> 24) as u8
     });
     let mut jpeg = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x03\xff\xd9".to_vec();
-    jpeg.extend(noise.take(1_900_000));
-    let (status, v) = w.give("img/a.jpg", &jpeg).await;
+    jpeg.extend(noise.take(size));
+    jpeg
+}
+
+/// Each attachment has its own copy of a picture, and mail servers count all of them.
+#[tokio::test]
+async fn an_email_that_no_mail_server_takes_is_a_problem() {
+    let mut w = World::new(false).await;
+    w.written().await;
+    let (status, v) = w.give("img/a.jpg", &jpeg(1_900_000)).await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
-    let with = |count: usize| {
-        let html = "<section><p>{{ link }}</p><img src=\"img/a.jpg\"></section>";
-        let all = (0..count).map(|n| {
-            json!({"id": Uuid::new_v4(), "kind": "docx", "name": format!("Rules {n}"), "html": html})
-        });
-        json!({"version": 1, "attachments": all.collect::<Vec<_>>()})
-    };
-    let (status, v) = w.put(with(5)).await;
+    let (status, v) = w.put(with_picture(5)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
     let said = text(&v["problems"][0]["text"]);
     assert!(said.contains("12.") && said.contains("10 MB"), "{said}");
-    let (status, v) = w.put(with(3)).await;
+    let (status, v) = w.put(with_picture(3)).await;
     assert_eq!(status, StatusCode::OK, "{v}");
 }
 

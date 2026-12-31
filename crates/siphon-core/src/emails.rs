@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::attachments::{self, Made, Reader, Ready};
 use crate::audit::{self, Event, Subject};
 use crate::blocks::{self, Around, For};
+use crate::companies::Company;
 use crate::files::{self, StoredFile};
 use crate::input::Input;
 use crate::page_files::{self, NewFile, Owner};
@@ -271,15 +272,79 @@ fn too_large(c: &EmailContent, files: &Files, brand: &Brand) -> Result<Option<Pr
     Ok((size > EMAIL_MAX).then(|| Problem {
         part: Part::Attachment,
         line: 0,
-        text: format!(
-            "With its attachments this email has {}, and many mail servers refuse more than {}. \
-             Each attachment has its own copy of every picture in it. Take some out, or make them \
-             smaller.",
-            megabytes(size),
-            megabytes(EMAIL_MAX)
-        ),
+        text: of_size(size),
         attachment: None,
     }))
+}
+
+fn of_size(size: usize) -> String {
+    format!(
+        "With its attachments this email has {}, and many mail servers refuse more than {}. Each \
+         attachment has its own copy of every picture in it. Take some out, or make them smaller.",
+        megabytes(size),
+        megabytes(EMAIL_MAX)
+    )
+}
+
+/// Why this email cannot go out as it is now. Its pictures and the logo of the company can change
+/// after somebody saved it.
+pub(crate) async fn grown(
+    ctx: &AppContext,
+    email: &Email,
+    company: &Company,
+) -> Result<Option<String>, ApiError> {
+    if email.content.attachments.is_empty() {
+        return Ok(None);
+    }
+    let (content, id) = (email.content.clone(), email.id);
+    let looked = async {
+        let files = page_files::read_all(ctx, Owner::Email(id)).await?;
+        let brand = scenarios::brand(ctx, company).await?;
+        aside(move || too_large(&content, &files, &brand)).await?
+    };
+    Ok(match looked.await {
+        Ok(problem) => problem.map(|p| p.text),
+        Err(e) => Some(format!("The email cannot be made. {}", e.message())),
+    })
+}
+
+/// A new file must not make the email too large. One that is too large already can become smaller
+/// step by step.
+async fn stays_small(
+    ctx: &AppContext,
+    place: &Place,
+    email: &Email,
+    new: &NewFile,
+) -> Result<(), ApiError> {
+    let Some(path) = pages::file_path(&new.address) else {
+        return Ok(());
+    };
+    if email.content.attachments.is_empty() {
+        return Ok(());
+    }
+    let mut files = page_files::read_all(ctx, Owner::Email(email.id)).await?;
+    let brand = place.brand(ctx).await?;
+    let (content, data) = (email.content.clone(), new.data.clone());
+    aside(move || {
+        let file = pages::file(&path, data);
+        let before = files.insert(path.clone(), file);
+        // What is wrong with the file itself is said when it is stored.
+        let Ok(size) = letter::size_of(&content, &files, &brand) else {
+            return Ok(());
+        };
+        if size <= EMAIL_MAX {
+            return Ok(());
+        }
+        match before {
+            Some(file) => files.insert(path, file),
+            None => files.remove(&path),
+        };
+        match letter::size_of(&content, &files, &brand) {
+            Ok(before) if size <= before => Ok(()),
+            _ => Err(ApiError::field("file", of_size(size))),
+        }
+    })
+    .await?
 }
 
 /// `{version, subject, html, text, attachments}`. Without a version it is the first email of the scenario, and
@@ -419,6 +484,12 @@ pub async fn import(
         }
     }
     check_agent(ctx, s, &new).await?;
+    let brand = place.brand(ctx).await?;
+    let (new, all) = aside(move || match too_large(&new, &all, &brand)? {
+        Some(problem) => Err(ApiError::bad_request(problem.text)),
+        None => Ok((new, all)),
+    })
+    .await??;
     let stored = page_files::store(ctx, place, &all).await?;
     let pool = &ctx.db.pool;
     let saved = match &old {
@@ -718,6 +789,7 @@ pub async fn put_file(
 ) -> Result<Value, ApiError> {
     scenarios::change(ctx, place, s).await?;
     let email = existing(ctx, s).await?;
+    stays_small(ctx, place, &email, &new).await?;
     let of = Owner::Email(email.id);
     let (path, file) = page_files::put(ctx, place, of, email.content.html, new).await?;
     let details = json!({"changed": ["files"], "file": path});

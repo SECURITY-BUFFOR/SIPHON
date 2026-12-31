@@ -482,6 +482,35 @@ async fn attachments_must_have_what_they_use() {
     only(&missing(&mut w).await, "email", &words);
 }
 
+/// The logo of the company is in the attachments, too, and somebody else changes it.
+#[tokio::test]
+async fn an_email_that_grew_too_large_is_in_the_way() {
+    let mut w = World::new().await;
+    let html = "<section><p>Rules</p><img src=\"a.jpg\"></section>";
+    let all = (0..5).map(|n| {
+        json!({"id": Uuid::new_v4(), "kind": "docx", "name": format!("Rules {n}"), "html": html})
+    });
+    let mut seed = 1_u32;
+    let noise = std::iter::repeat_with(|| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    });
+    let noise: Vec<u8> = noise.take(1_900_000).collect();
+    let head = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x03\xff\xd9";
+    for (path, size) in [("a.jpg", 1000), ("b.jpg", noise.len())] {
+        let url = format!("{}/email/files?path={path}", w.copy);
+        let picture = [&head[..], &noise[..size]].concat();
+        let (status, v) = w.operator.upload(&url, "file", path, &picture).await;
+        assert_eq!(status, StatusCode::CREATED, "{v}");
+    }
+    w.email(json!({"attachments": all.collect::<Vec<_>>()}))
+        .await;
+    assert_eq!(missing(&mut w).await, []);
+    w.sql("DELETE FROM email_files WHERE path = 'a.jpg'").await;
+    w.sql("UPDATE email_files SET path = 'a.jpg'").await;
+    only(&missing(&mut w).await, "email", &["10 MB", "smaller"]);
+}
+
 #[tokio::test]
 async fn phones_come_from_other_networks() {
     let mut w = World::new().await;

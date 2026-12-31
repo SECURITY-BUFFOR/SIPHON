@@ -670,6 +670,13 @@ pub(super) async fn examine(
             }
         }
     }
+    if let Some(email) = &email
+        && broken.is_empty()
+        && emails::missing(email).is_none()
+        && let Some(problem) = emails::grown(ctx, email, company).await?
+    {
+        broken.push(Check::missing("email", problem));
+    }
     let company = company.clone();
     let leave_out = c.settings.leave_out;
     let (stages, email, checks, all) = aside(move || {
