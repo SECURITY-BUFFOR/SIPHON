@@ -46,7 +46,6 @@ siphon-crypto.workspace = true
 siphon-db.workspace = true
 siphon-protocol.workspace = true
 subsetter.workspace = true
-subtle.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

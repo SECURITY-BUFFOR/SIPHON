@@ -152,7 +152,6 @@ details > * { box-sizing: border-box; }
 .list-row { cursor: pointer; }
 .muted { color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); }
 .saving-indicator { font-size: 12px; }
-.ax-divider-v { width: 1px; align-self: stretch; background: var(--ax-line); }
 
 // Severity: a solid field with the score in it, or a small square where there is no room.
 // The text colour (on-sev-*) follows each colour, also when an instance sets its own.
@@ -162,13 +161,6 @@ details > * { box-sizing: border-box; }
 }
 @each $level in critical, high, medium, low, info {
   .sev-bg-#{$level} { background: rgb(var(--v-theme-sev-#{$level})); color: rgb(var(--v-theme-on-sev-#{$level})); }
-}
-
-// Panel resize handle (shared by the workspace layouts)
-.ax-resizer {
-  width: 6px; margin: 0 -3px; flex-shrink: 0; cursor: col-resize; position: relative; z-index: 2;
-  &::after { content: ''; position: absolute; inset: 0 2px; background: transparent; transition: background 0.15s; }
-  &:hover::after, &.ax-resizer--active::after { background: rgb(var(--v-theme-primary)); }
 }
 
 // Data tables on pages: one framed block, row hover.

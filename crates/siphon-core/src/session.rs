@@ -56,24 +56,12 @@ impl SessionData {
         self.modified = true;
     }
 
-    /// Merge keys into an object-valued entry (creates it if missing).
-    pub fn merge_object(&mut self, key: &str, values: Map<String, Value>) {
-        let mut obj = self.get_object(key);
-        obj.extend(values);
-        self.set(key, Value::Object(obj));
-    }
-
     pub fn remove(&mut self, key: &str) -> Option<Value> {
         let v = self.data.remove(key);
         if v.is_some() {
             self.modified = true;
         }
         v
-    }
-
-    pub fn cycle_key(&mut self) {
-        self.cycle = true;
-        self.modified = true;
     }
 
     /// Drop all data and start a fresh key (Django `flush`).

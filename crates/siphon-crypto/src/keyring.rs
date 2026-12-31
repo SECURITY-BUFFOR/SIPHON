@@ -311,11 +311,6 @@ impl KeyRing {
         self.plaintext_fallback
     }
 
-    /// True when new data will be encrypted.
-    pub fn encrypts(&self) -> bool {
-        matches!(self.encryption_key(), Ok(Some(_)))
-    }
-
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
@@ -402,7 +397,6 @@ mod tests {
             let ring = KeyRing::from_env(v, None, true).unwrap();
             assert!(ring.is_empty());
             assert!(ring.encryption_key().unwrap().is_none());
-            assert!(!ring.encrypts());
         }
         let ring = KeyRing::from_env(None, None, false).unwrap();
         assert!(matches!(

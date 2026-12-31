@@ -79,17 +79,3 @@ pub fn base_url(ctx: &AppContext, headers: &HeaderMap) -> String {
     };
     format!("{scheme}://{host}")
 }
-
-/// Absolute URL of the current request (for pagination links).
-pub fn request_url(ctx: &AppContext, headers: &HeaderMap, uri: &axum::http::Uri) -> String {
-    let mut out = base_url(ctx, headers);
-    out.push_str(uri.path());
-    if !out.ends_with('/') {
-        out.push('/');
-    }
-    if let Some(q) = uri.query() {
-        out.push('?');
-        out.push_str(q);
-    }
-    out
-}

@@ -3796,7 +3796,6 @@ name = "siphon"
 version = "0.12.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "clap",
  "rpassword",
  "serde_json",
@@ -3919,7 +3918,6 @@ dependencies = [
  "siphon-db",
  "siphon-protocol",
  "subsetter",
- "subtle",
  "tar",
  "tempfile",
  "thiserror 2.0.23",
@@ -3992,7 +3990,6 @@ dependencies = [
  "http-body-util",
  "lettre",
  "mail-parser",
- "mime_guess",
  "rcgen",
  "reqwest",
  "rustls",
