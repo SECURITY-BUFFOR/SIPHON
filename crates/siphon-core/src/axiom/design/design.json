@@ -349,6 +349,26 @@
               "minimum": 0
             },
             {
+              "id": "scanned",
+              "type": "number",
+              "label": "Scanned a QR code",
+              "origin": "custom",
+              "default": null,
+              "required": false,
+              "help_text": "Empty if the email had none.",
+              "minimum": 0
+            },
+            {
+              "id": "attachment",
+              "type": "number",
+              "label": "Opened an attachment",
+              "origin": "custom",
+              "default": null,
+              "required": false,
+              "help_text": "Empty if the email had none.",
+              "minimum": 0
+            },
+            {
               "id": "answered",
               "type": "number",
               "label": "Sent answers",
@@ -482,6 +502,26 @@
                 "default": null,
                 "required": true,
                 "help_text": null,
+                "minimum": 0
+              },
+              {
+                "id": "scanned",
+                "type": "number",
+                "label": "Scanned a QR code",
+                "origin": "custom",
+                "default": null,
+                "required": false,
+                "help_text": "Empty if the email had none.",
+                "minimum": 0
+              },
+              {
+                "id": "attachment",
+                "type": "number",
+                "label": "Opened an attachment",
+                "origin": "custom",
+                "default": null,
+                "required": false,
+                "help_text": "Empty if the email had none.",
                 "minimum": 0
               },
               {
@@ -733,6 +773,17 @@
                 "id": "subject",
                 "type": "string",
                 "label": "Subject",
+                "origin": "custom",
+                "default": null,
+                "pattern": null,
+                "required": false,
+                "help_text": null,
+                "spellcheck": false
+              },
+              {
+                "id": "attachments",
+                "type": "string",
+                "label": "Attachments",
                 "origin": "custom",
                 "default": null,
                 "pattern": null,

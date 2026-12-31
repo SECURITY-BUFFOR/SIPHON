@@ -115,41 +115,19 @@ async fn files_and_qr_codes_have_numbers_of_their_own() {
         (&v["scanned"], &v["attachments"]),
         (&Value::Null, &json!([]))
     );
-    let (invoice, list) = (Uuid::new_v4(), Uuid::new_v4());
+    // A code that is only in a file is one, too.
     s.w.sql(&format!(
-        "UPDATE scenario_emails SET html = html || '<img src=\"{{{{ qrcode }}}}\">', attachments = \
-         '[{{\"id\": \"{invoice}\", \"kind\": \"docx\", \"name\": \"Invoice.docx\"}}, \
-           {{\"id\": \"{list}\", \"kind\": \"pdf\", \"name\": \"List.pdf\"}}]'"
+        "UPDATE scenario_emails SET attachments = '[{{\"id\": \"{}\", \"kind\": \"pdf\", \
+         \"name\": \"Plan.pdf\", \"qrcode\": true}}]'",
+        Uuid::new_v4()
     ))
     .await;
+    assert_eq!(s.numbers().await["scanned"], 0);
+
+    let (invoice, list) = s.with_files().await;
     let v = s.numbers().await;
     assert_eq!(v["scanned"], 0);
-
-    let phone = |did: Did| Did {
-        ip: "203.0.113.77".into(),
-        program: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 \
-                  (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
-            .into(),
-        ..did
-    };
-    let campaign = s.w.campaign_id();
-    s.arrives(&[
-        // Somebody at their desk, and then with their phone.
-        s.did("visited", 0, s.questions, 900),
-        phone(s.did("scanned", 0, campaign, 1000)),
-        phone(s.did("visited", 0, s.questions, 1001)),
-        s.did("attachment_opened", 1, invoice, 1100),
-        s.did("attachment_opened", 1, invoice, 1200),
-        s.did("attachment_followed", 1, invoice, 1210),
-        s.did("visited", 1, s.questions, 1211),
-        // The picture was not loaded, and still the file was open.
-        s.did("opened", 2, campaign, 1290),
-        phone(s.did("scanned", 2, list, 1300)),
-        phone(s.did("refused", 2, s.questions, 1301)),
-        // A gateway opens everything that comes with an email.
-        s.did("attachment_opened", 3, invoice, 4),
-    ])
-    .await;
+    s.files_are_opened(invoice, list).await;
     let v = s.numbers().await;
     // Whoever scanned the code in a file has it open, and scanned one.
     assert_eq!(v["scanned"], 2);

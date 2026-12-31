@@ -214,6 +214,8 @@
     <table class="bars">
         <template v-for="[label, count, kind] in [
             ['Received the email', people.sent, 'sent'],
+            ['Opened an attachment', people.attachment, 'extra'],
+            ['Scanned a QR code', people.scanned, 'extra'],
             ['Opened the link', people.clicked, 'step'],
             ['Sent answers', people.answered, 'extra'],
             ['Gave a password', people.gave, 'step'],
@@ -323,9 +325,10 @@
 
     <div v-for="(scenario, number) in report.siphon_scenarios ?? []" class="scenario">
         <h2 :id="'scenario-' + number" class="in-toc numbered">Scenario: {{ scenario.name }}</h2>
-        <table v-if="scenario.sender || scenario.subject || scenario.address || scenario.pages?.length" class="kv-table">
+        <table v-if="scenario.sender || scenario.subject || scenario.attachments || scenario.address || scenario.pages?.length" class="kv-table">
             <tr v-if="scenario.sender"><th>Sender</th><td>{{ scenario.sender }}</td></tr>
             <tr v-if="scenario.subject"><th>Subject</th><td>{{ scenario.subject }}</td></tr>
+            <tr v-if="scenario.attachments"><th>Attachments</th><td>{{ scenario.attachments }}</td></tr>
             <tr v-if="scenario.address"><th>Web address</th><td>{{ scenario.address }}</td></tr>
             <tr v-if="scenario.pages?.length"><th>Pages</th><td>{{ scenario.pages.map((page) => page.name).join(', ') }}</td></tr>
         </table>

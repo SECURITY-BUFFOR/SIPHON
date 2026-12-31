@@ -15,6 +15,7 @@ use super::{markdown, polish};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum About {
     Clicked,
+    Attachment,
     /// Passwords for one service. `None` when the page did not say for which.
     Service(Option<Uuid>),
     Codes,
@@ -29,6 +30,7 @@ impl About {
     pub fn tag(self) -> &'static str {
         match self {
             Self::Clicked => "clicked",
+            Self::Attachment => "attachment",
             Self::Service(_) => "service",
             Self::Codes => "codes",
             Self::Reuse => "reuse",
@@ -48,6 +50,7 @@ impl About {
         }
         let all = [
             Self::Clicked,
+            Self::Attachment,
             Self::Codes,
             Self::Reuse,
             Self::Short,
@@ -138,7 +141,7 @@ const fn only(tag: &'static str, name: &'static str, means: &'static str) -> Pla
     }
 }
 
-pub const PLACEHOLDERS: [Placeholder; 21] = [
+pub const PLACEHOLDERS: [Placeholder; 22] = [
     in_all("company", "Name of the company"),
     in_all("engagement", "Name of the engagement"),
     in_all(
@@ -168,6 +171,11 @@ pub const PLACEHOLDERS: [Placeholder; 21] = [
     in_all(
         "departments",
         "The numbers by department as a table. Small departments are put together",
+    ),
+    only(
+        "attachment",
+        "attachments",
+        "Names of the files that came with the emails",
     ),
     only("service", "service", "Name of the service"),
     only(
@@ -233,6 +241,8 @@ pub struct Texts {
 }
 
 pub(super) const PHISHING: &str = "https://attack.mitre.org/techniques/T1566/002/";
+pub(super) const ATTACHMENTS: &str = "https://attack.mitre.org/techniques/T1566/001/";
+pub(super) const HARMFUL_FILE: &str = "https://attack.mitre.org/techniques/T1204/002/";
 pub(super) const PHISHING_FOR_INFORMATION: &str = "https://attack.mitre.org/techniques/T1598/003/";
 pub(super) const VALID_ACCOUNTS: &str = "https://attack.mitre.org/techniques/T1078/";
 pub(super) const INTERCEPTION: &str = "https://attack.mitre.org/techniques/T1111/";
@@ -253,6 +263,16 @@ const CLICKED: Texts = Texts {
     impact: "Opening a link is often the first step of an attack. The page behind it can ask for passwords, offer a harmful file or use a weakness of the browser. It also tells the attacker who reads such emails and reacts to them.",
     recommendation: "- Show employees regularly what forged emails look like, with examples from this test. Do not single anybody out.\n- Refuse emails that use your own domains without permission (SPF, DKIM and DMARC), and mark emails that come from outside.\n- Check links at the moment when they are opened, and block domains that were registered only recently.\n- Give employees one easy way to report an email, such as a button in the mail program.",
     references: &[PHISHING, DEFENCE],
+};
+
+const ATTACHMENT: Texts = Texts {
+    title: "Employees opened the attachment of a forged email",
+    short_recommendation: "Check attachments before they are delivered, and show employees what the warnings of Office mean.",
+    summary: "%people% of %of% people (%share%) opened a file from an email that only seemed to come from a trusted sender.",
+    description: "As agreed with %company%, forged emails brought files. They were harmless, and only told that somebody had opened them:\n\n%attachments%\n\nA file was opened by %people% of %of% people. There can be more: Office shows files from emails in a protected view first, and as long as somebody stays in there, the file cannot tell anything. Programs that check attachments automatically are not counted.\n\n%table%",
+    impact: "An attacker can hide a harmful program in such a file, or a form that asks for a password. Whoever opens it and clicks the warnings away lets the attacker into their computer, and often from there into the network.",
+    recommendation: "- Hold back attachments that can run programs, and try out all others in a closed environment (sandbox) before they are delivered.\n- Keep macros in files from the internet blocked, and leave the protected view of Office switched on.\n- Show employees what the warnings of Office mean, and that no honest sender asks them to click these away.\n- Give employees one easy way to report an email, such as a button in the mail program.",
+    references: &[ATTACHMENTS, HARMFUL_FILE, DEFENCE],
 };
 
 const SERVICE: Texts = Texts {
@@ -322,6 +342,7 @@ pub fn of(about: About, language: Language) -> Texts {
     }
     match about {
         About::Clicked => CLICKED,
+        About::Attachment => ATTACHMENT,
         About::Service(Some(_)) => SERVICE,
         About::Service(None) => Texts {
             title: UNNAMED_SERVICE,
@@ -413,8 +434,9 @@ pub fn undecided(count: usize, language: Language) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [About; 8] = [
+    const ALL: [About; 9] = [
         About::Clicked,
+        About::Attachment,
         About::Service(Some(Uuid::nil())),
         About::Service(None),
         About::Codes,

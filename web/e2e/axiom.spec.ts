@@ -164,6 +164,9 @@ test('screenshots stay when a scenario is imported again', async () => {
   expect(keepOwn(more, before).list[0]).toMatchObject({ name: 'May, July', email_screenshot: 'e', pages: [{ screenshot: 's' }, { screenshot: 'a' }] });
   const renamed = [scenario('May', 'Other', [page('Log in'), page('Ask')])];
   expect(keepOwn(renamed, [before[1]])).toMatchObject({ list: [{ pages: [{ name: 'Log in', screenshot: 's' }, { screenshot: 'a' }] }], lost: [] });
+  // Files that somebody took out of the email are gone from there, too.
+  const [withFile, without] = ['Plan.pdf', ''].map((attachments) => scenario('May', 'Survey', [page('Ask')], { attachments }));
+  expect(keepOwn([without], [withFile]).list[0]).toMatchObject({ attachments: '' });
   // Another campaign never gets the pictures of this one.
   expect(keepOwn([scenario('August', 'Gift card', [page('Sign in')])], [before[1]])).toEqual({ list: [scenario('August', 'Gift card', [page('Sign in')])], lost: ['May'] });
   // A page that is gone is a loss only with a picture, and one at its place that asks for something else is another.

@@ -41,7 +41,7 @@ export function isSame(a, b) {
 }
 
 /** What SIPHON knows of a scenario and of its pages. Everything else in there is from somebody else. */
-const SENT = ['name', 'sender', 'subject', 'address', 'pages', 'end'];
+const SENT = ['name', 'sender', 'subject', 'attachments', 'address', 'pages', 'end'];
 const SENT_OF_PAGE = ['name', 'asks', 'fields', 'ways', 'goes_on'];
 
 const ownOf = (item, sent) => Object.fromEntries(Object.entries(item).filter(([key]) => !sent.includes(key)));

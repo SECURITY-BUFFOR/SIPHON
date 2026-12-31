@@ -305,6 +305,77 @@ async fn a_file_says_what_the_pages_say() {
     assert!(text.contains(&at.to_rfc3339()), "{text}");
 }
 
+#[tokio::test]
+async fn files_and_qr_codes_are_in_the_tables() {
+    let mut s = Sent::new().await;
+    let campaign = s.w.campaign.clone();
+    let says = |book: &Book, name: &str| {
+        let row = book.rows("Summary").iter().find(|r| r[0] == *name);
+        row.map(|r| number(&r[1]))
+    };
+    let columns = |book: &Book| -> Vec<String> {
+        let first = book.rows("People")[0].iter();
+        first.map(ToString::to_string).collect()
+    };
+    // Without them nobody is asked to understand a nought.
+    let before = excel(&mut s.viewer, &campaign).await;
+    for name in ["Scanned a QR code", "Opened an attachment"] {
+        assert_eq!(says(&before, name), None);
+        assert!(!columns(&before).iter().any(|c| c == name), "{name}");
+    }
+
+    let (invoice, list) = s.with_files().await;
+    s.files_are_opened(invoice, list).await;
+    let book = excel(&mut s.viewer, &campaign).await;
+    for (name, count) in [
+        ("Scanned a QR code", 2.0),
+        ("Opened an attachment", 2.0),
+        ("Opened “Invoice.docx”", 1.0),
+        ("Went on from “Invoice.docx”", 1.0),
+        ("Opened “List.pdf”", 1.0),
+        ("Went on from “List.pdf”", 1.0),
+        ("Visits by programs, not counted", 1.0),
+    ] {
+        assert_eq!(says(&book, name), Some(count), "{name}");
+    }
+    let people = book.table("People");
+    let did =
+        |column: &str| -> Vec<String> { people.iter().map(|p| p[column].to_string()).collect() };
+    let who = did("Email");
+    let place = |email: &str| who.iter().position(|e| e == email).unwrap();
+    let (anna, second, third) = (
+        place("anna@acme.com"),
+        place("p1@acme.com"),
+        place("p2@acme.com"),
+    );
+    let scanned = did("Scanned a QR code");
+    assert_eq!(
+        [&scanned[anna], &scanned[second], &scanned[third]],
+        ["yes", "", "yes"]
+    );
+    let opened = did("Opened an attachment");
+    assert_eq!(
+        [&opened[anna], &opened[second], &opened[third]],
+        ["", "Invoice.docx", "List.pdf"]
+    );
+
+    let events = book.table("Events");
+    let named = |what: &str| -> Vec<String> {
+        let found = events.iter().filter(|e| e["What"] == *what);
+        found.map(|e| e["Page"].to_string()).collect()
+    };
+    for (what, times) in [
+        ("Opened the email", 1),
+        ("Scanned the QR code", 1),
+        ("Opened the attachment “Invoice.docx”", 3),
+        ("Used the link in the attachment “Invoice.docx”", 1),
+        ("Scanned the QR code in the attachment “List.pdf”", 1),
+    ] {
+        // None of it happened on a page.
+        assert_eq!(named(what), vec![""; times], "{what}");
+    }
+}
+
 /// Typed in the browser as they are.
 const TYPED: [&str; 8] = [
     "example-text-1",

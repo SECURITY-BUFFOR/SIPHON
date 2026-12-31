@@ -35,6 +35,11 @@ pub struct Someone {
     /// The places of the campaigns in which they got an email.
     pub sent_in: Vec<usize>,
     pub clicked: bool,
+    pub scanned: bool,
+    /// They got an email that brought a file.
+    pub got_file: bool,
+    /// They opened one.
+    pub attachment: bool,
     pub answered: bool,
     pub code: bool,
     /// They got an email in a campaign whose reports are known.
@@ -92,6 +97,10 @@ pub struct One {
     pub ended: Option<NaiveDate>,
     pub sent: usize,
     pub clicked: usize,
+    /// `None` when there was no QR code.
+    pub scanned: Option<usize>,
+    /// `None` when there was no attachment.
+    pub attachment: Option<usize>,
     pub answered: usize,
     pub codes: usize,
     pub services: HashMap<Option<Uuid>, Given>,
@@ -126,6 +135,10 @@ struct Read {
     codes: HashSet<Uuid>,
     /// Pages with questions, and these.
     asking: Vec<(Uuid, Vec<String>)>,
+    scanned: Option<usize>,
+    attachment: Option<usize>,
+    /// The names of the attachments.
+    files: Vec<String>,
     attempts: Vec<AttemptRow>,
 }
 
@@ -136,6 +149,8 @@ pub struct Collected {
     pub campaigns: Vec<One>,
     /// What the forms asked for that somebody sent.
     pub questions: Vec<String>,
+    /// The names of all attachments, as somebody typed them.
+    pub files: Vec<String>,
 }
 
 impl Collected {
@@ -146,6 +161,9 @@ impl Collected {
             moments,
             codes,
             asking,
+            scanned,
+            attachment,
+            files,
             attempts,
         } = read;
         let last_password = moments.iter().filter_map(Moments::password).max();
@@ -164,6 +182,11 @@ impl Collected {
                 }
             }
         }
+        for file in files {
+            if !self.files.contains(&file) {
+                self.files.push(file);
+            }
+        }
         let day = |at: DateTime<Utc>| at.with_timezone(&zone).date_naive();
         let known = read_since || went.iter().any(|w| w.row.reported.is_some());
         let mut one = One {
@@ -172,6 +195,8 @@ impl Collected {
             ended: c.ended_at.map(day),
             sent: 0,
             clicked: 0,
+            scanned,
+            attachment,
             answered: 0,
             codes: 0,
             services: HashMap::new(),
@@ -207,6 +232,9 @@ impl Collected {
                 *all |= did;
                 *here += usize::from(did);
             }
+            someone.scanned |= w.row.scanned;
+            someone.got_file |= attachment.is_some() && did(Step::Sent);
+            someone.attachment |= w.opened_a_file();
             someone.heard |= known && did(Step::Sent);
             someone.reported |= reported;
             if let Some(count) = &mut one.reported {
@@ -329,6 +357,9 @@ pub async fn collect(
         });
         let read = Read {
             codes: codes(ctx, c.id, &pages.with_codes()).await?,
+            scanned: progress::scanned(&went, &pages),
+            attachment: progress::opened_a_file(&went, &pages),
+            files: pages.files().map(String::from).collect(),
             c,
             went,
             moments: moments.into_iter().map(Moments::from).collect(),

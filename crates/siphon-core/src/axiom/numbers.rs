@@ -20,6 +20,8 @@ pub struct Numbers {
 pub struct People {
     pub sent: usize,
     pub clicked: usize,
+    pub scanned: Option<usize>,
+    pub attachment: Option<usize>,
     pub answered: usize,
     pub codes: usize,
     pub gave: usize,
@@ -36,6 +38,8 @@ pub struct Campaign {
     pub ended: Option<NaiveDate>,
     pub sent: usize,
     pub clicked: usize,
+    pub scanned: Option<usize>,
+    pub attachment: Option<usize>,
     pub answered: usize,
     pub codes: usize,
     pub gave: usize,
@@ -67,6 +71,7 @@ pub struct Scenario {
     pub name: String,
     pub sender: String,
     pub subject: String,
+    pub attachments: String,
     pub address: String,
     pub pages: Vec<Page>,
     pub end: String,
@@ -152,6 +157,14 @@ const fn place(id: &'static str, means: &'static str) -> Part {
 
 const SENT: Part = number("sent", "People who were sent an email");
 const CLICKED: Part = number("clicked", "People who opened the link");
+const SCANNED: Part = number(
+    "scanned",
+    "People who scanned a QR code. Empty if there was none",
+);
+const ATTACHMENT: Part = number(
+    "attachment",
+    "People who opened an attachment. Empty if there was none",
+);
 const ANSWERED: Part = number("answered", "People who sent a form without a password");
 const CODES: Part = number("codes", "People who gave a one-time code");
 const GAVE: Part = number("gave", "People who gave a password");
@@ -167,6 +180,8 @@ pub const FIELDS: [Field; 5] = [
         parts: &[
             SENT,
             CLICKED,
+            SCANNED,
+            ATTACHMENT,
             ANSWERED,
             CODES,
             GAVE,
@@ -187,6 +202,8 @@ pub const FIELDS: [Field; 5] = [
             date("ended", "Its last day. Empty while it is running"),
             SENT,
             CLICKED,
+            SCANNED,
+            ATTACHMENT,
             ANSWERED,
             CODES,
             GAVE,
@@ -223,6 +240,7 @@ pub const FIELDS: [Field; 5] = [
                 "subject",
                 "Subject of the email. What was different for each person stands in brackets",
             ),
+            text("attachments", "Names of the files that came with the email"),
             text("address", "Web address of the pages"),
             place(
                 "email_screenshot",

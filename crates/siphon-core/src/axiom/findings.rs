@@ -78,6 +78,8 @@ struct Said<'a> {
     engagement: &'a str,
     services: &'a HashMap<Uuid, String>,
     scenarios: &'a [Scenario],
+    /// The names of the attachments, for nobody in particular.
+    files: &'a [String],
     language: Language,
 }
 
@@ -310,6 +312,30 @@ impl Said<'_> {
         }
     }
 
+    /// `None` when nobody opened one.
+    fn attachments(&self) -> Option<Counted> {
+        let did = |p: &Someone| p.attachment;
+        let (people, of) = (self.all.count(did), self.all.count(|p| p.got_file));
+        let what = self.words().opened_attachment;
+        let table = self.by_campaign(&[self.words().emails_sent, what], |c| {
+            let opened = c.attachment.map(|count| with_share(count, c.sent));
+            vec![c.sent.to_string(), opened.unwrap_or_else(|| "–".into())]
+        });
+        // Departments are counted with everybody, also with those whose email had none.
+        let with_files = |c: &One| c.attachment.is_some();
+        let departments = match self.all.campaigns.iter().all(with_files) {
+            true => self.departments(what, did),
+            false => None,
+        };
+        (people > 0).then(|| Counted {
+            people,
+            of,
+            line: format!("{people} of {of} people"),
+            table,
+            departments,
+        })
+    }
+
     fn reporting(&self) -> Counted {
         let people = self.all.count(|p| p.reported);
         let of = self.all.count(|p| p.heard);
@@ -468,6 +494,8 @@ impl Said<'_> {
             ended: c.ended,
             sent: c.sent,
             clicked: c.clicked,
+            scanned: c.scanned,
+            attachment: c.attachment,
             answered: c.answered,
             codes: c.codes,
             gave: c.gave,
@@ -484,10 +512,15 @@ impl Said<'_> {
             gave: g.gave,
         };
         let is_known = all.campaigns.iter().all(|c| c.reported.is_some());
+        let any = |of: fn(&One) -> bool| all.campaigns.iter().any(of);
+        let had_code = any(|c| c.scanned.is_some());
+        let had_file = any(|c| c.attachment.is_some());
         Numbers {
             siphon_people: People {
                 sent: all.count(Someone::was_sent),
                 clicked: all.count(|p| p.clicked),
+                scanned: had_code.then(|| all.count(|p| p.scanned)),
+                attachment: had_file.then(|| all.count(|p| p.attachment)),
                 answered: all.count(|p| p.answered),
                 codes: all.count(|p| p.code),
                 gave: given.gave,
@@ -523,9 +556,18 @@ impl Said<'_> {
             report: self.numbers(gave),
         };
         let clicked = self.counted(words.opened, |p| p.clicked, |c| c.clicked);
-        if clicked.people == 0 {
-            let text = "Nobody opened the link in an email, so there is nothing to report.";
-            offer.notes.push(text.into());
+        let files = self.attachments();
+        let nobody_clicked = clicked.people == 0;
+        if nobody_clicked {
+            let rest = if files.is_none() {
+                ", so there is nothing to report"
+            } else {
+                ""
+            };
+            let text = format!("Nobody opened the link in an email{rest}.");
+            offer.notes.push(text);
+        }
+        if nobody_clicked && files.is_none() {
             return offer;
         }
         let mut say = |about, counted: Counted, given, more: Vec<(&'static str, Filled)>| {
@@ -535,7 +577,18 @@ impl Said<'_> {
                 .findings
                 .push(self.finding(about, counted, given, values));
         };
-        say(About::Clicked, clicked, gave, vec![]);
+        if !nobody_clicked {
+            say(About::Clicked, clicked, gave, vec![]);
+        }
+        if let Some(counted) = files {
+            let names = Filled::names(self.files.iter().map(String::as_str));
+            say(
+                About::Attachment,
+                counted,
+                gave,
+                vec![("attachments", names)],
+            );
+        }
         for service in self.services_in_order() {
             let (counted, given) = self.passwords(service);
             let name = Filled::name(self.service(service));
@@ -706,12 +759,20 @@ pub async fn of(
         .map(|s| (s.id, s.fields.name))
         .collect();
     aside(move || {
+        let mut files: Vec<String> = Vec::new();
+        for name in &all.files {
+            let name = scenarios::filled(name, &access.company, language);
+            if !files.contains(&name) {
+                files.push(name);
+            }
+        }
         let said = Said {
             all: &all,
             company: access.company.name(),
             engagement: &e.name,
             services: &services,
             scenarios: &scenarios,
+            files: &files,
             language,
         };
         said.all()

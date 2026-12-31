@@ -139,6 +139,7 @@ impl Pages {
             let mut names = text::placeholders(&email.html).into_iter();
             has_code |= names.any(|(_, name)| name == text::QR_CODE);
             for a in email.attachments {
+                has_code |= a.qrcode;
                 if !files.iter().any(|(id, _)| *id == a.id) {
                     files.push((a.id, a.name));
                 }
@@ -156,6 +157,11 @@ impl Pages {
     pub fn file(&self, id: Uuid) -> &str {
         let file = self.files.iter().find(|(known, _)| *known == id);
         file.map_or(GONE, |(_, name)| name)
+    }
+
+    /// All attachments, by the names that somebody typed for them.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().map(|(_, name)| &**name)
     }
 
     pub fn name(&self, id: Uuid) -> &str {
@@ -324,6 +330,18 @@ impl Went {
     /// An attachment. Not all programs load the picture in it, so its link counts as well.
     pub fn opened_a_file(&self) -> bool {
         !self.row.files_opened.is_empty()
+    }
+
+    /// The names of the attachments that they opened.
+    pub fn files<'a>(&self, pages: &'a Pages) -> Vec<&'a str> {
+        let mut names: Vec<&str> = Vec::new();
+        for id in &self.row.files_opened {
+            let name = pages.file(*id);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
     }
 
     /// One real password is enough.
@@ -499,6 +517,18 @@ pub(crate) fn file_counts(all: &[Went], pages: &Pages) -> Vec<FileCount> {
     known.chain(gone).collect()
 }
 
+/// How many scanned a QR code. `None` for an email that never had one.
+pub(crate) fn scanned(all: &[Went], pages: &Pages) -> Option<usize> {
+    let count = all.iter().filter(|w| w.row.scanned).count();
+    (pages.has_code || count > 0).then_some(count)
+}
+
+/// How many opened an attachment. `None` for an email that never had one.
+pub(crate) fn opened_a_file(all: &[Went], pages: &Pages) -> Option<usize> {
+    let count = all.iter().filter(|w| w.opened_a_file()).count();
+    (!pages.files.is_empty() || count > 0).then_some(count)
+}
+
 fn numbers(all: &[Went], c: &Campaign, pages: &Pages, names: &HashMap<Uuid, String>) -> Value {
     let count = |of: &dyn Fn(&Went) -> bool| all.iter().filter(|w| of(w)).count();
     let steps = Step::all(c, pages)
@@ -512,8 +542,7 @@ fn numbers(all: &[Went], c: &Campaign, pages: &Pages, names: &HashMap<Uuid, Stri
         "reported": count(&|w| w.row.reported.is_some()),
         "passed_on": count(&|w| w.row.passed_on),
         "not_let_in": count(&|w| w.row.not_let_in),
-        // Only of an email that has or had one.
-        "scanned": Some(count(&|w| w.row.scanned)).filter(|n| pages.has_code || *n > 0),
+        "scanned": scanned(all, pages),
         "opened_a_file": count(&Went::opened_a_file),
         "attachments": file_counts(all, pages),
         "automatic": {

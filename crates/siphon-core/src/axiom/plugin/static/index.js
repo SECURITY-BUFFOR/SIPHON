@@ -9,7 +9,7 @@ const project = encodeURIComponent(new URLSearchParams(location.search).get('pro
 const page = document.getElementById('page');
 /** More than these are too many for one finding. */
 const CAMPAIGNS_MAX = 12;
-const TAGS = ['clicked', 'service', 'codes', 'reuse', 'short', 'data', 'reporting'].map((tag) => `siphon:${tag}`);
+const TAGS = ['clicked', 'attachment', 'service', 'codes', 'reuse', 'short', 'data', 'reporting'].map((tag) => `siphon:${tag}`);
 
 const status = (text) => el('p', { class: 'ax-status', role: 'status' }, text);
 const alert = (text) => el('p', { class: 'ax-status is-error', role: 'alert' }, text);

@@ -3,8 +3,8 @@
 
 use super::counting::Given;
 use super::texts::{
-    About, BRUTE_FORCE, DEFENCE, INTERCEPTION, PASSWORDS, PHISHING, PHISHING_FOR_INFORMATION,
-    RESISTANT_MFA, STUFFING, Texts, VALID_ACCOUNTS,
+    ATTACHMENTS, About, BRUTE_FORCE, DEFENCE, HARMFUL_FILE, INTERCEPTION, PASSWORDS, PHISHING,
+    PHISHING_FOR_INFORMATION, RESISTANT_MFA, STUFFING, Texts, VALID_ACCOUNTS,
 };
 
 const CLICKED: Texts = Texts {
@@ -15,6 +15,16 @@ const CLICKED: Texts = Texts {
     impact: "Otwarcie linku jest często pierwszym krokiem ataku. Strona, do której prowadzi, może poprosić o hasło, podsunąć szkodliwy plik albo wykorzystać słabość przeglądarki. Atakujący dowiaduje się też, kto czyta takie wiadomości i na nie reaguje.",
     recommendation: "- Regularnie pokazywać pracownikom, jak wyglądają fałszywe wiadomości, także na przykładach z tego testu. Nie wskazywać przy tym konkretnych osób.\n- Odrzucać wiadomości, które bez uprawnienia używają domen organizacji (SPF, DKIM i DMARC), i oznaczać wiadomości przychodzące z zewnątrz.\n- Sprawdzać linki w chwili ich otwarcia i blokować domeny zarejestrowane niedawno.\n- Dać pracownikom jeden prosty sposób zgłaszania wiadomości, na przykład przycisk w programie pocztowym.",
     references: &[PHISHING, DEFENCE],
+};
+
+const ATTACHMENT: Texts = Texts {
+    title: "Pracownicy otworzyli załącznik fałszywej wiadomości e-mail",
+    short_recommendation: "Sprawdzać załączniki przed dostarczeniem i pokazać pracownikom, co oznaczają ostrzeżenia pakietu Office.",
+    summary: "Liczba osób, które otworzyły plik z wiadomości tylko pozornie wysłanej przez zaufanego nadawcę: %people% z %of% (%share%).",
+    description: "Zgodnie z ustaleniami ze zleceniodawcą (%company%) do fałszywych wiadomości e-mail dołączono pliki. Były nieszkodliwe i tylko informowały o tym, że ktoś je otworzył:\n\n%attachments%\n\nLiczba osób, które otworzyły plik: %people% z %of%. Mogło ich być więcej: Office pokazuje pliki z wiadomości najpierw w widoku chronionym, a dopóki ktoś w nim pozostaje, plik nie może o niczym poinformować. Nie wliczono programów, które automatycznie sprawdzają załączniki.\n\n%table%",
+    impact: "W takim pliku atakujący może ukryć szkodliwy program albo formularz, który prosi o hasło. Kto otworzy plik i zamknie ostrzeżenia, wpuszcza atakującego do swojego komputera, a stamtąd często do całej sieci.",
+    recommendation: "- Zatrzymywać załączniki, które mogą uruchamiać programy, a pozostałe przed dostarczeniem sprawdzać w zamkniętym środowisku (sandbox).\n- Nadal blokować makra w plikach z internetu i nie wyłączać widoku chronionego w pakiecie Office.\n- Pokazać pracownikom, co oznaczają ostrzeżenia pakietu Office, oraz że żaden uczciwy nadawca nie prosi o ich zamknięcie.\n- Dać pracownikom jeden prosty sposób zgłaszania wiadomości, na przykład przycisk w programie pocztowym.",
+    references: &[ATTACHMENTS, HARMFUL_FILE, DEFENCE],
 };
 
 const SERVICE: Texts = Texts {
@@ -90,6 +100,7 @@ const REPORTING: Texts = Texts {
 pub fn of(about: About) -> Texts {
     match about {
         About::Clicked => CLICKED,
+        About::Attachment => ATTACHMENT,
         About::Service(Some(_)) => SERVICE,
         About::Service(None) => UNNAMED,
         About::Codes => CODES,

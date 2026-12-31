@@ -28,13 +28,13 @@ fn stands_for(name: &str, language: Language) -> Option<String> {
     Some(format!("[{}]", name.replace('_', " ")))
 }
 
-fn subject(typed: &str, company: &Company, language: Language) -> String {
-    let filled = text::fill_plain(typed, |name| match name {
+/// The subject of an email, or the name of a file, for nobody in particular.
+pub fn filled(typed: &str, company: &Company, language: Language) -> String {
+    text::fill_plain(typed, |name| match name {
         "company.name" => Some(company.fields.name.clone()),
         "company.support_address" => Some(company.fields.support_address.clone()),
         name => stands_for(name, language),
-    });
-    markdown::plain(&filled)
+    })
 }
 
 /// The pages that people can get to. Every number of a page is its place among these.
@@ -140,6 +140,10 @@ pub async fn read(
             (None, None) => None,
         };
         let email = siphon_db::emails::of(pool, c.scenario_id).await?;
+        let (subject, files) = email.map_or_else(Default::default, |e| {
+            let files = e.content.attachments.into_iter().map(|a| a.name);
+            (e.content.subject, files.collect::<Vec<_>>().join(", "))
+        });
         let scenario = siphon_db::scenarios::get(pool, c.scenario_id).await?;
         let redirect = scenario.and_then(|s| s.about.redirect_url);
         let stages = scenarios::stages(ctx, c.scenario_id).await?;
@@ -148,9 +152,8 @@ pub async fn read(
         all.push(Scenario {
             name: markdown::plain(&c.settings.name),
             sender: markdown::plain(&sender.unwrap_or_default()),
-            subject: email.map_or_else(String::new, |e| {
-                subject(&e.content.subject, company, language)
-            }),
+            subject: markdown::plain(&filled(&subject, company, language)),
+            attachments: markdown::plain(&filled(&files, company, language)),
             address: address.unwrap_or_default(),
             pages,
             end: end(redirect.as_deref(), language),
@@ -168,6 +171,7 @@ mod tests {
             name: name.into(),
             sender: String::new(),
             subject: subject.into(),
+            attachments: String::new(),
             address: String::new(),
             pages: Vec::new(),
             end: String::new(),

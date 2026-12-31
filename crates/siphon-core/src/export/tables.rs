@@ -33,6 +33,8 @@ pub(super) const CELLS_MAX: usize = 8_000_000;
 pub(super) const DAMAGED: &str = "(damaged, cannot be read)";
 /// Whom a row is about.
 pub(super) const WHO: [&str; 4] = ["Last name", "First name", "Email", "Department"];
+const SCANNED: &str = "Scanned a QR code";
+const OPENED_A_FILE: &str = "Opened an attachment";
 /// From where something was done.
 pub(super) const FROM: [&str; 4] = ["IP address", "Country", "Program", "User agent"];
 
@@ -275,6 +277,10 @@ impl Known {
         columns.extend(email.map(String::from));
         let shown = steps.iter().filter(|s| **s != Step::Sent);
         columns.extend(shown.clone().map(|s| s.title(pages)));
+        let has_code = progress::scanned(&self.all.went, pages).is_some();
+        let has_files = progress::opened_a_file(&self.all.went, pages).is_some();
+        columns.extend(has_code.then(|| SCANNED.into()));
+        columns.extend(has_files.then(|| OPENED_A_FILE.into()));
         let more = [
             "Reported",
             "Furthest page",
@@ -308,6 +314,8 @@ impl Known {
                 Step::Real => w.verdict().map_or(Cell::Empty, |v| Cell::text(v.text())),
                 step => Cell::yes(w.did(*step)),
             }));
+            cells.extend(has_code.then(|| Cell::yes(w.row.scanned)));
+            cells.extend(has_files.then(|| Cell::text(w.files(pages).join(", "))));
             let times = times.get(&w.row.id);
             cells.extend([
                 self.time_of(w.row.reported),
@@ -416,7 +424,16 @@ impl Known {
                 "active" => "Moved or typed",
                 "asked_again" => "The page asked again",
                 "finished" => "Reached the end",
+                "scanned" if e.stage == self.c.id => "Scanned the QR code",
+                "scanned" => "Scanned the QR code in the attachment",
+                "attachment_opened" => "Opened the attachment",
+                "attachment_followed" => "Used the link in the attachment",
                 other => other,
+            };
+            let of_file = what.ends_with("attachment");
+            let what = match of_file {
+                true => format!("{what} “{}”", self.all.pages.file(e.stage)),
+                false => what.into(),
             };
             let origin = self.origin(e.details.as_deref());
             let program = origin.as_ref().map_or("", |o| &o.user_agent);
@@ -431,9 +448,13 @@ impl Known {
                 _ => (text, Cell::Empty),
             };
             let [ip, country, program, user_agent] = from(origin.as_ref());
-            let page = Cell::text(self.all.pages.name(e.stage));
+            let page = match e.kind.as_str() {
+                "opened" | "scanned" => Cell::Empty,
+                _ if of_file => Cell::Empty,
+                _ => Cell::text(self.all.pages.name(e.stage)),
+            };
             let more = [page, note, not_counted, ip, country, program, user_agent];
-            all.push(line(e.participation, e.at, what, more));
+            all.push(line(e.participation, e.at, &what, more));
         }
         for e in &emails {
             let place = self.places.get(&e.participation);
@@ -555,6 +576,21 @@ fn summary(known: &Known, about: &About<'_>) -> Table {
         let title = step.title(&known.all.pages);
         add(&title, Cell::count(did), Cell::share(did, sent));
     }
+    let pages = &known.all.pages;
+    for (name, did) in [
+        (SCANNED, progress::scanned(all, pages)),
+        (OPENED_A_FILE, progress::opened_a_file(all, pages)),
+    ] {
+        if let Some(did) = did {
+            add(name, Cell::count(did), Cell::share(did, sent));
+        }
+    }
+    for file in progress::file_counts(all, pages) {
+        for (what, did) in [("Opened", file.opened), ("Went on from", file.followed)] {
+            let name = format!("{what} “{}”", file.name);
+            add(&name, Cell::count(did), Cell::share(did, sent));
+        }
+    }
     for (name, did) in [
         ("Reported the email", count(&|w| w.row.reported.is_some())),
         ("Reached the end", count(&progress::Went::finished)),
@@ -563,7 +599,8 @@ fn summary(known: &Known, about: &About<'_>) -> Table {
     ] {
         add(name, Cell::count(did), Cell::share(did, sent));
     }
-    let automatic = all.iter().map(|w| w.row.visits + w.row.pictures).sum();
+    let automatic = all.iter().map(|w| &w.row);
+    let automatic = automatic.map(|r| r.visits + r.pictures + r.files).sum();
     let forms = known.times.iter().map(|t| t.sent).sum();
     add("Forms sent, all together", Cell::Number(forms), Cell::Empty);
     add(

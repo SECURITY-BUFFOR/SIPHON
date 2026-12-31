@@ -387,7 +387,7 @@ async fn a_report_gets_the_numbers() {
     assert_eq!(
         report["siphon_people"],
         json!({"sent": 5, "clicked": 3, "answered": 2, "codes": 0, "gave": 1, "real": 0,
-            "unsure": 0, "to_decide": 1, "reported": null})
+            "unsure": 0, "to_decide": 1, "reported": null, "scanned": null, "attachment": null})
     );
     let campaigns = report["siphon_campaigns"].as_array().unwrap();
     assert_eq!(campaigns.len(), 2);
@@ -627,6 +627,82 @@ async fn codes_are_a_finding_of_their_own() {
     // A code is not an answer to a question.
     assert_eq!(keys(&offer), ["clicked", "codes"]);
     assert!(!offer.to_string().contains("123456"), "{offer}");
+}
+
+#[tokio::test]
+async fn attachments_are_a_finding_of_their_own() {
+    let mut a = Asked::new().await;
+    let (invoice, list) = a.s.with_files().await;
+    // It is known that nobody did it.
+    let nobody = a.offer().await;
+    let people = &nobody["report"]["siphon_people"];
+    assert_eq!([&people["scanned"], &people["attachment"]], [0, 0]);
+    assert_eq!(keys(&nobody), [""; 0]);
+
+    // Somebody who opens the file and does not go on from there.
+    let only = a.s.did("attachment_opened", 1, invoice, 1100);
+    a.s.arrives(&[only]).await;
+    let offer = a.offer().await;
+    assert_eq!(keys(&offer), ["attachment"]);
+    assert_eq!(line(&offer, "attachment"), "1 of 6 people");
+    assert!(note(&offer, "Nobody opened the link"), "{offer}");
+
+    a.s.files_are_opened(invoice, list).await;
+    a.s.w
+        .sql(
+            "UPDATE scenario_emails SET attachments = jsonb_set(attachments, '{1,name}', \
+              '\"List for {{ first_name }}.pdf\"')",
+        )
+        .await;
+    let offer = a.offer().await;
+    assert_eq!(keys(&offer), ["clicked", "attachment"]);
+    assert_eq!(line(&offer, "clicked"), "2 of 6 people");
+    assert_eq!(line(&offer, "attachment"), "2 of 6 people");
+    let found = finding(&offer, "attachment");
+    let text_of = said(found);
+    // Whose name it was in is nobody's business.
+    for name in ["Invoice.docx", r"List for \[first name\].pdf"] {
+        assert!(text_of.contains(name), "{text_of}");
+    }
+    let names = &found["values"]["attachments"]["text"];
+    assert_eq!(names, "Invoice.docx, List for [first name].pdf");
+    let report = &offer["report"];
+    for numbers in [&report["siphon_people"], &report["siphon_campaigns"][0]] {
+        assert_eq!([&numbers["scanned"], &numbers["attachment"]], [2, 2]);
+    }
+    let scenario = &report["siphon_scenarios"][0];
+    assert_eq!(
+        scenario["attachments"],
+        "Invoice.docx, List for [first name].pdf"
+    );
+    let polish = a.offer_in("pl").await;
+    let found = finding(&polish, "attachment");
+    assert_eq!(
+        found["title"],
+        "Pracownicy otworzyli załącznik fałszywej wiadomości e-mail"
+    );
+    assert!(said(found).contains(r"List for \[imię\].pdf"), "{found}");
+
+    // Whoever got an email without one had nothing to open.
+    let earlier = a.s.w.earlier("Parcel notice", 30).await;
+    a.s.w
+        .sql(&format!(
+            "DELETE FROM agent_events WHERE campaign_id = '{earlier}'"
+        ))
+        .await;
+    let gone = format!("DELETE FROM participations WHERE id = '{}'", a.s.people[5]);
+    a.s.w.sql(&gone).await;
+    let offer = a.offer().await;
+    let campaigns = &offer["report"]["siphon_campaigns"];
+    assert_eq!(campaigns[0]["attachment"], Value::Null);
+    assert_eq!(campaigns[1]["attachment"], 2);
+    assert_eq!(line(&offer, "attachment"), "2 of 5 people");
+    let table = text(&finding(&offer, "attachment")["values"]["table"]["markdown"]);
+    let first = table.lines().nth(2).unwrap();
+    assert!(
+        first.contains("Parcel notice") && first.contains("| – |"),
+        "{table}"
+    );
 }
 
 #[tokio::test]

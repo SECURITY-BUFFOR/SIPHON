@@ -135,6 +135,51 @@ impl Sent {
         password
     }
 
+    /// Puts a QR code into the email, and an invoice and a list with it.
+    pub async fn with_files(&self) -> (Uuid, Uuid) {
+        let (invoice, list) = (Uuid::new_v4(), Uuid::new_v4());
+        let sql = format!(
+            "UPDATE scenario_emails SET html = html || '<img src=\"{{{{ qrcode }}}}\">', \
+             attachments = '[{{\"id\": \"{invoice}\", \"kind\": \"docx\", \"name\": \"Invoice.docx\"}}, \
+                 {{\"id\": \"{list}\", \"kind\": \"pdf\", \"name\": \"List.pdf\"}}]' \
+             WHERE scenario_id IN (SELECT id FROM scenarios WHERE campaign_id = '{}')",
+            self.w.campaign_id()
+        );
+        self.w.sql(&sql).await;
+        (invoice, list)
+    }
+
+    /// p0 scans the code in the email, p1 opens the invoice and goes on from there, p2 scans the
+    /// code in the list, but is not let in, and a program opens the invoice of p3.
+    pub async fn files_are_opened(&self, invoice: Uuid, list: Uuid) {
+        let phone = |did: Did| Did {
+            ip: "203.0.113.77".into(),
+            program: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) \
+                      AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 \
+                      Safari/604.1"
+                .into(),
+            ..did
+        };
+        let campaign = self.w.campaign_id();
+        self.arrives(&[
+            // Somebody at their desk, and then with their phone.
+            self.did("visited", 0, self.questions, 900),
+            phone(self.did("scanned", 0, campaign, 1000)),
+            phone(self.did("visited", 0, self.questions, 1001)),
+            self.did("attachment_opened", 1, invoice, 1100),
+            self.did("attachment_opened", 1, invoice, 1200),
+            self.did("attachment_followed", 1, invoice, 1210),
+            self.did("visited", 1, self.questions, 1211),
+            // The picture was not loaded, and still the file was open.
+            self.did("opened", 2, campaign, 1290),
+            phone(self.did("scanned", 2, list, 1300)),
+            phone(self.did("refused", 2, self.questions, 1301)),
+            // A gateway opens everything that comes with an email.
+            self.did("attachment_opened", 3, invoice, 4),
+        ])
+        .await;
+    }
+
     /// So many more people whose email was sent.
     pub async fn crowd(&self, count: usize) -> Vec<Uuid> {
         let ctx = &self.w.app.ctx;
