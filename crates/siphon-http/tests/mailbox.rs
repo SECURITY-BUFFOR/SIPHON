@@ -951,10 +951,19 @@ async fn operators_set_it_up_and_nobody_sees_the_password() {
     kept.as_object_mut().unwrap().remove("password");
     let (status, _) = r.s.w.operator.put(&url, kept.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    kept["host"] = json!("imap.example.com");
-    let (status, v) = r.s.w.operator.put(&url, kept).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(v["password"][0].as_str().unwrap().contains("again"), "{v}");
+    let another = STANDARD.encode(Authority::new("Somebody else").pem);
+    for (field, value) in [
+        ("host", json!("imap.example.com")),
+        ("encryption", json!("none")),
+        ("port", json!(1430)),
+        ("authority_file", json!(another)),
+    ] {
+        let changed = r_fields(&kept, field, value);
+        let (status, v) = r.s.w.operator.put(&url, changed).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {v}");
+        let said = v["password"][0].as_str().unwrap();
+        assert!(said.contains("again"), "{field}: {v}");
+    }
 
     for (field, value) in [
         ("kind", json!("pop3")),
@@ -1115,6 +1124,13 @@ async fn microsoft_365_is_read_as_a_registered_app() {
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!((&v["kind"], &v["app"]), (&json!("microsoft"), &json!(APP)));
     assert!(!v.to_string().contains(SECRET), "{v}");
+    // Whoever has the key of another authority can say that they are Microsoft.
+    let another = STANDARD.encode(Authority::new("Somebody else").pem);
+    let mut kept = r_fields(&fields, "authority_file", json!(another));
+    kept.as_object_mut().unwrap().remove("secret");
+    let (status, v) = op.put(&url, kept).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert!(text(&v["secret"][0]).contains("again"), "{v}");
 
     r.inbox.arrives(Utc::now(), link(&r.token(0).await));
     r.inbox.opens_with("token-1");

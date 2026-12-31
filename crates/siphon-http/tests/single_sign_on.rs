@@ -24,6 +24,8 @@ const BEGIN: &str = "/api/v1/auth/login/oidc/corp/begin";
 struct Provider {
     url: String,
     claims: Arc<Mutex<Value>>,
+    /// What it says about everybody besides.
+    more: Arc<Mutex<Value>>,
 }
 
 impl Provider {
@@ -45,7 +47,8 @@ impl Provider {
             .route("/about", get(move || async move { Json(about) }))
             .route("/token", post(token));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        Self { url, claims }
+        let more = Arc::new(Mutex::new(json!({})));
+        Self { url, claims, more }
     }
 }
 
@@ -109,6 +112,9 @@ impl World {
         });
         if let Some(ago) = ago {
             claims["auth_time"] = json!(now - ago);
+        }
+        for (claim, value) in self.provider.more.lock().unwrap().as_object().unwrap() {
+            claims[claim] = value.clone();
         }
         *self.provider.claims.lock().unwrap() = claims;
         let state = &asked["state"];
@@ -202,6 +208,26 @@ async fn without_a_password_the_provider_is_all_there_is() {
     assert!(!is_confirmed(&mut client).await);
     assert_eq!(by_header(&mut client, &name).await.0, StatusCode::OK);
     assert!(is_confirmed(&mut client).await);
+}
+
+/// Anybody can say at some providers that an address is theirs.
+#[tokio::test]
+async fn an_address_that_is_not_verified_signs_nobody_in() {
+    let w = World::new().await;
+    let (name, _) = w.administrator(true).await;
+    for (says, expected) in [
+        (json!(false), StatusCode::UNAUTHORIZED),
+        (json!("false"), StatusCode::UNAUTHORIZED),
+        (json!(true), StatusCode::OK),
+        (json!("true"), StatusCode::OK),
+        // Many never say it. There is a setting for them.
+        (Value::Null, StatusCode::OK),
+    ] {
+        let mut client = w.app.client();
+        *w.provider.more.lock().unwrap() = json!({"email_verified": says});
+        let (status, v) = w.through(&mut client, "", &name, None).await;
+        assert_eq!(status, expected, "{says}: {v}");
+    }
 }
 
 /// The browser leaves the session out there, so a new one would take its place.

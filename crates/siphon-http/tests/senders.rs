@@ -152,10 +152,20 @@ async fn a_password_goes_in_and_never_comes_out() {
 #[tokio::test]
 async fn a_stored_password_does_not_go_to_another_server() {
     let mut w = World::new().await;
-    let (url, _) = w.sender(json!({})).await;
+    let (url, now) = w.sender(json!({})).await;
+    let authority = |name: &str| {
+        let file = STANDARD.encode(Authority::new(name).pem);
+        json!({"authority_file": file})
+    };
     for change in [
         json!({"host": "mail.elsewhere.com"}),
         json!({"encryption": "none"}),
+        // Another program on the same machine.
+        json!({"port": 2525}),
+        // With an authority of their own, somebody between the two can say that they are the
+        // server.
+        authority("Acme Root"),
+        authority("Somebody else"),
     ] {
         let (status, v) = w.operator.patch(&url, change.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{change}");
@@ -163,6 +173,14 @@ async fn a_stored_password_does_not_go_to_another_server() {
         let mut with = change;
         with["password"] = json!("Another one");
         let (status, v) = w.operator.patch(&url, with).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+    }
+    // Without an authority the well-known ones count, and nothing is easier than before.
+    for change in [
+        json!({"authority_file": null}),
+        json!({"encryption": now["encryption"], "host": "mail.elsewhere.com", "port": 2525}),
+    ] {
+        let (status, v) = w.operator.patch(&url, change).await;
         assert_eq!(status, StatusCode::OK, "{v}");
     }
 }
@@ -306,7 +324,7 @@ async fn a_certificate_must_be_known_and_for_this_server() {
     let file = STANDARD.encode(&authority.pem);
     let (status, v) = w
         .operator
-        .patch(&url, json!({"authority_file": file}))
+        .patch(&url, json!({"authority_file": file, "password": PASSWORD}))
         .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert!(w.check(&url).await.0);

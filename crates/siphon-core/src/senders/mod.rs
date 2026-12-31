@@ -118,8 +118,46 @@ pub(crate) fn authority_json(pem: &str) -> Option<Value> {
     }))
 }
 
+/// Where a password goes, and who may say that they are that server.
+pub(crate) struct Server<'a> {
+    pub host: &'a str,
+    pub port: i32,
+    pub encryption: &'a str,
+    pub authority: Option<&'a str>,
+}
+
+impl Server<'_> {
+    /// Whether a password that was stored for this server could get to somebody else at the new
+    /// one.
+    pub fn moves(&self, new: &Server<'_>) -> bool {
+        (self.host, self.port) != (new.host, new.port)
+            || (self.encryption != new.encryption && new.encryption == "none")
+            || trusts_another(self.authority, new.authority)
+    }
+}
+
+/// Whoever has the key of an authority can say that they are any server.
+pub(crate) fn trusts_another(old: Option<&str>, new: Option<&str>) -> bool {
+    new.is_some() && new != old
+}
+
+/// Puts the authority from a request over the stored one: a file, or `null` for none.
+pub(crate) fn put_authority(input: &mut Input, given: Option<Value>, stored: &mut Option<String>) {
+    let Some(given) = given else { return };
+    if given.is_null() {
+        *stored = None;
+        return;
+    }
+    let file = given.as_str().and_then(|s| STANDARD.decode(s).ok());
+    let read = file.ok_or_else(|| "The file cannot be read.".to_string());
+    match read.and_then(|file| read_authority(&file)) {
+        Ok(pem) => *stored = Some(pem),
+        Err(e) => input.error("authority_file", e),
+    }
+}
+
 /// The certificates in an uploaded file as PEM. Anything else in it is left out.
-pub(crate) fn read_authority(file: &[u8]) -> Result<String, String> {
+fn read_authority(file: &[u8]) -> Result<String, String> {
     const UNREADABLE: &str =
         "This is not a certificate. Export it as “Base-64 encoded X.509” or “DER”.";
     if file.len() > AUTHORITY_MAX {
@@ -210,6 +248,15 @@ pub(crate) fn read_host(typed: &str) -> Result<String, String> {
     }
 }
 
+fn server(f: &SenderFields) -> Server<'_> {
+    Server {
+        host: &f.host,
+        port: f.port,
+        encryption: &f.encryption,
+        authority: f.authority.as_deref(),
+    }
+}
+
 /// Puts the fields of a request over what is stored and checks the result.
 fn read_fields(
     ctx: &AppContext,
@@ -271,12 +318,11 @@ fn read_fields(
 
     headers::read(&mut input, &mut f.headers);
 
+    put_authority(&mut input, authority, &mut f.authority);
     input.text("username", TEXT_MAX, &mut sign_in.username);
     // Whoever changes the server could otherwise have the password sent to their own.
     let stored = old.map(|s| &s.row.fields).filter(|_| before.is_some());
-    let moved = stored.is_some_and(|o| {
-        o.host != f.host || (o.encryption != f.encryption && f.encryption == "none")
-    });
+    let moved = stored.is_some_and(|o| server(o).moves(&server(&f)));
     match password {
         // Taken as it is: a password can start with a space.
         Some(Value::String(p)) if p.len() > 1000 || p.contains(char::is_control) => {
@@ -298,18 +344,6 @@ fn read_fields(
         f.sign_in = Some(ctx.cipher.enc_json(&sign_in)?);
     }
 
-    match authority {
-        None => {}
-        Some(Value::Null) => f.authority = None,
-        Some(v) => {
-            let file = v.as_str().and_then(|s| STANDARD.decode(s).ok());
-            let read = file.ok_or_else(|| "The file cannot be read.".to_string());
-            match read.and_then(|file| read_authority(&file)) {
-                Ok(pem) => f.authority = Some(pem),
-                Err(e) => input.error("authority_file", e),
-            }
-        }
-    }
     input.finish()?;
     Ok(f)
 }

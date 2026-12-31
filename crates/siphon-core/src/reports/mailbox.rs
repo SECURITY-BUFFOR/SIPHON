@@ -5,8 +5,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use chrono::{Days, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -21,7 +19,9 @@ use crate::access::{self, Caller, CompanyAccess, CompanyRole};
 use crate::audit::{self, Event, Subject};
 use crate::input::Input;
 use crate::people::read_address;
-use crate::senders::{ENCRYPTIONS, authority_json, read_authority, read_host};
+use crate::senders::{
+    ENCRYPTIONS, Server, authority_json, put_authority, read_host, trusts_another,
+};
 use crate::{ApiError, AppContext, engagements};
 
 const TEXT_MAX: usize = 200;
@@ -197,6 +197,15 @@ fn read_secret(input: &mut Input, field: &str, given: Option<Value>) -> Option<S
     }
 }
 
+fn server(f: &MailboxFields) -> Server<'_> {
+    Server {
+        host: &f.host,
+        port: f.port,
+        encryption: &f.encryption,
+        authority: f.authority.as_deref(),
+    }
+}
+
 fn read_password(
     input: &mut Input,
     f: &mut MailboxFields,
@@ -231,8 +240,7 @@ fn read_password(
     let password = read_secret(input, "password", given).or_else(|| {
         let (of, _, password) = before?;
         // Whoever changes the server could otherwise have the password sent to their own.
-        let moved = of.host != f.host || (of.encryption != f.encryption && f.encryption == "none");
-        if moved {
+        if server(of).moves(&server(f)) {
             let text = "Enter the password again, because the server changes.";
             input.error("password", text);
         }
@@ -259,7 +267,7 @@ fn read_app(
             tenant,
             app,
             secret,
-        } => Some((tenant, app, secret)),
+        } => Some((tenant, app, secret, &o.row.fields.authority)),
         SignIn::Password { .. } => None,
     });
     let mut tenant = before.map(|b| b.0.clone()).unwrap_or_default();
@@ -276,7 +284,14 @@ fn read_app(
         input.error("app", "Enter the “Application (client) ID”.");
     }
     let stored = before.filter(|b| *b.1 == app).map(|b| b.2.clone());
-    let secret = read_secret(input, "secret", given).or(stored);
+    let secret = read_secret(input, "secret", given).or_else(|| {
+        let (_, _, _, authority) = before?;
+        if stored.is_some() && trusts_another(authority.as_deref(), f.authority.as_deref()) {
+            let text = "Enter the secret again, because another authority counts.";
+            input.error("secret", text);
+        }
+        stored
+    });
     match &secret {
         None => input.error("secret", "Enter the secret of the app."),
         Some(s) if s.parse::<Uuid>().is_ok() => {
@@ -330,6 +345,7 @@ fn read_fields(
         // It was for another server.
         f.authority = None;
     }
+    put_authority(&mut input, authority, &mut f.authority);
     let sign_in = match f.kind.as_str() {
         "imap" => read_password(&mut input, &mut f, old, password),
         "microsoft" => read_app(&mut input, &mut f, old, secret),
@@ -338,18 +354,6 @@ fn read_fields(
             None
         }
     };
-    match authority {
-        None => {}
-        Some(Value::Null) => f.authority = None,
-        Some(v) => {
-            let file = v.as_str().and_then(|s| STANDARD.decode(s).ok());
-            let read = file.ok_or_else(|| "The file cannot be read.".to_string());
-            match read.and_then(|file| read_authority(&file)) {
-                Ok(pem) => f.authority = Some(pem),
-                Err(e) => input.error("authority_file", e),
-            }
-        }
-    }
     input.finish()?;
     let sign_in = sign_in.ok_or_else(|| ApiError::field("kind", "Enter how to sign in."))?;
     if old.is_none_or(|o| o.sign_in != sign_in) {
