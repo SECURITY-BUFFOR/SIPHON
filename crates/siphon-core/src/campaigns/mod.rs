@@ -21,6 +21,7 @@ use crate::access::{Caller, CompanyAccess, CompanyRole};
 use crate::agents::Agent;
 use crate::audit::{self, Event, Subject};
 use crate::copies::{self, Stored, Wishes};
+use crate::emails::{self, Email};
 use crate::engagements::{self, Engagement};
 use crate::files;
 use crate::input::{Input, NAME_MAX};
@@ -130,6 +131,7 @@ fn pages_problem(
     ctx: &AppContext,
     c: &Campaign,
     pages: &[Stage],
+    email: Option<&Email>,
     https: bool,
     agent: Option<&Agent>,
 ) -> Option<String> {
@@ -143,6 +145,14 @@ fn pages_problem(
     if let Some(agent) = agent.filter(|a| agents::ignores_people(a) && asks_about_people(pages)) {
         let reason = agents::too_old_for_people(&agent.name);
         return Some(format!("The pages are not shown: {reason}"));
+    }
+    if let Some(agent) = agent.filter(|a| agents::ignores_attachments(a))
+        && email.is_some_and(|email| emails::needs_newer_agent(&email.content))
+    {
+        let reason = agents::too_old_for_attachments(&agent.name);
+        return Some(format!(
+            "Whoever scans a QR code or opens an attachment only gets “Not found”: {reason}"
+        ));
     }
     let reason = ctx.agents.pages.problem(c.scenario_id)?;
     Some(format!("The pages cannot be shown: {reason}"))
@@ -190,7 +200,8 @@ pub async fn to_json(
     let people = parts.map(|part| sending[part].as_i64()).into_iter();
     let people: Option<i64> = people.sum();
     let going = !matches!(state, State::Draft | State::Ended);
-    let problem = pages_problem(ctx, c, &pages, https, agent.as_ref()).filter(|_| going);
+    let problem =
+        pages_problem(ctx, c, &pages, email.as_ref(), https, agent.as_ref()).filter(|_| going);
     let reason = c.paused_reason.as_deref().map(|r| ctx.cipher.dec_str(r));
     let reason = reason.transpose()?;
     let paused = match (state, c.paused_at) {

@@ -1,23 +1,27 @@
 //! Web pages and drawings that somebody made.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use lol_html::html_content::Element;
+use lol_html::{RewriteStrSettings, element, rewrite_str};
 use quick_xml::events::Event;
 use regex::Regex;
 use siphon_protocol::text;
 
 use super::super::Reader;
-use super::xml::{at_the_end, begins, local, walk};
-use super::{Addresses, refused, value, wrong_name};
+use super::xml::{at_the_end, begins, local, text_of, walk};
+use super::{Addresses, check_link, leads_to_pages, refused, value, wrong_name};
 use crate::ApiError;
 use crate::code;
 use crate::pages::import::decode;
+use crate::pages::inspect::attribute;
 use crate::pages::{
     Brand, Files, HTML_MAX, View, address, email, inspect, is_script, megabytes, needs_of_email,
-    render,
+    render, unreadable,
 };
 
 /// Its text with placeholders.
@@ -25,10 +29,26 @@ pub struct Template {
     text: String,
 }
 
-/// An address in a style that is loaded.
-static LOADED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(?:url\(\s*|@import\s+)["']?([^"')\s;]+)"#).expect("the pattern is right")
+/// What the first line of a drawing says about its letters.
+static ENCODING: LazyLock<Regex> = LazyLock::new(|| {
+    let pattern = r#"\A(\s*<\?xml\b[^>]*?)\s+encoding\s*=\s*(?:"[^"]*"|'[^']*')"#;
+    Regex::new(pattern).expect("the pattern is right")
 });
+/// Where a page goes by itself.
+static GOES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)url\s*=\s*["']?\s*([^"'\s]+)"#).expect("the pattern is right")
+});
+/// Where a drawing takes a style from.
+static GOES_TO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"href\s*=\s*["']([^"']*)"#).expect("the pattern is right"));
+static NOSCRIPT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("(?i)<noscript").expect("the pattern is right"));
+/// Names of elements that do more than others when they stand in a drawing.
+const ELSEWHERE: [&str; 3] = [
+    "http://www.w3.org/1999/xhtml",
+    "http://www.w3.org/1998/Math/MathML",
+    "http://www.w3.org/1999/XSL/Transform",
+];
 
 fn read(data: &[u8]) -> Result<String, ApiError> {
     if data.len() > HTML_MAX {
@@ -54,6 +74,73 @@ fn from_elsewhere(address: &str) -> ApiError {
     ))
 }
 
+fn pings() -> ApiError {
+    refused(
+        "“ping” in this file tells another server who uses a link. Take it out, and upload it \
+         again.",
+    )
+}
+
+/// Refuses something that changes where a link leads after everybody looked at it.
+fn check_changed(attribute: &str) -> Result<(), ApiError> {
+    let name = local(attribute.trim());
+    if !name.eq_ignore_ascii_case("href") {
+        return Ok(());
+    }
+    Err(refused(
+        "Something in this file changes the address (“href”) of a link while people look at it. \
+         Take it out, and upload it again.",
+    ))
+}
+
+/// Refuses a style that loads something.
+fn check_style(style: &str) -> Result<(), ApiError> {
+    let mut wrong = None;
+    address::in_style(style, |address| {
+        wrong = wrong.take().or(is_inside(address).err());
+        None
+    });
+    wrong.map_or(Ok(()), Err)
+}
+
+/// Looks at everything in a page that leads somewhere.
+fn check_leads(html: &str) -> Result<(), ApiError> {
+    let wrong = RefCell::new(None);
+    let look = |e: &Element<'_, '_>| -> Result<(), ApiError> {
+        let tag = e.tag_name();
+        for a in e.attributes() {
+            let value = html_escape::decode_html_entities(&a.value()).into_owned();
+            match a.name().as_str() {
+                "href" | "xlink:href" if address::is_link(&tag) => check_link(&value)?,
+                "ping" => return Err(pings()),
+                "attributename" => check_changed(&value)?,
+                "content" if tag == "meta" => {
+                    let kind = attribute(e, "http-equiv").unwrap_or_default();
+                    let goes = GOES.captures(&value).and_then(|c| c.get(1));
+                    if kind.trim().eq_ignore_ascii_case("refresh")
+                        && let Some(to) = goes
+                        && !leads_to_pages(&value)
+                    {
+                        return Err(from_elsewhere(to.as_str()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    let settings = RewriteStrSettings::new()
+        .with_strict(false)
+        .append_element_content_handler(element!("*", |e| {
+            if wrong.borrow().is_none() {
+                *wrong.borrow_mut() = look(e).err();
+            }
+            Ok(())
+        }));
+    rewrite_str(html, settings).map_err(unreadable)?;
+    wrong.take().map_or(Ok(()), Err)
+}
+
 impl Template {
     pub fn page(data: &[u8]) -> Result<Self, ApiError> {
         let html = read(data)?;
@@ -77,6 +164,11 @@ impl Template {
                  that."
             )));
         }
+        check_leads(&html)?;
+        // Without scripts, browsers also show what stands in these.
+        if html.to_ascii_lowercase().contains("<noscript") {
+            check_leads(&NOSCRIPT.replace_all(&html, "<i"))?;
+        }
         Ok(Self { text: html })
     }
 
@@ -86,9 +178,11 @@ impl Template {
     }
 
     pub fn drawing(data: &[u8]) -> Result<Self, ApiError> {
-        let svg = read(data)?;
+        // It becomes UTF-8, so it must not say anything else.
+        let svg = ENCODING.replace(&read(data)?, "$1").into_owned();
         let mut is_drawing = false;
-        let mut in_style = false;
+        // The styles that are open, with how many elements they stand in.
+        let mut styles: Vec<(usize, String)> = Vec::new();
         walk(&svg, |found| {
             if let Event::DocType(text) = found.event
                 && text.contains('[')
@@ -97,22 +191,33 @@ impl Template {
                     "This drawing defines names of its own. Save it without.",
                 ));
             }
-            if let Event::Text(text) = found.event
-                && in_style
+            if let Event::PI(more) = found.event
+                && more.target().eq_ignore_ascii_case("xml-stylesheet")
             {
-                let loaded = LOADED.captures_iter(text).filter_map(|c| c.get(1));
-                for address in loaded.map(|a| a.as_str()) {
-                    is_inside(address)?;
+                let from = GOES_TO.captures(more.content()).and_then(|c| c.get(1));
+                return Err(from_elsewhere(from.map_or("another file", |a| a.as_str())));
+            }
+            if let Some((depth, style)) = styles.last_mut() {
+                // Only what stands directly in it counts for browsers.
+                if found.depth == *depth + 1
+                    && let Some(text) = text_of(found.event)
+                {
+                    style.push_str(&text);
+                }
+                if found.depth == *depth && matches!(found.event, Event::End(_)) {
+                    check_style(style)?;
+                    styles.pop();
                 }
             }
             let Some(e) = begins(found.event) else {
-                in_style &= !matches!(found.event, Event::End(_));
                 return Ok(());
             };
             let name = e.name();
             let name = local(name.as_ref());
             is_drawing |= found.depth == 0 && name == "svg";
-            in_style = name == "style";
+            if name == "style" && matches!(found.event, Event::Start(_)) {
+                styles.push((found.depth, String::new()));
+            }
             if ["script", "foreignObject", "iframe", "handler"].contains(&name) {
                 return Err(refused(format!(
                     "This drawing has a {name}, which could do more than show something. Take it \
@@ -120,14 +225,30 @@ impl Template {
                 )));
             }
             for a in e.attributes().with_checks(false).flatten() {
-                let key = local(a.key.as_ref());
+                let whole = a.key.as_ref();
+                let key = local(whole);
                 let value = html_escape::decode_html_entities(&*a.value);
+                if (whole == "xmlns" || whole.starts_with("xmlns:"))
+                    && ELSEWHERE.contains(&value.trim())
+                {
+                    return Err(refused(
+                        "This drawing has parts of a web page in it. Take them out, and upload it \
+                         again.",
+                    ));
+                }
                 if key.to_ascii_lowercase().starts_with("on") || is_script(&value) {
                     return Err(refused(format!(
                         "“{key}” in this drawing runs a script. Take it out, and upload it again."
                     )));
                 }
-                if key == "href" && name != "a" {
+                match key {
+                    "ping" => return Err(pings()),
+                    "attributeName" => check_changed(&value)?,
+                    "base" if whole != key => is_inside(&value)?,
+                    "href" if name == "a" => check_link(&value)?,
+                    _ => {}
+                }
+                if ["href", "src"].contains(&key) && name != "a" {
                     let shown = text::placeholders(&value);
                     let is_code = matches!(&shown[..], [(_, name)] if *name == text::QR_CODE);
                     if !is_code {
@@ -141,8 +262,10 @@ impl Template {
                 {
                     return Err(wrong_code());
                 }
-                for address in LOADED.captures_iter(&value).filter_map(|c| c.get(1)) {
-                    is_inside(address.as_str())?;
+                check_style(&value)?;
+                if key == "values" {
+                    // Each of them is a value of its own.
+                    value.split(';').try_for_each(check_style)?;
                 }
             }
             Ok(())
@@ -189,7 +312,9 @@ impl Template {
         });
         let teller = teller(&addresses.picture);
         let done = match is_page {
-            true => with_teller(done, &teller),
+            // In front of everything, this says that the letters are UTF-8, whatever the page
+            // says itself.
+            true => format!("\u{feff}{}", with_teller(done, &teller)),
             // It could be read before, and values are only text.
             false => at_the_end(&done, &teller).unwrap_or(done),
         };
@@ -213,10 +338,15 @@ fn wrong_code() -> ApiError {
 
 /// Whether a drawing has something in it, and does not load it.
 fn is_inside(address: &str) -> Result<(), ApiError> {
-    let address = address.trim();
-    let start = address.get(..5).unwrap_or_default();
-    if address.is_empty() || address.starts_with('#') || start.eq_ignore_ascii_case("data:") {
+    let address = address.trim().replace(['\n', '\r', '\t'], "");
+    let begins = |with: &str| {
+        let start = address.get(..with.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(with))
+    };
+    // A style in an address could load the next one.
+    let has_it = begins("data:") && !begins("data:text/");
+    if address.is_empty() || address.starts_with('#') || has_it {
         return Ok(());
     }
-    Err(from_elsewhere(address))
+    Err(from_elsewhere(&address))
 }

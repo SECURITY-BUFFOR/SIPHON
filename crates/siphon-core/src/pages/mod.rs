@@ -23,7 +23,7 @@ pub(crate) use clean::without_scripts;
 pub use import::{Imported, Report, Script, ZIP_MAX, file, import};
 pub use inspect::{check, inspect, suggested};
 pub use render::{Attached, Needs, needs, needs_of_email, render, render_email, without_refresh};
-pub(crate) use render::{into_folder, is_script, not_too_long};
+pub(crate) use render::{into_folder, is_script, not_too_long, unreadable};
 
 /// Pages in a scenario.
 pub const STAGES_MAX: usize = 20;
@@ -37,6 +37,8 @@ pub const FILES_MAX: usize = 200;
 pub const FILES_SIZE_MAX: usize = 10 * MB;
 /// All files of an email together, in bytes. Mail servers often refuse emails over 10 MB.
 pub const EMAIL_FILES_SIZE_MAX: usize = 5 * MB;
+/// A whole email as mail servers get it, in bytes.
+pub const EMAIL_MAX: usize = 10 * MB;
 /// A page with everything in it, in bytes.
 pub const FINISHED_MAX: usize = 10 * MB;
 /// Fields and rules of a page.

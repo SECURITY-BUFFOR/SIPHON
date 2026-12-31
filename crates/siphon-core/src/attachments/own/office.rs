@@ -2,15 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
+use std::sync::LazyLock;
 
 use quick_xml::events::Event;
+use regex::Regex;
 use siphon_protocol::text::{self, escaped};
 use zip::ZipWriter;
 
 use super::super::office::{RELATED, Source, put, units};
 use super::super::{Reader, excel, powerpoint, word};
-use super::xml::{Changes, at_the_end, attribute, begins, gather, keeping, local, walk};
-use super::{Addresses, refused, value, wrong_name};
+use super::xml::{Changes, at_the_end, attribute, begins, gather, keeping, local, text_of, walk};
+use super::{Addresses, check_link, leads_to_pages, refused, value, wrong_name};
 use crate::ApiError;
 use crate::code;
 use crate::pages::import::{Limits, unpack};
@@ -41,8 +43,24 @@ const FIELDS: [&str; 9] = [
     "MACROBUTTON",
     "INCLUDE",
 ];
-/// Functions of Excel that do.
-const FUNCTIONS: [&str; 5] = ["WEBSERVICE(", "IMAGE(", "RTD(", "CALL(", "REGISTER.ID("];
+/// Functions of Excel that do. A part of a longer name is another function.
+static FUNCTIONS: LazyLock<Regex> = LazyLock::new(|| {
+    let before = r"(?:^|[^A-Z0-9_.]|_XLFN\.|_XLWS\.)";
+    let names = r"(WEBSERVICE|IMAGE|RTD|CALL|REGISTER\.ID)";
+    Regex::new(&format!(r"(?i){before}{names}\s*\(")).expect("the pattern is right")
+});
+/// Texts in a formula, and names of sheets in quotation marks.
+static QUOTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""[^"]*"|'[^']*'"#).expect("the pattern is right"));
+/// The address that a formula opens.
+static OPENS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)HYPERLINK\s*\(\s*"((?:[^"]|"")*)""#).expect("the pattern is right")
+});
+/// Files in a file can have others in them, so deep and no deeper.
+const DEPTH_MAX: usize = 2;
+/// How a ZIP begins, and how files of old Office programs do.
+const ZIP: &[u8] = b"PK";
+const OLD: &[u8] = &[0xd0, 0xcf, 0x11, 0xe0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum App {
@@ -67,6 +85,86 @@ impl App {
             Self::Excel => "workbook",
             Self::PowerPoint => "presentation",
         }
+    }
+}
+
+/// What a file has that could do something on a computer.
+#[derive(Clone, Copy)]
+enum Wrong {
+    Macros,
+    Controls,
+    Program,
+    AddIn,
+    Workbook,
+    Data,
+}
+
+impl Wrong {
+    /// What the kind of a part says about it, whatever the part is called.
+    fn of_kind(kind: &str) -> Option<Self> {
+        Some(match kind.to_ascii_lowercase().as_str() {
+            "vbaproject"
+            | "vbaprojectsignature"
+            | "wordvbadata"
+            | "xlmacrosheet"
+            | "xlintlmacrosheet"
+            | "attachedtoolbars" => Self::Macros,
+            "control" | "activexcontrolbinary" => Self::Controls,
+            "oleobject" | "afchunk" | "subdocument" => Self::Program,
+            "webextension" | "webextensiontaskpanes" => Self::AddIn,
+            "externallink" => Self::Workbook,
+            "connections" | "querytable" => Self::Data,
+            _ => return None,
+        })
+    }
+
+    /// The same for what the file says about the content of a part.
+    fn of_type(kind: &str) -> Option<Self> {
+        let kind = kind.to_ascii_lowercase();
+        let has = |part: &&str| kind.contains(part);
+        if ["macroenabled", "vbaproject", "vbadata", "macrosheet"]
+            .iter()
+            .any(&has)
+        {
+            return Some(Self::Macros);
+        }
+        [
+            ("activex", Self::Controls),
+            ("webextension", Self::AddIn),
+            ("externallink+xml", Self::Workbook),
+            ("connections+xml", Self::Data),
+        ]
+        .into_iter()
+        .find_map(|(part, wrong)| has(&part).then_some(wrong))
+    }
+
+    fn refuse(self) -> ApiError {
+        refused(match self {
+            Self::Macros => {
+                "This file has macros, which could do something on a computer. Save it without \
+                 them, and upload that."
+            }
+            Self::Controls => {
+                "This file has ActiveX controls, which could do something on a computer. Take \
+                 them out, and upload it again."
+            }
+            Self::Program => {
+                "This file has something of another program in it. Take it out, and upload the \
+                 file again."
+            }
+            Self::AddIn => {
+                "This file has an add-in, which is loaded from elsewhere. Take it out, and upload \
+                 the file again."
+            }
+            Self::Workbook => {
+                "This file takes values from another workbook. Break these links in Excel (Data, \
+                 Edit Links), and upload it again."
+            }
+            Self::Data => {
+                "This workbook loads data from elsewhere. Remove its connections in Excel (Data, \
+                 Queries & Connections), and upload it again."
+            }
+        })
     }
 }
 
@@ -126,7 +224,7 @@ fn need(e: &quick_xml::events::BytesStart<'_>) -> Option<Need> {
     }
     let kind = attribute(e, "Type")?;
     Some(Need {
-        id: attribute(e, "Id")?,
+        id: attribute(e, "Id").unwrap_or_default(),
         kind: kind.rsplit('/').next().unwrap_or_default().into(),
         target: attribute(e, "Target").unwrap_or_default(),
         is_elsewhere: attribute(e, "TargetMode")
@@ -213,25 +311,27 @@ impl Parts {
 
     // ---- what is refused ----
 
+    /// What the file says about its parts, and what their names do.
     fn check_names(&self) -> Result<(), ApiError> {
-        let types = self.text(TYPES)?.to_ascii_lowercase();
+        walk(self.text(TYPES)?, |found| {
+            let kind = begins(found.event).and_then(|e| attribute(e, "ContentType"));
+            let wrong = kind.and_then(|kind| Wrong::of_type(&kind));
+            wrong.map_or(Ok(()), |wrong| Err(wrong.refuse()))
+        })?;
         let names: Vec<String> = self
             .all
             .keys()
             .map(|name| name.to_ascii_lowercase())
             .collect();
-        let any = |part: &str| names.iter().any(|name| name.contains(part));
-        if types.contains("macroenabled") || any("vbaproject") || any("macrosheets/") {
-            return Err(refused(
-                "This file has macros, which could do something on a computer. Save it without \
-                 them, and upload that.",
-            ));
-        }
-        if any("activex/") {
-            return Err(refused(
-                "This file has ActiveX controls, which could do something on a computer. Take \
-                 them out, and upload it again.",
-            ));
+        for (part, wrong) in [
+            ("vbaproject", Wrong::Macros),
+            ("macrosheets/", Wrong::Macros),
+            ("activex/", Wrong::Controls),
+            ("externallinks/", Wrong::Workbook),
+        ] {
+            if names.iter().any(|name| name.contains(part)) {
+                return Err(wrong.refuse());
+            }
         }
         let harmless = [".xlsx", ".docx", ".pptx"];
         let is_strange = |name: &&String| {
@@ -244,17 +344,31 @@ impl Parts {
                  upload the file again."
             )));
         }
-        if any("externallinks/") {
-            return Err(refused(
-                "This file takes values from another workbook. Break these links in Excel (Data, \
-                 Edit Links), and upload it again.",
-            ));
-        }
         if names.iter().any(|name| name.ends_with("/connections.xml")) {
-            return Err(refused(
-                "This workbook loads data from elsewhere. Remove its connections in Excel (Data, \
-                 Queries & Connections), and upload it again.",
-            ));
+            return Err(Wrong::Data.refuse());
+        }
+        Ok(())
+    }
+
+    /// Looks at the content of all parts. Some are files with parts of their own.
+    fn check_inside(&self, depth: usize, room: &mut usize) -> Result<(), ApiError> {
+        for (name, data) in &self.all {
+            if data.starts_with(OLD) {
+                return Err(Wrong::Program.refuse());
+            }
+            if !data.starts_with(ZIP) {
+                continue;
+            }
+            if depth == DEPTH_MAX {
+                return Err(refused(
+                    "This file has another file in it, which has one in it, too, and so on. Take \
+                     them out, and upload it again.",
+                ));
+            }
+            check_file(data, depth + 1, room).map_err(|e| {
+                let name = name.rsplit('/').next().unwrap_or_default();
+                refused(format!("{name}, which is in this file: {}", e.message()))
+            })?;
         }
         Ok(())
     }
@@ -298,58 +412,55 @@ impl Parts {
 
     /// Looks for fields and formulas that load something.
     fn check_text(&self, part: &str) -> Result<(), ApiError> {
-        let (mut fields, mut formula, mut within) = (String::new(), String::new(), None);
+        // Each field in a line of its own.
+        let mut fields = String::new();
+        let mut formulas: Vec<String> = Vec::new();
+        // The element whose text is one of them, with how many others it stands in.
+        let mut within: Option<(usize, bool)> = None;
         walk(self.text(part)?, |found| {
-            if let Some(e) = begins(found.event) {
-                let name = e.name();
-                let name = local(name.as_ref());
-                if name == "fldSimple" {
-                    fields += &format!(" {} ", attribute(e, "instr").unwrap_or_default());
+            if let Some((depth, is_field)) = within {
+                if let Some(text) = text_of(found.event) {
+                    match formulas.last_mut().filter(|_| !is_field) {
+                        Some(formula) => formula.push_str(&text),
+                        None => fields.push_str(&text),
+                    }
                 }
-                within = match name {
-                    "instrText" => Some(true),
-                    "f" | "definedName" => Some(false),
-                    _ => None,
-                };
-                if name == "p" {
-                    fields.push(' ');
+                if matches!(found.event, Event::End(_)) && found.depth == depth {
+                    within = None;
                 }
+                return Ok(());
             }
-            match found.event {
-                Event::Text(text) => match within {
-                    Some(true) => fields.push_str(text),
-                    Some(false) => formula += &format!("{} ", text.to_ascii_uppercase()),
-                    None => {}
-                },
-                Event::End(_) => within = None,
+            let Some(e) = begins(found.event) else {
+                return Ok(());
+            };
+            let has_text = matches!(found.event, Event::Start(_));
+            match local(e.name().as_ref()) {
+                "fldSimple" => {
+                    fields += &format!("\n{}\n", attribute(e, "instr").unwrap_or_default());
+                }
+                "p" | "fldChar" => fields.push('\n'),
+                "instrText" | "delInstrText" if has_text => within = Some((found.depth, true)),
+                "f"
+                | "definedName"
+                | "formula"
+                | "formula1"
+                | "formula2"
+                | "calculatedColumnFormula"
+                | "totalsRowFormula"
+                    if has_text =>
+                {
+                    formulas.push(String::new());
+                    within = Some((found.depth, false));
+                }
                 _ => {}
             }
             Ok(())
         })?;
-        let fields = fields.to_ascii_uppercase();
-        let mut words = fields.split_whitespace();
-        if let Some(field) = words.find(|word| FIELDS.contains(word)) {
-            return Err(refused(format!(
-                "This file has a {field} field, which loads something from elsewhere or starts \
-                 another program. Take it out, and upload the file again."
-            )));
-        }
-        // A part of a longer name is another function.
-        let calls = |function: &str| {
-            formula.match_indices(function).any(|(at, _)| {
-                let before = formula[..at].chars().next_back();
-                !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-                    || formula[..at].ends_with("_XLFN.")
-            })
-        };
-        if self.app == App::Excel
-            && let Some(function) = FUNCTIONS.into_iter().find(|f| calls(f))
-        {
-            let function = function.trim_end_matches('(');
-            return Err(refused(format!(
-                "This workbook uses {function}, which loads something from elsewhere. Take it out, \
-                 and upload the file again."
-            )));
+        fields.lines().try_for_each(check_field)?;
+        if self.app == App::Excel {
+            formulas
+                .iter()
+                .try_for_each(|formula| check_formula(formula))?;
         }
         Ok(())
     }
@@ -365,9 +476,15 @@ impl Parts {
             let Some(e) = begins(found.event) else {
                 return Ok(());
             };
-            let Some(need) = need(e).filter(|need| need.is_elsewhere) else {
+            let Some(need) = need(e) else {
                 return Ok(());
             };
+            if let Some(wrong) = Wrong::of_kind(&need.kind) {
+                return Err(wrong.refuse());
+            }
+            if !need.is_elsewhere {
+                return Ok(());
+            }
             let target = &need.target;
             match need.kind.as_str() {
                 "hyperlink" if leads_to_pages(target) => {
@@ -379,13 +496,7 @@ impl Parts {
                     );
                     changes.add(found.place, new);
                 }
-                "hyperlink" if is_harmless(target) => {}
-                "hyperlink" => {
-                    return Err(refused(format!(
-                        "A link in this file leads to “{target}”, which is no address on the web. \
-                         For the link to your pages, enter {LINK} as its address."
-                    )));
-                }
+                "hyperlink" => check_link(target)?,
                 // Where Word looks for the template on the computer of whoever wrote the file.
                 "attachedTemplate" => {
                     changes.add(found.place, String::new());
@@ -436,8 +547,33 @@ impl Parts {
     fn put_code(&mut self, main: &str) -> Result<bool, ApiError> {
         let text = self.text(main)?.to_string();
         let placeholder = format!("{{{{ {} }}}}", text::QR_CODE);
-        if !text.contains(&placeholder) {
+        let codes = |text: &str| {
+            let names = text::placeholders(text);
+            names
+                .iter()
+                .filter(|(_, name)| *name == text::QR_CODE)
+                .count()
+        };
+        let all = codes(&text);
+        if all == 0 {
             return Ok(false);
+        }
+        // Anywhere else, a picture would damage the file.
+        let (mut in_text, mut right) = (false, 0);
+        walk(&text, |found| {
+            match found.event {
+                Event::Start(e) => in_text = e.name().as_ref() == "w:t",
+                Event::Text(part) if in_text => right += part.matches(&placeholder).count(),
+                Event::Text(_) => {}
+                _ => in_text = false,
+            }
+            Ok(())
+        })?;
+        if right != all {
+            return Err(refused(
+                "A QR code can only stand in the text of a Word file, and not in the alternative \
+                 text of a picture, in a field or in a drawing.",
+            ));
         }
         if !text.contains("xmlns:w=") {
             return Err(refused(
@@ -636,55 +772,123 @@ impl Parts {
     }
 }
 
-/// Whether an address has the placeholder for the link in it, however a program wrote it.
-pub fn leads_to_pages(address: &str) -> bool {
-    let plain = urlencoding::decode_binary(address.as_bytes());
-    let plain = String::from_utf8_lossy(&plain);
-    let names = text::placeholders(&plain);
-    names.iter().any(|(_, name)| *name == text::LINK)
+/// Refuses a field that loads something, or opens something else than a web page.
+fn check_field(field: &str) -> Result<(), ApiError> {
+    // A placeholder can have the name of a field.
+    let upper = text::fill_plain(field, |_| Some("-".into())).to_ascii_uppercase();
+    let mut words = upper.split_whitespace();
+    if let Some(field) = words.find(|word| FIELDS.contains(word)) {
+        return Err(refused(format!(
+            "This file has a {field} field, which loads something from elsewhere or starts another \
+             program. Take it out, and upload the file again."
+        )));
+    }
+    let Some(at) = field.to_ascii_uppercase().find("HYPERLINK") else {
+        return Ok(());
+    };
+    let mut rest = field[at + "HYPERLINK".len()..].trim_start();
+    // Its address, which can stand behind something else that it says.
+    while !rest.is_empty() {
+        let is_switch = rest.starts_with('\\') && !rest.starts_with("\\\\");
+        let (word, more) = match rest.strip_prefix('"') {
+            Some(inner) => inner.split_once('"').unwrap_or((inner, "")),
+            None => rest.split_once(char::is_whitespace).unwrap_or((rest, "")),
+        };
+        rest = more.trim_start();
+        if !is_switch {
+            // Word writes each of these twice.
+            return check_link(&word.replace("\\\\", "\\"));
+        }
+        if ["\\l", "\\o", "\\t", "\\s"].contains(&word.to_ascii_lowercase().as_str()) {
+            rest = match rest.strip_prefix('"') {
+                Some(inner) => inner.split_once('"').map_or("", |(_, more)| more),
+                None => rest
+                    .split_once(char::is_whitespace)
+                    .map_or("", |(_, more)| more),
+            }
+            .trim_start();
+        }
+    }
+    Ok(())
 }
 
-/// Whether an address only opens a web page or a new message.
-fn is_harmless(address: &str) -> bool {
-    let address = address.trim();
-    let start = address
-        .split([':', '/', '\\', '#', '?'])
-        .next()
-        .unwrap_or_default();
-    let has_scheme = address[start.len()..].starts_with(':');
-    let known = ["http", "https", "mailto", "tel"];
-    if has_scheme {
-        return known
-            .iter()
-            .any(|scheme| start.eq_ignore_ascii_case(scheme));
+/// Refuses a formula that loads something, or opens something else than a web page.
+fn check_formula(formula: &str) -> Result<(), ApiError> {
+    let plain = QUOTED.replace_all(formula, "''");
+    let name = FUNCTIONS.captures(&plain).and_then(|c| c.get(1));
+    // As in cmd|'/c calc'!A0, which starts a program.
+    let name = name.map(|name| name.as_str().to_ascii_uppercase());
+    let name = name.or(plain.contains('|').then(|| "DDE".into()));
+    if let Some(name) = name {
+        return Err(refused(format!(
+            "This workbook uses {name}, which loads something from elsewhere. Take it out, and \
+             upload the file again."
+        )));
     }
-    !address.starts_with("\\\\") && !address.starts_with("//")
+    let addresses = OPENS.captures_iter(formula).filter_map(|c| c.get(1));
+    addresses.map(|a| a.as_str()).try_for_each(check_link)
+}
+
+/// Looks into a file that is in another one. `room` is how much may still come out of all of
+/// them.
+fn check_file(data: &[u8], depth: usize, room: &mut usize) -> Result<(), ApiError> {
+    let mut parts = Parts::of(App::Word, data, room)?;
+    let apps = [App::Word, App::Excel, App::PowerPoint];
+    let app = apps.into_iter().find(|app| {
+        parts.app = *app;
+        parts.main().is_ok()
+    });
+    parts.app = app.ok_or_else(|| Wrong::Program.refuse())?;
+    parts.check(depth, room)
+}
+
+impl Parts {
+    /// Unpacks a file.
+    fn of(app: App, data: &[u8], room: &mut usize) -> Result<Self, ApiError> {
+        let limits = Limits {
+            unpacked: *room,
+            ..LIMITS
+        };
+        let all = unpack(data, &limits).map_err(|e| {
+            let text = format!("This {} file cannot be read. {}", app.name(), e.message());
+            refused(text)
+        })?;
+        *room = room.saturating_sub(all.values().map(Vec::len).sum());
+        Ok(Self { app, all })
+    }
+
+    /// Refuses everything that would do more than show something. Links to the pages are ready
+    /// then.
+    fn check(&mut self, depth: usize, room: &mut usize) -> Result<(), ApiError> {
+        self.check_names()?;
+        self.check_inside(depth, room)?;
+        for name in self.ending(".rels") {
+            self.change_needs(&name)?;
+        }
+        for name in self.ending(".xml") {
+            self.check_text(&name)?;
+        }
+        Ok(())
+    }
 }
 
 impl Template {
     pub fn read(app: App, data: &[u8]) -> Result<Self, ApiError> {
-        if data.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
+        if data.starts_with(OLD) {
             return Err(refused(format!(
                 "This file is protected with a password, or of an old {}. Save it again without a \
                  password, and upload that.",
                 app.name()
             )));
         }
-        if !data.starts_with(b"PK") {
+        if !data.starts_with(ZIP) {
             return Err(refused(format!("This is no {} file.", app.name())));
         }
-        let all = unpack(data, &LIMITS).map_err(|e| {
-            let text = format!("This {} file cannot be read. {}", app.name(), e.message());
-            refused(text)
-        })?;
-        let mut parts = Parts { app, all };
-        parts.check_names()?;
+        let mut room = LIMITS.unpacked;
+        let mut parts = Parts::of(app, data, &mut room)?;
+        parts.check(0, &mut room)?;
         let main = parts.main()?;
-        for name in parts.ending(".rels") {
-            parts.change_needs(&name)?;
-        }
         for name in parts.ending(".xml") {
-            parts.check_text(&name)?;
             let text = parts.text(&name)?;
             // Almost all parts have none.
             if !text.contains('{') {

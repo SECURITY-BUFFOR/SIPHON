@@ -650,6 +650,26 @@ async fn a_running_campaign_gets_no_attachment_that_its_agent_ignores() {
     assert_eq!(status, StatusCode::OK, "{v}");
 }
 
+/// Somebody can move the address of a running campaign to another agent.
+#[tokio::test]
+async fn a_campaign_says_when_its_agent_ignores_its_qr_codes() {
+    let mut w = World::started(0).await;
+    let url = format!("{}/email", w.copy);
+    let version = w.operator.get(&url).await.1["version"].clone();
+    let html = "<a href=\"{{ link }}\">Go</a><img src=\"{{ qrcode }}\">";
+    let (status, v) = w
+        .operator
+        .put(&url, json!({"version": version, "html": html}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(w.now().await["problem"], Value::Null);
+    w.connect(PROTOCOL_ATTACHMENTS - 1, Vec::new()).await;
+    let said = w.now().await["problem"].to_string();
+    assert!(said.contains("“Agent 1” is too old for QR codes"), "{said}");
+    w.connect(PROTOCOL, Vec::new()).await;
+    assert_eq!(w.now().await["problem"], Value::Null);
+}
+
 #[tokio::test]
 async fn a_running_campaign_gets_no_rule_that_its_agent_ignores() {
     let mut w = World::started(0).await;

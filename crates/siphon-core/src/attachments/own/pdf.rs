@@ -1,10 +1,11 @@
 //! PDF files that somebody made. Their links lead to the pages when their address says so.
 
-use lopdf::{Dictionary, Document, Object};
+use std::collections::BTreeMap;
+
+use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use super::super::pdf::save;
-use super::office::leads_to_pages;
-use super::refused;
+use super::{check_link, leads_to_pages, refused};
 use crate::ApiError;
 
 /// Actions that do more than open a web page or turn to another one.
@@ -53,10 +54,58 @@ fn of_dictionary(
     Ok(())
 }
 
-/// The address to which an action leads, if it is one of the pages.
+/// The address to which an action leads.
+fn address(dict: &Dictionary) -> Option<String> {
+    let address = dict.get(b"URI").and_then(Object::as_str).ok()?;
+    Some(String::from_utf8_lossy(address).into_owned())
+}
+
+/// Whether an action leads to the pages.
 fn is_ours(dict: &Dictionary) -> bool {
-    let address = dict.get(b"URI").and_then(Object::as_str);
-    address.is_ok_and(|address| leads_to_pages(&String::from_utf8_lossy(address)))
+    address(dict).is_some_and(|address| leads_to_pages(&address))
+}
+
+/// What says what an action does.
+const SAYS: [&[u8]; 3] = [b"S", b"URI", b"FS"];
+
+/// The kind of an action and its address can be objects of their own. This writes them where
+/// they are used, so that nothing hides behind them.
+fn write_out(pdf: &mut Document) -> Result<(), ApiError> {
+    let plain = |object: &Object| {
+        matches!(
+            object,
+            Object::Name(_) | Object::String(..) | Object::Reference(_)
+        )
+    };
+    let known: BTreeMap<ObjectId, Object> = pdf
+        .objects
+        .iter()
+        .filter(|(_, object)| plain(object))
+        .map(|(id, object)| (*id, object.clone()))
+        .collect();
+    let mut change = |dict: &mut Dictionary| {
+        for key in SAYS {
+            let Ok(mut id) = dict.get(key).and_then(Object::as_reference) else {
+                continue;
+            };
+            // One can lead to the next one, and so on, but not in a circle.
+            for _ in 0..=known.len() {
+                match known.get(&id) {
+                    Some(Object::Reference(next)) => id = *next,
+                    Some(object) => {
+                        dict.set(key, object.clone());
+                        break;
+                    }
+                    None => break,
+                }
+            }
+        }
+        Ok(())
+    };
+    for object in pdf.objects.values_mut() {
+        look(object, &mut change)?;
+    }
+    Ok(())
 }
 
 impl Template {
@@ -72,6 +121,7 @@ impl Template {
         if pdf.get_pages().is_empty() {
             return Err(broken());
         }
+        write_out(&mut pdf)?;
         let mut links = 0;
         let mut check = |dict: &mut Dictionary| {
             let action = dict.get(b"S").and_then(Object::as_name).unwrap_or_default();
@@ -86,6 +136,10 @@ impl Template {
                 .iter()
                 .find(|(key, _)| dict.has(key))
                 .map(|(_, name)| *name);
+            let from = dict.get(b"FS").and_then(Object::as_name);
+            let key = key.or(from
+                .is_ok_and(|from| from == b"URL")
+                .then_some("a file on the web"));
             let more = action
                 .and_then(|name| std::str::from_utf8(name).ok())
                 .or(key);
@@ -96,7 +150,7 @@ impl Template {
                 )));
             }
             links += usize::from(is_ours(dict));
-            Ok(())
+            address(dict).map_or(Ok(()), |address| check_link(&address))
         };
         for object in pdf.objects.values_mut() {
             look(object, &mut check)?;

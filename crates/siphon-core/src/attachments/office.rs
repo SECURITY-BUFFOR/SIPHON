@@ -135,8 +135,16 @@ impl Package {
 
 /// Adds a part to a ZIP.
 pub fn put(zip: &mut ZipWriter<Cursor<Vec<u8>>>, name: &str, data: &[u8]) -> Result<(), ApiError> {
+    // Pictures are packed already. Doing it again takes long, for everybody who gets the file.
+    let is_packed = [".png", ".jpeg", ".jpg"]
+        .iter()
+        .any(|end| name.ends_with(end));
+    let method = match is_packed {
+        true => CompressionMethod::Stored,
+        false => CompressionMethod::Deflated,
+    };
     let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
+        .compression_method(method)
         .last_modified_time(zip::DateTime::default());
     zip.start_file(name, options).map_err(ApiError::internal)?;
     zip.write_all(data).map_err(ApiError::internal)

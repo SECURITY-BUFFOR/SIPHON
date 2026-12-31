@@ -1281,6 +1281,181 @@ fn pictures_of_the_email_can_stand_in_a_file() {
     );
 }
 
+/// A PNG that only says how large it is, and has nothing in it.
+fn empty_png(width: u32, height: u32) -> Vec<u8> {
+    let sum = |data: &[u8]| {
+        !data.iter().fold(!0_u32, |sum, byte| {
+            (0..8).fold(sum ^ u32::from(*byte), |sum, _| {
+                (sum >> 1) ^ (0xedb8_8320 * (sum & 1))
+            })
+        })
+    };
+    let part = |kind: &[u8], data: &[u8]| {
+        let inner = [kind, data].concat();
+        let size = u32::try_from(data.len()).unwrap().to_be_bytes();
+        [&size[..], &inner, &sum(&inner).to_be_bytes()].concat()
+    };
+    let head = [
+        &width.to_be_bytes()[..],
+        &height.to_be_bytes(),
+        &[8, 6, 0, 0, 0],
+    ]
+    .concat();
+    let parts = [
+        part(b"IHDR", &head),
+        part(b"IDAT", b"x"),
+        part(b"IEND", b""),
+    ];
+    [b"\x89PNG\r\n\x1a\n".to_vec(), parts.concat()].concat()
+}
+
+/// A JPEG that only says how large it is, with so many numbers for each dot.
+fn empty_jpeg(colours: u8) -> Vec<u8> {
+    [
+        &b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x10\x00\x10"[..],
+        &[colours],
+        b"\xff\xd9",
+    ]
+    .concat()
+}
+
+#[test]
+fn pictures_that_a_file_cannot_show_are_a_problem() {
+    let html = "<p>{{ link }}</p><img src=\"a.png\">";
+    let found = |kind: AttachmentKind, data: Vec<u8>| {
+        let files = Files::from([("a.png".to_string(), file("a.png", data))]);
+        let found = attachments::check(&[design(kind, html)], Some(&files));
+        let found = found.into_iter().map(|p| p.text);
+        found.collect::<Vec<_>>().join(" ")
+    };
+    // Sixty-five bytes that would become four terabytes.
+    for kind in [Docx, Pdf, Html] {
+        let said = found(kind, empty_png(1_000_000, 1_000_000));
+        assert!(said.contains("million dots"), "{kind:?}: {said}");
+    }
+    let said = found(Pdf, empty_jpeg(4));
+    assert!(said.contains("CMYK"), "{said}");
+    assert_eq!(found(Docx, empty_jpeg(4)), "");
+    assert_eq!(found(Pdf, empty_jpeg(3)), "");
+    let said = found(Pdf, empty_png(20, 20));
+    assert!(said.contains("damaged"), "{said}");
+    assert_eq!(found(Pdf, dot().data), "");
+}
+
+/// Nobody checks the logo of a company for this.
+#[test]
+fn a_logo_that_a_pdf_cannot_show_becomes_the_name() {
+    let html = "<p>{{ link }}</p><img src=\"{{ company.logo }}\">";
+    for data in [
+        empty_png(1_000_000, 1_000_000),
+        empty_png(20, 20),
+        empty_jpeg(4),
+    ] {
+        let brand = Brand {
+            logo: Some(file("logo.png", data)),
+            ..acme()
+        };
+        let pdf = made_for(&design(Pdf, html), &Files::new(), &brand).data;
+        place_of(&places(&pdf, 1), "Acme");
+    }
+}
+
+#[test]
+fn every_sheet_has_a_name_of_its_own() {
+    let html = "<section><h1>Sheet2</h1></section><section><p>{{ link }}</p></section>\
+                <section><h1>sheet3</h1></section><section><h1>Sheet2</h1></section>";
+    let excel = Office::of(&made(&design(Xlsx, html)).data);
+    let book = excel.part("xl/workbook.xml");
+    let names = book.split("<sheet name=\"").skip(1);
+    let names = names.map(|rest| rest.split('"').next().unwrap().to_lowercase());
+    let mut names: Vec<String> = names.collect();
+    assert_eq!(names.len(), 4, "{book}");
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 4, "{book}");
+}
+
+/// Word calls a file damaged in which a text box stands in another one.
+#[test]
+fn a_text_box_has_no_other_one_in_it() {
+    let side = "<div style=\"float: left; width: 30mm\"><p>Beside</p></div><p>Rest of it</p>";
+    let picture = "<img src=\"{{ qrcode }}\" style=\"float: right; width: 20mm\"><p>Rest of it</p>";
+    for inner in [
+        side.to_string(),
+        picture.to_string(),
+        format!("<table><tr><td>{side}</td></tr></table>"),
+        format!("<div style=\"border: 1pt solid #000\">{picture}</div>"),
+    ] {
+        for around in [
+            "position: absolute; left: 30mm; top: 60mm; width: 100mm",
+            "float: right; width: 100mm",
+        ] {
+            let html = format!("<div style=\"{around}\">{inner}</div><p>Below {{{{ link }}}}</p>");
+            let word = Office::of(&made(&design(Docx, &html)).data);
+            let shown = word.part("word/document.xml");
+            let (mut depth, mut boxes) = (0, 0);
+            for tag in shown.split('<') {
+                match tag.split([' ', '>']).next().unwrap() {
+                    "w:txbxContent" => (depth, boxes) = (depth + 1, boxes + 1),
+                    "/w:txbxContent" => depth -= 1,
+                    "wp:anchor" => assert_eq!(depth, 0, "{around} {inner}: {shown}"),
+                    _ => {}
+                }
+                assert!(depth < 2, "{around} {inner}: {shown}");
+            }
+            assert_eq!(boxes, 1, "{around} {inner}: {shown}");
+            assert!(shown.contains("Rest of it"), "{shown}");
+        }
+    }
+}
+
+#[test]
+fn a_table_with_too_many_columns_is_a_problem() {
+    let table = |cells: String| format!("<p>{{{{ link }}}}</p>\n<table><tr>{cells}</tr></table>");
+    for kind in [Docx, Xlsx, Pdf] {
+        assert_eq!(
+            wrong_with(design(kind, &table("<td>x</td>".repeat(26)))),
+            NOTHING
+        );
+        for cells in [
+            "<td>x</td>".repeat(29),
+            format!("<td colspan=\"20\">x</td>{}", "<td>x</td>".repeat(9)),
+            "<td colspan=\"29\">x</td>".into(),
+        ] {
+            let found = wrong_with(design(kind, &table(cells)));
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(
+                found[0].starts_with("2: ") && found[0].contains("29 columns"),
+                "{found:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_list_can_stand_anywhere_too() {
+    let html = "<p>First {{ link }}</p><ul style=\"position: absolute; left: 100mm; top: 200mm; \
+                width: 60mm\"><li>Point</li><li>Other</li></ul>\
+                <ol style=\"float: right; width: 40mm\"><li>One</li></ol><p>Beside</p>";
+    let found = places(&made(&design(Pdf, html)).data, 1);
+    let (x, y) = place_of(&found, "Point");
+    assert!(x > 100.0 * MM && x < 115.0 * MM, "{found:?}");
+    assert!(y > 200.0 * MM && y < 206.0 * MM, "{found:?}");
+    assert!(place_of(&found, "Other").1 > y, "{found:?}");
+    let (beside, one) = (place_of(&found, "Beside"), place_of(&found, "One"));
+    assert!(
+        one.0 > 150.0 * MM && (one.1 - beside.1).abs() < 20.0,
+        "{found:?}"
+    );
+    let word = Office::of(&made(&design(Docx, html)).data);
+    let place = format!(
+        "<wp:posOffset>{}</wp:posOffset>",
+        (100.0 * MM * 12_700.0).round()
+    );
+    let shown = word.part("word/document.xml");
+    assert!(shown.contains(&place), "{place} is not in {shown}");
+}
+
 /// Somebody could write a file that takes forever.
 #[test]
 fn a_design_takes_no_long_time() {
@@ -1813,6 +1988,392 @@ fn files_that_do_more_are_refused() {
             .map_err(|e| e.message().to_string());
         let said = found.clone().err().unwrap_or_default();
         assert!(said.contains(text), "{name} {text}: {found:?}");
+    }
+}
+
+/// The needs of the document of Word with this kind, in a folder where nobody expects it.
+fn needing(kind: &str) -> Vec<u8> {
+    let needs = relations(&[("rId1", kind, "other/part.xml")]);
+    word_with(
+        "<w:p/>",
+        &[
+            ("word/_rels/document.xml.rels", &needs),
+            ("word/other/part.xml", "<a/>"),
+        ],
+    )
+}
+
+fn packed_with(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut parts = unpacked(&word_with("<w:p/>", &[]));
+    parts.insert(name.into(), data.into());
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in parts {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(&data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn drawing(inner: &str) -> Vec<u8> {
+    format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{inner}</svg>").into_bytes()
+}
+
+fn page(inner: &str) -> Vec<u8> {
+    format!("<a href=\"{{{{ link }}}}\">x</a>{inner}").into_bytes()
+}
+
+#[test]
+fn files_cannot_hide_what_they_do() {
+    let word = |body: &str| word_with(body, &[]);
+    let field = |text: &str| {
+        word(&format!(
+            "<w:p><w:r><w:instrText>{text}</w:instrText></w:r></w:p>"
+        ))
+    };
+    let formula = |text: &str| workbook(&format!("<f>{text}</f>"), &[]);
+    let x = "xmlns:x=\"http://www.w3.org/1999/xhtml\"";
+    let macros = word_with("<w:p/>", &[("word/vbaProject.bin", "x")]);
+    let harmless = word("<w:p/>");
+    // One in another one, and so on.
+    let deep = (0..5).fold(harmless, |inner, _| {
+        packed_with("word/embeddings/a.docx", &inner)
+    });
+    let types = format!(
+        "<Types xmlns=\"{TYPES}\"><Override PartName=\"/word/other.xml\" \
+         ContentType=\"application/vnd.ms-office.vba&#80;roject\"/></Types>"
+    );
+    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        // What a part is does not depend on its name.
+        ("a.docx", needing("vbaProject"), "macros"),
+        ("a.docx", needing("oleObject"), "another program"),
+        ("a.docx", needing("control"), "ActiveX"),
+        ("a.docx", needing("aFChunk"), "another program"),
+        ("a.docx", needing("webextensiontaskpanes"), "add-in"),
+        ("a.docx", needing("externalLink"), "another workbook"),
+        ("a.docx", needing("connections"), "data from elsewhere"),
+        (
+            "a.docx",
+            word_with("<w:p/>", &[("[Content_Types].xml", &types)]),
+            "macros",
+        ),
+        (
+            "a.docx",
+            packed_with("word/other/a.bin", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+            "another program",
+        ),
+        (
+            "a.docx",
+            packed_with("word/embeddings/a.docx", &macros),
+            "macros",
+        ),
+        ("a.docx", packed_with("word/media/a.png", &macros), "macros"),
+        (
+            "a.docx",
+            packed_with("word/embeddings/a.docx", &packed(&[("a.txt", "x")])),
+            "another program",
+        ),
+        ("a.docx", deep, "in it"),
+        // Letters that are written in another way.
+        (
+            "a.docx",
+            field("INCLUDE&#80;ICTURE \"https://a.example/a.png\""),
+            "INCLUDEPICTURE",
+        ),
+        ("a.docx", field("<![CDATA[DDEAUTO cmd]]>"), "DDEAUTO"),
+        ("a.docx", field("DDE<w:x/>AUTO cmd"), "DDEAUTO"),
+        (
+            "a.xlsx",
+            formula("_xlfn.WEBSE&#82;VICE(\"x\")"),
+            "WEBSERVICE",
+        ),
+        (
+            "a.xlsx",
+            formula("<![CDATA[_xlfn.WEBSERVICE(\"x\")]]>"),
+            "WEBSERVICE",
+        ),
+        ("a.xlsx", formula("WEBSERVICE (\"x\")"), "WEBSERVICE"),
+        ("a.xlsx", formula("cmd|'/c calc'!A0"), "DDE"),
+        // Styles, and elements that are not of a drawing.
+        (
+            "a.svg",
+            drawing("<style><![CDATA[@import url(https://a.example/a.css);]]></style>"),
+            "a.example",
+        ),
+        (
+            "a.svg",
+            drawing("<style><g/>@import 'https://a.example/a.css';</style>"),
+            "a.example",
+        ),
+        (
+            "a.svg",
+            drawing("<style>@im<!-- -->port 'https://a.example/a.css';</style>"),
+            "a.example",
+        ),
+        (
+            "a.svg",
+            drawing("<style>g{fill:\\75rl(https://a.example/a.svg)}</style>"),
+            "a.example",
+        ),
+        (
+            "a.svg",
+            drawing("<style>g{fill:image-set('https://a.example/a.png' 1x)}</style>"),
+            "a.example",
+        ),
+        (
+            "a.svg",
+            drawing("<style>@import 'data:text/css,a';</style>"),
+            "data:",
+        ),
+        (
+            "a.svg",
+            drawing("<g style=\"fill:u\\72l(https://a.example/a.svg)\"/>"),
+            "a.example",
+        ),
+        (
+            "a.svg",
+            [
+                b"<?xml-stylesheet href=\"https://a.example/a.css\"?>",
+                &drawing("")[..],
+            ]
+            .concat(),
+            "a.example",
+        ),
+        (
+            "a.svg",
+            drawing(&format!("<x:img {x} src=\"https://a.example/a.png\"/>")),
+            "web page",
+        ),
+        (
+            "a.svg",
+            drawing(&format!(
+                "<x:form {x}><x:input type=\"password\"/></x:form>"
+            )),
+            "web page",
+        ),
+        (
+            "a.svg",
+            drawing("<img xmlns=\"http://www.w3.org/1999/&#120;html\"/>"),
+            "web page",
+        ),
+        (
+            "a.svg",
+            drawing("<a><animate attributeName=\"href\" values=\"#;javascript:alert(1)\"/></a>"),
+            "href",
+        ),
+        (
+            "a.svg",
+            drawing("<a><set attributeName=\"xlink:href\" to=\"https://a.example\"/></a>"),
+            "href",
+        ),
+        (
+            "a.svg",
+            drawing("<a href=\"#\" ping=\"https://a.example\"/>"),
+            "ping",
+        ),
+        (
+            "a.html",
+            page(
+                "<svg><a><animate attributeName=\"href\" values=\"#;javascript:alert(1)\"/></a></svg>",
+            ),
+            "href",
+        ),
+        (
+            "a.html",
+            page("<a href=\"#\" ping=\"https://a.example\">x</a>"),
+            "ping",
+        ),
+        (
+            "a.html",
+            page("<meta http-equiv=\"Refresh\" content=\"0;url=https://a.example\">"),
+            "a.example",
+        ),
+        // Links that open something else than a web page.
+        (
+            "a.html",
+            page("<a href=\"file://a.example/share/x\">x</a>"),
+            "file://a.example/share/x",
+        ),
+        (
+            "a.html",
+            page("<a href=\"ms-word:ofe|u|https://a.example/a.docm\">x</a>"),
+            "ms-word:",
+        ),
+        (
+            "a.html",
+            page("<area href=\"\\\\a.example\\share\">"),
+            "a.example",
+        ),
+        (
+            "a.svg",
+            drawing("<a href=\"search-ms:query=x\"/>"),
+            "search-ms:",
+        ),
+        (
+            "a.docx",
+            field(" HYPERLINK \"\\\\\\\\a.example\\\\share\\\\x.exe\""),
+            "a.example",
+        ),
+        ("a.docx", field(" HYPERLINK \"file:///c:/x.exe\""), "file:"),
+        (
+            "a.xlsx",
+            formula("HYPERLINK(\"\\\\a.example\\x\",\"y\")"),
+            "a.example",
+        ),
+    ];
+    for (number, (name, data, text)) in cases.into_iter().enumerate() {
+        let found = attachments::look_into(name, &data).map_err(|e| e.message().to_string());
+        let said = found.clone().err().unwrap_or_default();
+        assert!(said.contains(text), "{number} {name} {text}: {found:?}");
+    }
+}
+
+/// A PDF may write the name of an action as an object of its own.
+#[test]
+fn actions_of_a_pdf_are_found_behind_references() {
+    use lopdf::{Object, dictionary};
+    let with = |object: Object, action: fn(Object) -> lopdf::Dictionary| {
+        let mut pdf = lopdf::Document::load_mem(&pdf_with(vec![leads("{{ link }}")])).unwrap();
+        let first = pdf.add_object(object);
+        // And that one can lead to another one.
+        let second = pdf.add_object(Object::Reference(first));
+        let link =
+            dictionary! {"Type" => "Annot", "Subtype" => "Link", "A" => action(second.into())};
+        pdf.add_object(link);
+        let mut data = Vec::new();
+        pdf.save_to(&mut data).unwrap();
+        data
+    };
+    let kind = |name: &str| {
+        with(
+            Object::Name(name.into()),
+            |name| dictionary! {"S" => name, "F" => "x"},
+        )
+    };
+    for name in ["Launch", "GoToR", "SubmitForm"] {
+        let found =
+            attachments::look_into("a.pdf", &kind(name)).map_err(|e| e.message().to_string());
+        assert!(
+            found.clone().is_err_and(|said| said.contains(name)),
+            "{name}: {found:?}"
+        );
+    }
+    let to = |address: &str| {
+        with(
+            Object::string_literal(address),
+            |address| dictionary! {"S" => "URI", "URI" => address},
+        )
+    };
+    for address in [
+        "file:///C:/Windows/System32/calc.exe",
+        "\\\\a.example\\share",
+        "javascript:x()",
+    ] {
+        let found =
+            attachments::look_into("a.pdf", &to(address)).map_err(|e| e.message().to_string());
+        assert!(
+            found.clone().is_err_and(|said| said.contains(address)),
+            "{address}: {found:?}"
+        );
+    }
+    let done = made_of("7.pdf", to("https://{{ link }}")).data;
+    assert_eq!(String::from_utf8_lossy(&done).matches(LINK).count(), 2);
+}
+
+/// What programs write into a file themselves is no reason to refuse it.
+#[test]
+fn harmless_files_are_taken() {
+    let sheet = workbook(
+        "<f>SUM(A1,1)</f><f>IF(A1=\"a|b\",1)</f><f>'a|b'!A1</f><f>HYPERLINK(\"https://a.example\")</f>",
+        &[],
+    );
+    let field = |text: &str| {
+        word_with(
+            &format!("<w:p><w:r><w:instrText>{text}</w:instrText></w:r></w:p>"),
+            &[],
+        )
+    };
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "a.docx",
+            packed_with("word/embeddings/Microsoft_Excel_Worksheet.xlsx", &sheet),
+        ),
+        (
+            "a.docx",
+            field(" HYPERLINK \"https://a.example/x\" \\o \"tip\""),
+        ),
+        ("a.docx", field(" HYPERLINK \\l \"_Toc1\"")),
+        ("a.docx", field(" HYPERLINK \"{{ link }}\"")),
+        ("a.docx", field(" PAGE \\* MERGEFORMAT")),
+        ("a.xlsx", sheet),
+        (
+            "a.svg",
+            drawing(
+                "<metadata><?xpacket begin=\"\"?><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/>\
+             </metadata><i:view xmlns:i=\"http://www.inkscape.org/namespaces/inkscape\"/>\
+             <style><![CDATA[g{fill:url(#a);src:url(data:font/woff2;base64,AA)}]]></style>\
+             <g style=\"fill:url(#a)\"><animate attributeName=\"x\" values=\"0;1\"/></g>\
+             <a href=\"https://a.example\"/><a href=\"#a\"/><use href=\"#a\"/>\
+             <image href=\"data:image/png;base64,AA\"/>",
+            ),
+        ),
+        (
+            "a.html",
+            page(
+                "<a href=\"mailto:a@a.example\">x</a><a href=\"#top\">x</a>\
+             <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">",
+            ),
+        ),
+    ];
+    for (number, (name, data)) in cases.into_iter().enumerate() {
+        let found = attachments::look_into(name, &data).map_err(|e| e.message().to_string());
+        assert!(found.is_ok(), "{number} {name}: {found:?}");
+    }
+}
+
+#[test]
+fn a_qr_code_stands_only_in_the_text_of_word() {
+    let picture = "<w:p><w:r><w:drawing><wp:docPr xmlns:wp=\"x\" id=\"1\" descr=\"{{ qrcode }}\"/>\
+                   </w:drawing></w:r></w:p>";
+    let text = "<w:p><w:r><w:t>{{ qrcode }}</w:t></w:r></w:p>";
+    for body in [picture.to_string(), format!("{text}{picture}")] {
+        let found = attachments::look_into("a.docx", &word_with(&body, &[]));
+        let said = found.map_err(|e| e.message().to_string()).unwrap_err();
+        assert!(said.contains("alternative text"), "{said}");
+    }
+}
+
+/// The text becomes UTF-8, so the file must not say anything else.
+#[test]
+fn letters_stay_what_they_are() {
+    let page = "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; \
+                charset=windows-1250\"></head><body>zażółć <a href=\"{{ link }}\">x</a></body></html>";
+    let (old, _, _) = encoding_rs::WINDOWS_1250.encode(page);
+    let done = made_of("7.html", old.into_owned()).data;
+    // This says it for every browser, whatever else stands there.
+    assert!(done.starts_with(b"\xef\xbb\xbf"), "{done:?}");
+    assert!(String::from_utf8(done).unwrap().contains("zażółć"));
+
+    let svg = |encoding: &str| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"{encoding}\" standalone=\"no\"?>\
+             <svg xmlns=\"http://www.w3.org/2000/svg\"><text>zażółć</text></svg>"
+        )
+    };
+    let utf16 = svg("UTF-16");
+    let utf16: Vec<u8> = [0xfeff]
+        .into_iter()
+        .chain(utf16.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let latin = svg("iso-8859-2");
+    let (old, _, _) = encoding_rs::ISO_8859_2.encode(&latin);
+    for data in [utf16, old.into_owned()] {
+        let done = String::from_utf8(made_of("7.svg", data).data).unwrap();
+        assert!(done.contains("zażółć"), "{done}");
+        assert!(
+            done.starts_with("<?xml version=\"1.0\" standalone=\"no\"?>"),
+            "{done}"
+        );
     }
 }
 

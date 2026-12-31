@@ -52,9 +52,7 @@ impl Dots {
     }
 
     fn of_png(data: &[u8]) -> Option<Self> {
-        let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
-        decoder.set_transformations(png::Transformations::normalize_to_color8());
-        let mut reader = decoder.read_info().ok()?;
+        let mut reader = png_reader(data)?;
         let mut dots = vec![0; reader.output_buffer_size()?];
         let info = reader.next_frame(&mut dots).ok()?;
         dots.truncate(info.buffer_size());
@@ -65,45 +63,118 @@ impl Dots {
             png::ColorType::Rgba => ("DeviceRGB", 3, true),
             png::ColorType::Indexed => return None,
         };
-        let (data, alpha) = if has_alpha {
-            let each = dots.chunks_exact(colours + 1);
-            let alpha = each.clone().map(|dot| dot[colours]).collect();
-            let data = each.flat_map(|dot| &dot[..colours]).copied().collect();
-            (data, Some(alpha))
-        } else {
-            (dots, None)
-        };
+        let size = (info.width, info.height);
+        let mut alpha = None;
+        if has_alpha {
+            let seen: Vec<u8> = dots.chunks_exact(colours + 1).map(|d| d[colours]).collect();
+            // Most pictures only could have parts that nobody sees.
+            if seen.iter().any(|seen| *seen != u8::MAX) {
+                alpha = Some(packed(size, 1, &seen)?);
+            }
+            // The rest moves together where it is: a second copy could be large.
+            let count = seen.len();
+            for n in 0..count {
+                let from = n * (colours + 1);
+                dots.copy_within(from..from + colours, n * colours);
+            }
+            dots.truncate(count * colours);
+        }
         Some(Self {
             width: info.width,
             height: info.height,
             kind,
             is_jpeg: false,
-            data,
+            data: packed(size, colours, &dots)?,
             alpha,
         })
     }
 
     fn put(&self, pdf: &mut Document) -> ObjectId {
-        let about = |kind: &str| {
-            dictionary! {
+        let about = |kind: &str, is_jpeg: bool| {
+            let mut about = dictionary! {
                 "Type" => "XObject",
                 "Subtype" => "Image",
                 "Width" => i64::from(self.width),
                 "Height" => i64::from(self.height),
                 "ColorSpace" => kind,
                 "BitsPerComponent" => 8,
+            };
+            if is_jpeg {
+                about.set("Filter", "DCTDecode");
+                return about;
             }
+            about.set("Filter", "FlateDecode");
+            let way = dictionary! {
+                // As in a PNG: each line says how it follows from the one before.
+                "Predictor" => 15,
+                "Colors" => if kind == "DeviceRGB" { 3 } else { 1 },
+                "BitsPerComponent" => 8,
+                "Columns" => i64::from(self.width),
+            };
+            about.set("DecodeParms", way);
+            about
         };
-        let mut main = about(self.kind);
-        if self.is_jpeg {
-            main.set("Filter", "DCTDecode");
-        }
+        let mut main = about(self.kind, self.is_jpeg);
         if let Some(alpha) = &self.alpha {
-            let id = pdf.add_object(Stream::new(about("DeviceGray"), alpha.clone()));
-            main.set("SMask", id);
+            let alpha = Stream::new(about("DeviceGray", false), alpha.clone());
+            main.set("SMask", pdf.add_object(alpha));
         }
         pdf.add_object(Stream::new(main, self.data.clone()))
     }
+}
+
+/// Reads the dots of a PNG, eight bits for each colour.
+fn png_reader(data: &[u8]) -> Option<png::Reader<std::io::Cursor<&[u8]>>> {
+    if picture::read(data)?.is_too_large() {
+        return None;
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.read_info().ok()
+}
+
+/// Whether a PDF can have this picture. It takes no more memory than one line of it.
+pub fn can_show(data: &[u8]) -> bool {
+    let Some(found) = picture::read(data) else {
+        return false;
+    };
+    if !found.is_png {
+        return [1, 3].contains(&found.colours);
+    }
+    let Some(mut reader) = png_reader(data) else {
+        return false;
+    };
+    loop {
+        match reader.next_row() {
+            Ok(Some(_)) => {}
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Dots as a PDF has them, packed. A PNG has them in the same way.
+fn packed((width, height): (u32, u32), colours: usize, dots: &[u8]) -> Option<Vec<u8>> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(match colours {
+        3 => png::ColorType::Rgb,
+        _ => png::ColorType::Grayscale,
+    });
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(dots).ok()?;
+    writer.finish().ok()?;
+    let mut done = Vec::with_capacity(file.len());
+    // Behind the first eight bytes, each part has its size, its kind, its data and a sum.
+    let mut rest = file.get(8..)?;
+    while let Some((size, more)) = rest.split_first_chunk::<4>() {
+        let size = usize::try_from(u32::from_be_bytes(*size)).ok()?;
+        if more.starts_with(b"IDAT") {
+            done.extend_from_slice(more.get(4..4 + size)?);
+        }
+        rest = more.get(size + 8..)?;
+    }
+    Some(done)
 }
 
 // ---- the letters ----
@@ -388,7 +459,7 @@ impl<'a> Pages<'a> {
     }
 }
 
-/// `dots` are the pictures of the design that a PDF can show.
+/// `dots` are the pictures of the design.
 pub fn write(filled: &Filled<'_>, dots: &BTreeMap<Image, Dots>) -> Result<Vec<u8>, ApiError> {
     let (width, height) = super::design::size(filled.paper);
     let mut pages = Pages {

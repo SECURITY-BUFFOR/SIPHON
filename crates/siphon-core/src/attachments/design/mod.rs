@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use model::Pictures;
+use model::{COLUMNS_MAX, Pictures};
 use siphon_db::emails::{Attachment, AttachmentKind, Paper, PaperSize};
 use siphon_protocol::text;
 use style::Colour;
@@ -230,7 +230,7 @@ pub fn problems(a: &Attachment, files: Option<&Files>) -> Vec<(u32, String)> {
     wrong_text(&tree, &mut found);
     wrong_places(&tree, &a.paper, &mut found);
     for child in tree.nodes() {
-        wrong_in(child, false, files, &mut found);
+        wrong_in(child, false, a.kind, files, &mut found);
     }
     let shown = shown_text(&tree);
     if a.kind == AttachmentKind::Pdf {
@@ -264,7 +264,13 @@ fn shown_text(tree: &Node) -> String {
     shown
 }
 
-fn wrong_in(node: &Node, in_page: bool, files: Option<&Files>, found: &mut Vec<(usize, String)>) {
+fn wrong_in(
+    node: &Node,
+    in_page: bool,
+    kind: AttachmentKind,
+    files: Option<&Files>,
+    found: &mut Vec<(usize, String)>,
+) {
     let at = node.at;
     let mut say = |text: String| found.push((at, text));
     let tag = node.tag.as_str();
@@ -280,8 +286,16 @@ fn wrong_in(node: &Node, in_page: bool, files: Option<&Files>, found: &mut Vec<(
         found.extend(wrong_address(node.attribute("href")).map(|text| (at, text)));
     }
     if tag == "img" {
-        let wrong = wrong_picture(node.attribute("src").trim(), files);
+        let wrong = wrong_picture(node.attribute("src").trim(), kind, files);
         found.extend(wrong.map(|text| (at, text)));
+    }
+    if tag == "table" {
+        let columns = model::columns_of(node);
+        if columns > COLUMNS_MAX {
+            let text =
+                format!("This table has {columns} columns. It can have up to {COLUMNS_MAX}.");
+            found.push((at, text));
+        }
     }
     for (_, name) in text::placeholders(node.attribute("style")) {
         if name != "company.colour" {
@@ -289,7 +303,7 @@ fn wrong_in(node: &Node, in_page: bool, files: Option<&Files>, found: &mut Vec<(
         }
     }
     for inner in node.nodes() {
-        wrong_in(inner, in_page || tag == "section", files, found);
+        wrong_in(inner, in_page || tag == "section", kind, files, found);
     }
 }
 
@@ -357,7 +371,7 @@ fn wrong_address(address: &str) -> Option<String> {
     })
 }
 
-fn wrong_picture(source: &str, files: Option<&Files>) -> Option<String> {
+fn wrong_picture(source: &str, kind: AttachmentKind, files: Option<&Files>) -> Option<String> {
     if source.is_empty() {
         let text = "This picture is still empty. Choose one for it, or take it out.";
         return Some(text.into());
@@ -373,8 +387,24 @@ fn wrong_picture(source: &str, files: Option<&Files>) -> Option<String> {
                 "The picture “{path}” is not there. Upload it, or choose another one."
             ));
         };
-        return super::picture::read(&file.data).is_none().then(|| {
-            format!("Only PNG and JPEG pictures can stand in a file, and “{path}” is neither.")
+        let Some(picture) = super::picture::read(&file.data) else {
+            return Some(format!(
+                "Only PNG and JPEG pictures can stand in a file, and “{path}” is neither."
+            ));
+        };
+        if picture.is_too_large() {
+            return Some(format!(
+                "The picture “{path}” has more than 40 million dots. Make it smaller, and upload \
+                 it again."
+            ));
+        }
+        let is_wrong = kind == AttachmentKind::Pdf && !super::pdf::can_show(&file.data);
+        return is_wrong.then(|| match picture.is_png {
+            true => format!("The picture “{path}” is damaged. Save it again, and upload that."),
+            false => format!(
+                "A PDF cannot show “{path}”, which has the colours of a printer (CMYK). Save it as \
+                 a normal picture (RGB), and upload that."
+            ),
         });
     }
     Some("A picture has to be one of the files of the email. Upload it, then choose it.".into())

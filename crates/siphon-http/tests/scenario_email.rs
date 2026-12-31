@@ -617,6 +617,60 @@ async fn files_of_their_own_come_with_the_email() {
     assert!(v.to_string().contains("Upload it again"), "{v}");
 }
 
+/// Whoever closes the page before saving leaves the file behind that they uploaded.
+#[tokio::test]
+async fn files_that_nobody_saved_go_with_the_next_save() {
+    let mut w = World::new(false).await;
+    w.written().await;
+    let path = || format!("attachments/{}.docx", Uuid::new_v4());
+    let (left, own) = (path(), path());
+    for path in [left.as_str(), &own, "img/a.txt"] {
+        let (status, v) = w.give(path, &docx("Hi", 3 << 19)).await;
+        assert_eq!(status, StatusCode::CREATED, "{path}: {v}");
+    }
+    let a = json!({"id": Uuid::new_v4(), "kind": "own", "name": "Rules", "file": own});
+    let (status, v) = w.put(json!({"version": 1, "attachments": [a]})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let mut paths: Vec<String> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| text(&f["path"]))
+        .collect();
+    paths.sort_unstable();
+    assert_eq!(paths, [own, "img/a.txt".to_string()]);
+    assert_eq!(w.app.files_on_disk(), 2);
+}
+
+/// Each attachment has its own copy of a picture, and mail servers count all of them.
+#[tokio::test]
+async fn an_email_that_no_mail_server_takes_is_a_problem() {
+    let mut w = World::new(false).await;
+    w.written().await;
+    let mut seed = 1_u32;
+    let noise = std::iter::repeat_with(|| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    });
+    let mut jpeg = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x03\xff\xd9".to_vec();
+    jpeg.extend(noise.take(1_900_000));
+    let (status, v) = w.give("img/a.jpg", &jpeg).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let with = |count: usize| {
+        let html = "<section><p>{{ link }}</p><img src=\"img/a.jpg\"></section>";
+        let all = (0..count).map(|n| {
+            json!({"id": Uuid::new_v4(), "kind": "docx", "name": format!("Rules {n}"), "html": html})
+        });
+        json!({"version": 1, "attachments": all.collect::<Vec<_>>()})
+    };
+    let (status, v) = w.put(with(5)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let said = text(&v["problems"][0]["text"]);
+    assert!(said.contains("12.") && said.contains("10 MB"), "{said}");
+    let (status, v) = w.put(with(3)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+}
+
 fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, data) in files {

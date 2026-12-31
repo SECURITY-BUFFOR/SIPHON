@@ -1,5 +1,6 @@
 //! Changes in XML that leave everything else as it is, letter by letter.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use html_escape::decode_html_entities;
@@ -58,6 +59,20 @@ pub fn attribute(e: &BytesStart<'_>, name: &str) -> Option<String> {
     let mut all = all.with_checks(false).flatten();
     let found = all.find(|a| local(a.key.as_ref()) == name)?;
     Some(decode_html_entities(&*found.value).into_owned())
+}
+
+/// What an event adds to the text of its element. Letters can also stand in it as `&#80;` or in
+/// `<![CDATA[…]]>`, and every program that reads the file sees the same.
+pub fn text_of<'a>(event: &'a Event<'_>) -> Option<Cow<'a, str>> {
+    match event {
+        Event::Text(text) => Some(decode_html_entities(&**text)),
+        Event::CData(text) => Some(Cow::Borrowed(text)),
+        Event::GeneralRef(name) => {
+            let whole = format!("&{};", &**name);
+            Some(Cow::Owned(decode_html_entities(&whole).into_owned()))
+        }
+        _ => None,
+    }
 }
 
 /// An element that begins, whether or not something stands in it.

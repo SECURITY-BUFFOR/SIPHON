@@ -177,6 +177,29 @@ pub struct Group {
     pub joined: bool,
 }
 
+impl Group {
+    /// One row with a cell for each of these.
+    pub fn side_by_side(columns: Vec<Share>, cells: [Vec<Block>; 2]) -> Self {
+        let cells = cells.into_iter().map(|blocks| Cell {
+            span: 1,
+            frame: Frame::NONE,
+            padding: Sides::default(),
+            upright: Upright::Top,
+            blocks,
+        });
+        let row = Row {
+            cells: cells.collect(),
+            height: 0.0,
+        };
+        Self {
+            columns,
+            rows: vec![row],
+            shrinks: false,
+            ..one_cell(Vec::new())
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Block {
     Text(Text),
@@ -217,7 +240,7 @@ impl Stored {
             width,
             height,
             ..
-        } = picture::read(data)?;
+        } = picture::read(data).filter(|found| !found.is_too_large())?;
         Some(Self {
             data: data.to_vec(),
             is_png,
@@ -822,6 +845,25 @@ impl Builder<'_> {
                 });
                 blocks.extend(self.placed(block, &style, around));
             }
+            "ul" | "ol" if style.is_free() || style.has("float") => {
+                let around = Around {
+                    indent: 0.0,
+                    ..around.clone()
+                };
+                let mut own = Vec::new();
+                self.list(node, &around, &style, &mut own);
+                if let Some(margin) = own.first_mut().and_then(margin_of) {
+                    margin.top = 0.0;
+                }
+                if let Some(margin) = own.last_mut().and_then(margin_of) {
+                    margin.bottom = 0.0;
+                }
+                let group = Group {
+                    width: Length::read(style.get("width"), around.look.size),
+                    ..one_cell(own)
+                };
+                blocks.extend(self.placed(Block::Group(group), &style, &around));
+            }
             "ul" | "ol" => self.list(node, around, &style, blocks),
             "table" => blocks.extend(self.table(node, around, &style)),
             "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" => {
@@ -1188,14 +1230,28 @@ pub fn rows_of(table: &Node) -> Vec<&Node> {
     rows
 }
 
+/// Over how many columns a cell goes, whatever somebody wrote.
+fn wanted_span(cell: &Node) -> usize {
+    let span = cell.attribute("colspan").trim().parse();
+    span.unwrap_or(1_usize).max(1)
+}
+
 /// Over how many columns a cell goes.
 pub fn span(cell: &Node) -> usize {
-    let span = cell.attribute("colspan").trim().parse().unwrap_or(1_usize);
-    span.clamp(1, COLUMNS_MAX)
+    wanted_span(cell).min(COLUMNS_MAX)
+}
+
+/// How many columns a table has.
+pub fn columns_of(table: &Node) -> usize {
+    let rows = rows_of(table).into_iter().map(|row| {
+        let cells = row.nodes().filter(|n| CELLS.contains(&n.tag.as_str()));
+        cells.map(wanted_span).fold(0, usize::saturating_add)
+    });
+    rows.max().unwrap_or(0)
 }
 
 /// More columns than Excel would show on one page.
-const COLUMNS_MAX: usize = 26;
+pub const COLUMNS_MAX: usize = 26;
 
 /// Text as browsers show it: every space, also a new line, is one blank.
 fn seen(text: &str) -> String {

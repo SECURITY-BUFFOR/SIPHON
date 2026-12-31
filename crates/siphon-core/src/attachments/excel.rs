@@ -650,12 +650,14 @@ fn sheet_name(title: &str, number: usize, known: &[String]) -> String {
     let letters = title.chars().filter(|c| !"[]:*?/\\".contains(*c));
     let name: String = letters.take(31).collect();
     let name = name.trim_matches([' ', '\'']);
-    let is_known = known
-        .iter()
-        .any(|k| k.to_lowercase() == name.to_lowercase());
+    let is_known = |name: &str| {
+        let name = name.to_lowercase();
+        known.iter().any(|k| k.to_lowercase() == name)
+    };
     // Excel keeps the last one for itself.
-    if name.is_empty() || is_known || name.eq_ignore_ascii_case("history") {
-        return format!("Sheet{number}");
+    if name.is_empty() || is_known(name) || name.eq_ignore_ascii_case("history") {
+        let mut others = (number..).map(|number| format!("Sheet{number}"));
+        return others.find(|name| !is_known(name)).unwrap_or_default();
     }
     name.into()
 }

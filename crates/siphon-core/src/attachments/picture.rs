@@ -10,6 +10,16 @@ pub struct Picture {
     pub colours: u8,
 }
 
+/// So many dots a PNG can have. More would fill the memory of whoever opens it, and a tiny file can
+/// say that it has them.
+const DOTS_MAX: u64 = 40_000_000;
+
+impl Picture {
+    pub fn is_too_large(&self) -> bool {
+        self.is_png && u64::from(self.width) * u64::from(self.height) > DOTS_MAX
+    }
+}
+
 /// What a PNG or JPEG says about its size.
 pub fn read(data: &[u8]) -> Option<Picture> {
     let (is_png, width, height, colours) = if data.starts_with(b"\x89PNG\r\n\x1a\n") {

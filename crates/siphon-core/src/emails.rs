@@ -18,11 +18,11 @@ use crate::blocks::{self, Around, For};
 use crate::files::{self, StoredFile};
 use crate::input::Input;
 use crate::page_files::{self, NewFile, Owner};
-use crate::pages::email::{self, Imported, Problem, SUBJECT_MAX};
-use crate::pages::{self, Brand, Files, HTML_MAX, Kind, View, megabytes};
+use crate::pages::email::{self, Imported, Part, Problem, SUBJECT_MAX};
+use crate::pages::{self, Brand, EMAIL_MAX, Files, HTML_MAX, Kind, View, megabytes};
 use crate::preview::sample;
 use crate::scenarios::{self, Place, Scenario, Upload, aside};
-use crate::{ApiError, AppContext, agents, campaigns, code};
+use crate::{ApiError, AppContext, agents, campaigns, code, letter};
 
 pub type Email = EmailRow;
 
@@ -32,7 +32,7 @@ const TEXT_MAX: usize = 200 * 1024;
 const SAMPLE_LINK: &str = "https://www.example.com/a1b2c3d4";
 
 /// Who writes as long as nobody has chosen a sender.
-const SAMPLE_SENDER: &str = "sender@example.com";
+pub(crate) const SAMPLE_SENDER: &str = "sender@example.com";
 
 /// Where everything leads that one person gets.
 #[derive(Clone, Debug)]
@@ -261,6 +261,27 @@ async fn record(ctx: &AppContext, event: Event, place: &Place, s: &Scenario, mut
     audit::record(ctx, event, actor, Some(subject), details).await;
 }
 
+/// Whether many mail servers would refuse this email. Without attachments, its files cannot be
+/// that large.
+fn too_large(c: &EmailContent, files: &Files, brand: &Brand) -> Result<Option<Problem>, ApiError> {
+    if c.attachments.is_empty() {
+        return Ok(None);
+    }
+    let size = letter::size_of(c, files, brand)?;
+    Ok((size > EMAIL_MAX).then(|| Problem {
+        part: Part::Attachment,
+        line: 0,
+        text: format!(
+            "With its attachments this email has {}, and many mail servers refuse more than {}. \
+             Each attachment has its own copy of every picture in it. Take some out, or make them \
+             smaller.",
+            megabytes(size),
+            megabytes(EMAIL_MAX)
+        ),
+        attachment: None,
+    }))
+}
+
 /// `{version, subject, html, text, attachments}`. Without a version it is the first email of the scenario, and
 /// what is not given is made up.
 pub async fn save(
@@ -290,13 +311,19 @@ pub async fn save(
         None => pages::Files::new(),
     };
     let brand = place.brand(ctx).await?;
+    // Also those that somebody uploaded without saving the attachment.
+    let needed = attachments::own_files(&new.attachments);
+    let gone = files.keys().filter(|path| attachments::is_own(path));
+    let gone = gone.filter(|path| !needed.contains(path.as_str()));
+    let gone: Vec<String> = gone.cloned().collect();
     let (new, found) = aside(move || -> Result<_, ApiError> {
         let mut new = new;
-        let found = problems(&new, Some(&files));
+        let mut found = problems(&new, Some(&files));
         if found.is_empty() {
             // It must be possible to finish it, too.
             pages::render(&new.html, &files, &brand, View::Email)?;
             attachments::note_codes(&mut new.attachments, &files);
+            found.extend(too_large(&new, &files, &brand)?);
         }
         Ok((new, found))
     })
@@ -317,9 +344,6 @@ pub async fn save(
     let pool = &ctx.db.pool;
     let row = match &old {
         Some(old) => {
-            let needed = attachments::own_files(&new.attachments);
-            let before = attachments::own_files(&old.content.attachments);
-            let gone: Vec<String> = before.difference(&needed).map(|p| p.to_string()).collect();
             let files = FilesOfEmail::Without(&gone);
             let saved = siphon_db::emails::save(pool, old.id, old.version, &new, files).await?;
             match saved {

@@ -4,9 +4,9 @@
 use siphon_protocol::text::escaped;
 
 use super::design::model::{
-    Align, Block, Cell, Group, Image, Look, Picture, Rule, Run, Text, Upright,
+    Align, Block, Cell, Group, Image, Look, Picture, Rule, Run, Share, Text, Upright,
 };
-use super::design::style::{Colour, Edge, Line, WHITE};
+use super::design::style::{Colour, Edge, Length, Line, WHITE};
 use super::design::{Filled, margin, size};
 use super::fonts::{font, name};
 use super::layout::{columns, height_of, place_of, size_of, width_in};
@@ -139,6 +139,58 @@ enum Stands {
     Right,
     /// So many units from the upper left corner.
     Free(u32, u32),
+}
+
+/// The same with a column of its own for everything that has text beside it.
+fn in_columns(blocks: &[Block], room: f64) -> Vec<Block> {
+    let mut done = Vec::new();
+    for (n, block) in blocks.iter().enumerate() {
+        match block {
+            Block::Side(inner, is_left) => {
+                let around = match &**inner {
+                    Block::Group(g) => g.margin.left + g.margin.right,
+                    Block::Picture(p) => p.margin.left + p.margin.right,
+                    _ => 0.0,
+                };
+                let side = (width_in(inner, room) + around).min(room);
+                let inner = in_columns(std::slice::from_ref(inner), side);
+                let rest = in_columns(&blocks[n + 1..], room - side);
+                if rest.is_empty() || side + 1.0 > room {
+                    done.extend(inner);
+                    done.extend(rest);
+                    return done;
+                }
+                let own = Share::Fixed(Length::Points(side));
+                let (columns, cells) = match is_left {
+                    true => (vec![own, Share::Rest(1.0)], [inner, rest]),
+                    false => (vec![Share::Rest(1.0), own], [rest, inner]),
+                };
+                done.push(Block::Group(Group::side_by_side(columns, cells)));
+                return done;
+            }
+            Block::Group(g) => done.push(Block::Group(without_sides(g, room))),
+            block => done.push(block.clone()),
+        }
+    }
+    done
+}
+
+fn without_sides(g: &Group, room: f64) -> Group {
+    let mut g = g.clone();
+    let columns = columns(&g, place_of(&g, 0.0, room).1);
+    let gap = g.gap;
+    for row in &mut g.rows {
+        let mut at = 0;
+        for cell in &mut row.cells {
+            let to = (at + cell.span).min(columns.len());
+            let own = &columns[at.min(to)..to];
+            let width = own.iter().sum::<f64>() + gap * (own.len().max(1) - 1) as f64;
+            let width = (width - cell.padding.left - cell.padding.right).max(1.0);
+            cell.blocks = in_columns(&cell.blocks, width);
+            at = to;
+        }
+    }
+    g
 }
 
 struct Writer<'a, 'f> {
@@ -340,7 +392,8 @@ impl Writer<'_, '_> {
         format!("<w:r><w:drawing>{anchor}</w:drawing></w:r>")
     }
 
-    /// Anything else stands in a box that nobody sees.
+    /// Anything else stands in a box that nobody sees. Word calls a file damaged when such a box
+    /// has another one in it.
     fn placed(&mut self, block: &Block, stands: &Stands, room: f64) -> String {
         let (block, space) = match block {
             Block::Picture(p) => return self.placed_picture(p, stands, room),
@@ -353,6 +406,10 @@ impl Writer<'_, '_> {
             block => (block.clone(), [0.0; 4]),
         };
         let own = width_in(&block, room - space[1] - space[3]);
+        let block = match block {
+            Block::Group(g) => Block::Group(without_sides(&g, own)),
+            block => block,
+        };
         let blocks = std::slice::from_ref(&block);
         let height = height_of(blocks, own) + 4.0;
         // Text without anything around it needs no table.

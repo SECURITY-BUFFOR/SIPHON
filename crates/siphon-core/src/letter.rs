@@ -13,10 +13,11 @@ use siphon_protocol::text;
 
 use crate::attachments::{Made, Reader, Ready};
 use crate::companies::Company;
-use crate::emails::{self, Email, Values};
+use crate::emails::{self, Email, Links, SAMPLE_SENDER, Values};
 use crate::headers::{self, Header};
 use crate::page_files::{self, Owner};
-use crate::pages::{self, Attached, Brand};
+use crate::pages::{self, Attached, Brand, Files};
+use crate::preview::sample;
 use crate::scenarios::{aside, brand};
 use crate::{ApiError, AppContext, code};
 
@@ -73,22 +74,22 @@ impl Prepared {
     pub async fn of(ctx: &AppContext, email: Email, company: &Company) -> Result<Self, ApiError> {
         let files = page_files::read_all(ctx, Owner::Email(email.id)).await?;
         let brand = brand(ctx, company).await?;
-        aside(move || {
-            let content = email.content;
-            let (html, attached) = pages::render_email(&content.html, &files, &brand)?;
-            let pictures = attached.into_iter().map(picture);
-            let attachments = content.attachments.iter().cloned();
-            let attachments = attachments.map(|a| Ready::of(a, &files, &brand));
-            Ok(Self {
-                attachments: attachments.collect::<Result<_, _>>()?,
-                pictures: pictures.collect::<Result<_, _>>()?,
-                has_code: emails::has_code(&html),
-                content,
-                html,
-                brand,
-            })
+        aside(move || Self::from(email.content, &files, brand)).await?
+    }
+
+    fn from(content: EmailContent, files: &Files, brand: Brand) -> Result<Self, ApiError> {
+        let (html, attached) = pages::render_email(&content.html, files, &brand)?;
+        let pictures = attached.into_iter().map(picture);
+        let attachments = content.attachments.iter().cloned();
+        let attachments = attachments.map(|a| Ready::of(a, files, &brand));
+        Ok(Self {
+            attachments: attachments.collect::<Result<_, _>>()?,
+            pictures: pictures.collect::<Result<_, _>>()?,
+            has_code: emails::has_code(&html),
+            content,
+            html,
+            brand,
         })
-        .await?
     }
 
     /// The names of the placeholders in it, also in files that somebody made.
@@ -151,6 +152,27 @@ impl Prepared {
             .multipart(body)
             .map_err(ApiError::internal)
     }
+}
+
+/// How many bytes mail servers get when a made-up person gets this email.
+pub(crate) fn size_of(c: &EmailContent, files: &Files, brand: &Brand) -> Result<usize, ApiError> {
+    let prepared = Prepared::from(c.clone(), files, brand.clone())?;
+    let mut person = sample();
+    emails::name_columns(prepared.names(), &mut person);
+    let links = Links::sample();
+    let values = Values {
+        person,
+        links: &links,
+    };
+    let letter = Letter {
+        from: mailbox(&brand.name, SAMPLE_SENDER)?,
+        to: mailbox("", SAMPLE_SENDER)?,
+        mark: None,
+        headers: &[],
+        picture: true,
+        zone: Tz::UTC,
+    };
+    Ok(prepared.compose(&values, letter)?.formatted().len())
 }
 
 /// An address as mail servers take it. The name is empty when nobody knows it.

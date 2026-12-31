@@ -39,6 +39,44 @@ fn refused(text: impl Into<String>) -> ApiError {
     ApiError::bad_request(text)
 }
 
+/// Whether an address only opens a web page or a new message.
+fn is_harmless(address: &str) -> bool {
+    // Browsers leave these out, wherever they stand.
+    let address = address.trim().replace(['\n', '\r', '\t'], "");
+    let start = address
+        .split([':', '/', '\\', '#', '?'])
+        .next()
+        .unwrap_or_default();
+    let has_scheme = address[start.len()..].starts_with(':');
+    let known = ["http", "https", "mailto", "tel"];
+    if has_scheme {
+        return known
+            .iter()
+            .any(|scheme| start.eq_ignore_ascii_case(scheme));
+    }
+    // From a file on a computer, two of them lead to a folder in the network.
+    !address.starts_with(|c| "/\\".contains(c)) || !address[1..].starts_with(|c| "/\\".contains(c))
+}
+
+/// Whether an address has the placeholder for the link in it, however a program wrote it.
+fn leads_to_pages(address: &str) -> bool {
+    let plain = urlencoding::decode_binary(address.as_bytes());
+    let plain = String::from_utf8_lossy(&plain);
+    let names = text::placeholders(&plain);
+    names.iter().any(|(_, name)| *name == text::LINK)
+}
+
+/// Refuses a link that would open something else than a web page.
+fn check_link(address: &str) -> Result<(), ApiError> {
+    if is_harmless(address) || leads_to_pages(address) {
+        return Ok(());
+    }
+    Err(refused(format!(
+        "A link in this file leads to “{address}”, which is no address on the web. For the link to \
+         your pages, enter {{{{ link }}}} as its address."
+    )))
+}
+
 /// Names of placeholders that a file cannot have.
 fn wrong_name(name: &str) -> Option<String> {
     match name {

@@ -2,6 +2,7 @@
 //! the results say who opened it. The files load a picture or open a link and do nothing else.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -284,8 +285,8 @@ pub struct Ready {
     /// What people design here, and the pictures in it.
     design: Option<Node>,
     pictures: Pictures,
-    /// The same pictures for a PDF.
-    dots: BTreeMap<Image, pdf::Dots>,
+    /// The same pictures for a PDF, as soon as somebody needs one.
+    dots: OnceLock<BTreeMap<Image, pdf::Dots>>,
     /// What somebody made themselves.
     own: Option<Own>,
 }
@@ -297,24 +298,32 @@ impl Ready {
         let design = a.kind.is_designed().then(|| design::tree::read(&a.html));
         let design = design.transpose();
         let design = design.map_err(|(_, text)| ApiError::bad_request(text))?;
-        let pictures = match &design {
+        let mut pictures = match &design {
             Some(tree) => pictures_of(tree, files, brand),
             None => Pictures::default(),
         };
-        let mut dots = BTreeMap::new();
         if a.kind == AttachmentKind::Pdf {
-            let files = pictures.files.iter();
-            let files = files.map(|(path, stored)| (Image::File(path.clone()), stored));
-            let logo = pictures.logo.iter().map(|stored| (Image::Logo, stored));
-            let all = files.chain(logo);
-            dots.extend(all.filter_map(|(image, s)| Some((image, pdf::Dots::of(&s.data)?))));
+            // The name of the company stands there instead.
+            pictures.logo = pictures.logo.filter(|logo| pdf::can_show(&logo.data));
         }
         Ok(Self {
             design,
             pictures,
-            dots,
+            dots: OnceLock::new(),
             own: own.transpose()?,
             a,
+        })
+    }
+
+    /// The pictures as a PDF has them. That takes a while, so it happens once for everybody.
+    fn dots(&self) -> &BTreeMap<Image, pdf::Dots> {
+        self.dots.get_or_init(|| {
+            let files = self.pictures.files.iter();
+            let files = files.map(|(path, stored)| (Image::File(path.clone()), stored));
+            let logo = self.pictures.logo.iter();
+            let all = files.chain(logo.map(|stored| (Image::Logo, stored)));
+            all.filter_map(|(image, s)| Some((image, pdf::Dots::of(&s.data)?)))
+                .collect()
         })
     }
 
@@ -359,7 +368,7 @@ impl Ready {
                 AttachmentKind::Docx => word::write(filled)?,
                 AttachmentKind::Xlsx => excel::write(filled)?,
                 AttachmentKind::Pptx => powerpoint::write(filled)?,
-                AttachmentKind::Pdf => pdf::write(filled, &self.dots)?,
+                AttachmentKind::Pdf => pdf::write(filled, self.dots())?,
                 AttachmentKind::Html => web::page(filled).into_bytes(),
                 _ => web::drawing(filled).into_bytes(),
             })
