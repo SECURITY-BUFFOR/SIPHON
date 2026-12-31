@@ -48,6 +48,17 @@ opened it, so such a campaign does not start with them. See
 - A campaign no longer waits until the next restart when the database was away just as the backup at its start was ready.
 - Settings are saved all together or not at all, and only with their entry in the audit log. With several servers, each also learns
   about changes that were made while its connection to Redis was down.
+- When a session ends while a page is open, SIPHON says so and leads back in. What was typed there and not saved stays.
+- What an administrator changed last about a user is saved, also when they leave the page at once or take a change back while it is
+  being saved. The form for the next new user begins empty.
+- Pressing Enter twice no longer makes two lists, engagements, agents or library entries, or two backups.
+- When something cannot be removed or read, SIPHON says so: before, the question just stayed open, and ways to sign in that could
+  not be read were shown as "None".
+- The page editor also asks about text that is still being typed when somebody leaves with the keys of the browser.
+- Opening a web address with HTTP on port 443, or HTTPS on port 80, no longer changes its port.
+- The audit log always shows what the filter says.
+- Administrator mode is on after somebody confirmed who they are by single sign-on, and they come back to the page where they were.
+- Backup codes can be typed on phones.
 - When somebody cannot be signed out, SIPHON says so. When the database cannot be reached, it no longer says that nobody is
   signed in.
 
@@ -65,6 +76,8 @@ opened it, so such a campaign does not start with them. See
 - When the identity provider says that an email address is not verified, nobody is signed in with it.
 - SIPHON asks for the password of a sender or of the mailbox for reported emails again also when the port or the certificate of the
   authority changes. The same goes for the secret of a Microsoft 365 app and the certificate.
+- A new API token is shown once, however its window was closed, and SIPHON says when the browser did not copy it.
+- Whoever stops deleting a company, an engagement or an agent has to type its name again the next time.
 - A small reported email that unpacks to something huge no longer keeps the mailbox busy.
 - Agents cut off visitors who send endless headers, delete the keys of web addresses that were removed, and keep nothing of
   their old server when they are set up for another one.
