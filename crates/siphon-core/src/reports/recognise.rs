@@ -275,6 +275,8 @@ impl Search<'_> {
 mod tests {
     use std::io::{Cursor, Write};
 
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
     use siphon_protocol::link::Token;
 
     use super::*;
@@ -336,7 +338,12 @@ mod tests {
     #[test]
     fn what_comes_out_of_a_small_file_has_an_end() {
         let token = Token::random();
-        let link = format!("https://a.example/{token}");
+        // Nobody sees this link who does not open the email in which it is.
+        let link = STANDARD.encode(format!("Look at https://a.example/{token}"));
+        let link = format!(
+            "From: a@a.example\r\nSubject: Look\r\nMIME-Version: 1.0\r\n\
+             Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n{link}\r\n"
+        );
         // Each of the 40 inner emails is 20 KB and holds 40 times 10 KB.
         let inner = saved(40, &[b'.'; 10_000], b"");
         let email = saved(40, &inner, link.as_bytes());
