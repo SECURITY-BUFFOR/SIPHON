@@ -374,14 +374,15 @@ function apart(source: Source, files: Files, at: number): Change {
 const BLOCK = /^\s*(?:<style>([\s\S]*?)<\/style>\s*)?(<([a-z][\w:-]*)[\s\S]*?)\s*$/i;
 /** Where a block goes: behind this element, or to a place between others. */
 export type Goal = { after: number } | { spot: Spot };
-/** Puts a block into a page, as one change. `isEmail`: mail programs know fewer words. `null`: it cannot stand there. */
-export function used(html: string, files: Files, block: string, goal: Goal, isEmail: boolean): Restyled | null {
+/** Puts a block into a page, as one change. `saysAll`: everything says itself how it looks, as in emails. `null`: it cannot stand there. */
+export function used(source: Source, files: Files, block: string, goal: Goal, saysAll: boolean): Restyled | null {
+  const { html } = source;
   const [, css = '', text, tag] = BLOCK.exec(block) ?? [];
   if (!text) return null;
   const last = [html, ...Object.values(files)].flatMap((x) => [...x.matchAll(LOOK)]).reduce((most, [, n]) => Math.max(most, Number(n)), 0);
   const renamed = (x: string, names: RegExp) => x.replace(names, (_, before: string, n: string) => `${before}look-${last + Number(n)}`);
   const own = renamed(text, /(\sclass="?)look-(\d+)(?=["\s>])/g);
-  const steps = new Steps(new Source(html));
+  const steps = new Steps(source);
   let at = -1;
   const next = (act: (source: Source) => Change | null) => {
     const done = steps.next(act);
@@ -393,6 +394,6 @@ export function used(html: string, files: Files, block: string, goal: Goal, isEm
   at = put.at;
   next((s) => s.ownNames(at));
   if (css.trim() && !next((s) => s.addStyles(renamed(css.trim(), /(\.)look-(\d+)(?![\w-])/g)))) return null;
-  if (!isEmail) next((s) => apart(s, files, at));
+  if (!saysAll) next((s) => apart(s, files, at));
   return { edits: steps.edits(), at, from: [], all: [at], files: {} };
 }

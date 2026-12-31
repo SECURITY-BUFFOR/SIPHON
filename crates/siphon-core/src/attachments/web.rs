@@ -37,6 +37,9 @@ pub fn page(filled: &Filled<'_>) -> String {
     )
 }
 
+/// Word and the others set letters beside each other as they are.
+const AS_IN_OFFICE: &str = "font-kerning: none; font-variant-ligatures: none;";
+
 /// The pages for their editor. A line shows where the next sheet of paper begins, unless they are
 /// `endless`.
 pub fn editor(view: &View<'_>, tree: &Node, endless: bool) -> String {
@@ -53,7 +56,7 @@ pub fn editor(view: &View<'_>, tree: &Node, endless: bool) -> String {
         "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<style>\n{}\
          body {{ box-sizing: border-box; width: fit-content; min-width: 100%; margin: 0; \
          padding: 24px; background: #e4e7eb; }}\n\
-         section {{ width: {width:.2}pt; margin: 0 auto 24px; \
+         section {{ width: {width:.2}pt; margin: 0 auto 24px; {AS_IN_OFFICE} \
          box-shadow: 0 1px 6px rgba(0, 0, 0, 0.2); }}\n{ends}\
          </style>\n</head>\n<body>\n{}</body>\n</html>\n",
         base(view.paper),
@@ -253,7 +256,7 @@ pub fn preview(filled: &Filled<'_>, endless: bool) -> String {
     format!(
         "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>\n\
          body {{ margin: 0; padding: 24px 8px; background: #e4e7eb; }}\n\
-         .page {{ display: block; max-width: 100%; height: auto; margin: 0 auto 24px; \
+         .page {{ {AS_IN_OFFICE} display: block; max-width: 100%; height: auto; margin: 0 auto 24px; \
          box-shadow: 0 1px 6px rgba(0, 0, 0, 0.2); }}\n\
          </style>\n</head>\n<body>\n{pages}</body>\n</html>\n",
         escaped(&filled.title)

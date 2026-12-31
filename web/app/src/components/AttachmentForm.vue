@@ -1,5 +1,5 @@
 <template>
-  <form-dialog v-model="open" :title="before ? 'Change the attachment' : 'Add an attachment'" :button-text="before ? 'Apply' : 'Add'" :disabled="busy || !form.name.trim() || (own && !form.file)" wide @submit="done">
+  <form-dialog v-model="open" :title="before ? 'Change the attachment' : 'Add an attachment'" :button-text="before ? 'Apply' : designed ? 'Add and design' : 'Add'" :disabled="busy || !form.name.trim() || (own && !form.file)" wide @submit="done">
     <v-select label="Kind of file" :model-value="form.kind" :items="kinds" hide-details @update:model-value="turnInto" />
     <p class="muted">{{ KINDS[form.kind].sees }}</p>
     <template v-if="own">
@@ -10,19 +10,30 @@
       <p v-if="errors.file" class="ax-problem" role="alert">{{ errors.file.join(' ') }}</p>
     </template>
     <v-text-field v-model="form.name" label="Name of the file" maxlength="200" :hint="NAME_HINT" persistent-hint @change="form.name = named(form)" />
-    <template v-if="!own">
+    <fieldset v-if="designed" class="starts">
+      <legend class="ax-label">Begin with</legend>
+      <div class="tiles">
+        <label v-for="x in STARTS" :key="x.value" class="tile" :class="{ chosen: start === x.value }">
+          <input v-model="start" type="radio" name="start" :value="x.value" />
+          <svg viewBox="0 0 30 40" width="45" height="60" aria-hidden="true">
+            <path d="M.5.5h29v39H.5z" fill="none" stroke="currentColor" stroke-width=".7" />
+            <path :d="x.fill" fill="currentColor" />
+            <path :d="x.line" fill="none" stroke="currentColor" stroke-width=".7" />
+          </svg>
+          {{ x.title }}
+        </label>
+      </div>
+      <p class="muted">Next you design it on its page: every text, where the link and the QR code stand, and how it looks.</p>
+    </fieldset>
+    <template v-if="isMeeting">
       <v-text-field v-model="form.title" label="Heading" maxlength="200" hide-details />
       <v-textarea v-model="form.text" label="Text" rows="5" max-rows="14" auto-grow maxlength="20000" :hint="TEXT_HINT" persistent-hint />
-      <div v-if="isMeeting" class="time">
+      <div class="time">
         <v-text-field v-model="form.days" label="Working days after the email" type="number" min="0" max="60" hide-details />
         <v-text-field v-model="form.time" label="Begins at" type="time" hide-details />
         <v-text-field v-model="form.minutes" label="Minutes" type="number" min="1" max="1440" hide-details />
       </div>
-      <v-text-field v-model="form.button" label="Name of the link" maxlength="200" :hint="isMeeting ? 'Without a name the invitation shows the address.' : 'Without a name the file has no link.'" persistent-hint />
-      <div v-if="!isMeeting">
-        <v-checkbox v-model="form.qrcode" label="QR code with the link" density="compact" hide-details />
-        <v-checkbox v-model="form.logo" label="Logo of the company" density="compact" hide-details />
-      </div>
+      <v-text-field v-model="form.button" label="Name of the link" maxlength="200" hint="Without a name the invitation shows the address." persistent-hint />
     </template>
     <div><v-btn variant="outlined" prepend-icon="mdi-download" :disabled="own && !form.file" :loading="sampling" @click="sample">Download a sample</v-btn></div>
   </form-dialog>
@@ -35,13 +46,12 @@ import { api, apiFile, qs } from '@/api/client';
 import type { Attachment, AttachmentKind, StageFile } from '@/api/types';
 import { useSample } from '@/composables/sample';
 import { useSubmit } from '@/composables/submit';
-import { endingIn, fresh, KINDS, named, newId, OWN } from '@/util/attachments';
+import { endingIn, fresh, isDesigned, KINDS, NAME_HINT, named, newId, OWN, turned } from '@/util/attachments';
+import { STARTS } from '@/util/starts';
 import FileButton from '@/components/FileButton.vue';
 import FormDialog from '@/components/FormDialog.vue';
 
-const NAME_HINT = 'Everybody can have a name of their own: Invoice for {{ last_name }}';
 const TEXT_HINT = 'With {{ first_name }}, {{ last_name }}, {{ company.name }} and the others, as in the email. {{ link }} is the address of the pages.';
-const kinds = Object.entries(KINDS).map(([value, { title }]) => ({ value, title }));
 
 /** `url` is that of the email. Without `before` it is a new one. */
 const props = defineProps<{ url: string; before?: Attachment }>();
@@ -53,12 +63,18 @@ const { busy: sampling, sample: get } = useSample(() => props.url);
 const form = ref<Attachment>(fresh());
 const own = computed(() => form.value.kind === 'own');
 const isMeeting = computed(() => form.value.kind === 'ics');
+const designed = computed(() => isDesigned(form.value.kind));
+/** What it begins with. */
+const start = ref(STARTS[0].value);
+// What is designed already changes its kind there.
+const kinds = computed(() => (Object.keys(KINDS) as AttachmentKind[]).filter((kind) => !props.before || !isDesigned(kind)).map((value) => ({ value, title: KINDS[value].title })));
 
 /** Files that were uploaded here, and what they were called. */
 let uploaded: StageFile[] = [];
 const chosen = ref('');
 watch(open, (now) => {
   if (!now) return void drop(uploaded);
+  start.value = STARTS[0].value;
   [form.value, uploaded, chosen.value, errors.value] = [props.before ? { ...props.before } : fresh(), [], '', {}];
 });
 /** Nobody needs these. What stays behind goes with the next Save. */
@@ -70,12 +86,11 @@ async function drop(files: StageFile[]) {
 }
 
 function turnInto(kind: AttachmentKind) {
-  form.value.kind = kind;
-  form.value.name = named(form.value);
+  form.value = turned(form.value, kind);
   // The one before had no such things.
   const { title, text, days, time, minutes } = fresh();
   if (kind === 'ics' && !form.value.time) Object.assign(form.value, { days, time, minutes });
-  if (kind !== 'own' && !form.value.title && !form.value.text) Object.assign(form.value, { title, text });
+  if (kind === 'ics' && !form.value.title && !form.value.text) Object.assign(form.value, { title, text });
 }
 async function upload(file: File) {
   const path = `attachments/${newId()}.${endingIn(file.name)}`;
@@ -93,9 +108,10 @@ const numbers = ({ days, minutes, ...rest }: Attachment): Attachment => ({ ...re
 /** Only what its kind has. */
 function clean(): Attachment {
   const a = numbers({ ...form.value, name: named(form.value) });
-  if (a.kind === 'own') return { ...a, title: '', text: '', button: '', logo: false, days: 0, time: '', minutes: 0 };
-  if (a.kind === 'ics') return { ...a, file: '', qrcode: false, logo: false };
-  return { ...a, file: '', days: 0, time: '', minutes: 0 };
+  if (a.kind === 'ics') return { ...a, html: '', file: '', qrcode: false };
+  const bare = { ...a, title: '', text: '', button: '', days: 0, time: '', minutes: 0 };
+  if (a.kind === 'own') return { ...bare, html: '' };
+  return { ...bare, file: '', qrcode: false, html: STARTS.find((x) => x.value === start.value)!.html };
 }
 const sample = () => get(clean());
 function done() {
@@ -109,5 +125,14 @@ function done() {
 
 <style scoped>
 .wrap { overflow-wrap: anywhere; min-width: 0; }
+.starts { border: 0; padding: 0; margin: 0; min-width: 0; }
+.starts legend { margin-bottom: 6px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+.tile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 6px; border: 1px solid var(--ax-line); font-size: 12px; line-height: 1.25; text-align: center; cursor: pointer; }
+.tile:hover, .chosen { border-color: rgb(var(--v-theme-primary)); }
+.chosen { outline: 1px solid rgb(var(--v-theme-primary)); }
+.tile:focus-within { outline: 2px solid rgb(var(--v-theme-primary)); }
+.tile input { position: absolute; opacity: 0; }
+.starts .muted { margin: 10px 0 0; font-size: 13px; }
 .time { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 </style>

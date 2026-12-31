@@ -18,7 +18,7 @@
       persistent-placeholder
       density="compact"
       :hide-details="!wrong"
-      :error-messages="wrong ? (check ? check.hint : plain ? 'Write a number such as 2 or 1.5.' : 'Write a size such as 16 or 1.5em.') : undefined"
+      :error-messages="wrong ? (check ? check.hint : plain ? 'Write a number such as 2 or 1.5.' : look.unit(property) === 'mm' ? 'Write millimetres such as 5, or a size such as 50%.' : 'Write a size such as 16 or 1.5em.') : undefined"
       @change="(e: Event) => typed((e.target as HTMLInputElement).value)"
     />
     <button v-if="beaten" type="button" class="link beaten" @click="beaten.go">{{ beaten.title }}</button>
@@ -30,6 +30,7 @@
 import { computed, ref, watch } from 'vue';
 import { useLook } from '@/composables/look';
 import type { Choice } from '@/util/look';
+import { withUnit } from '@/util/units';
 
 const props = defineProps<{
   label: string;
@@ -41,7 +42,7 @@ const props = defineProps<{
   hint?: string;
   /** When it is only a part of the value. */
   check?: { fits: RegExp; hint: string };
-  /** Numbers mean no pixels. */
+  /** Numbers have no unit. */
   plain?: boolean;
 }>();
 const emit = defineEmits<{ change: [value: string] }>();
@@ -50,7 +51,7 @@ const wrong = ref(false);
 watch(look.again, () => (wrong.value = false));
 const beaten = computed(() => look.beaten(props.property));
 /** Nobody needs thousandths of a pixel. */
-const shown = computed(() => look.seen(props.property).replace(/\d+\.\d+(?=px)/g, (n) => String(Math.round(Number(n) * 10) / 10)));
+const shown = computed(() => withUnit(look.seen(props.property), look.unit(props.property)));
 /** What is written there and not in the list stands in it as it is. */
 const all = computed(() => {
   const now = props.value ?? look.own(props.property);
@@ -59,7 +60,7 @@ const all = computed(() => {
 });
 
 function typed(text: string) {
-  const now = props.plain ? text.trim() : text.trim().replace(/(^|\s)(-?\d*\.?\d+)(?=\s|$)/g, (all, space, n) => (Number(n) ? `${space}${n}px` : all));
+  const now = props.plain ? text.trim() : text.trim().replace(/(^|\s)(-?\d*\.?\d+)(?=\s|$)/g, (all, space, n) => (Number(n) ? `${space}${n}${look.unit(props.property)}` : all));
   wrong.value = !!now && !(props.check ? props.check.fits.test(now) : CSS.supports(props.property, now));
   if (!wrong.value && (now !== (props.value ?? look.own(props.property)) || look.differ(props.property))) emit('change', now);
 }

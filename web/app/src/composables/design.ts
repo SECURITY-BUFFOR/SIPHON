@@ -1,12 +1,14 @@
 import { computed, ref, shallowRef, type Ref } from 'vue';
 import type PageFrame from '@/components/PageFrame.vue';
-import type { Box, Marks, OnPage } from '@/components/PageFrame.vue';
+import type { Box, Carried, Marks, OnPage, Stands } from '@/components/PageFrame.vue';
 import type { Pull } from '@/composables/pull';
-import { chain, same, several, type Act } from '@/editor/several';
-import { apply, Source, type Change, type Found, type New, type Spot } from '@/editor/source';
+import { chain, same, several, Steps, type Act } from '@/editor/several';
+import { apply, type Change, type Found, type New, type Source, type Spot } from '@/editor/source';
 import { difference, followed, type Moved } from '@/editor/edits';
+import { widthOf } from '@/editor/table';
 import { withoutLook } from '@/editor/words';
-import { WRITTEN } from '@/util/element';
+import { WRITTEN, type Noun } from '@/util/element';
+import { inUnit } from '@/util/units';
 
 type How = { all?: boolean; x?: number; y?: number };
 
@@ -20,9 +22,9 @@ export function useDesign(to: {
   source: () => Source;
   /** The selected elements. */
   chosen: Ref<Found[]>;
-  isEmail: boolean;
+  noun: Noun;
   select: (places: number[]) => void;
-  change: (change: Change, places: number[]) => void;
+  change: (change: Change & { from?: number[]; all?: number[] }, places: number[]) => void;
   refuse: (why?: string) => void;
   /** Whoever types in a field beside the page is done with it. */
   leaveField: () => void;
@@ -66,6 +68,10 @@ export function useDesign(to: {
   const pick = computed<number[]>((before) => (shownText.value === to.html.value ? to.chosen.value.map((f) => f.at) : (before ?? [])));
   const box = shallowRef<Box | null>(null);
   const marks = shallowRef<Marks | null>(null);
+  /** Where the selected element is on its page of paper. */
+  const lastStands = shallowRef<Stands | null>(null);
+  // What the frame told may be about the one that was selected before.
+  const stands = computed(() => (lastStands.value && to.chosen.value[0]?.at === now(lastStands.value.at) ? lastStands.value : null));
 
   // ---- typing on the page ----
 
@@ -114,7 +120,7 @@ export function useDesign(to: {
   let shown: Source | null = null;
   function readShown(text: string): Source {
     if (text === to.html.value) return to.source();
-    if (shown?.html !== text) shown = new Source(text);
+    if (shown?.html !== text) shown = to.source().with(text);
     return shown;
   }
   /** The whole text with what was typed on the page. `at`: the element, or the last one that it became. */
@@ -127,7 +133,7 @@ export function useDesign(to: {
     const change = all ?? source.type(at, withoutLook(parts));
     if (!change) return null;
     const text = apply(before, change.edits);
-    const link = href === undefined ? null : new Source(text).setAttribute(at, 'href', href);
+    const link = href === undefined ? null : to.source().with(text).setAttribute(at, 'href', href);
     return { text: link ? apply(text, link.edits) : text, at: change.at ?? at, plain: !all };
   }
   /** Puts what was typed on the page into the text. `goes`: somebody goes on typing. */
@@ -219,6 +225,7 @@ export function useDesign(to: {
     },
     marks: (said: Marks) => (marks.value = said),
     box: (where: Box | null) => (box.value = where),
+    stands: (where: Stands | null) => (lastStands.value = where),
     busy(on: boolean) {
       dragged = on;
       if (on) return;
@@ -232,6 +239,7 @@ export function useDesign(to: {
       const found = to.source().find(place);
       if (!found) return;
       const picture = found.tag === 'img';
+      if (to.noun === 'attachment') return onPaper(place, found, size);
       const pixels = (n: unknown) => (typeof n === 'number' && n >= 1 && n < 10_000 ? { value: String(Math.round(n)), size: `${Math.round(n)}px` } : null);
       const [width, height] = [pixels(size.width), pixels(size.height)];
       const styles = {
@@ -240,12 +248,52 @@ export function useDesign(to: {
       };
       const acts: Act[] = [(s, x) => s.setStyles(x, styles)];
       // Mail programs that are old look at these. Without a height, a picture keeps its shape.
-      if (width && ('width' in found.attributes || (to.isEmail && picture))) acts.push(same((s, x) => s.setAttribute(x, 'width', width.value)));
+      if (width && ('width' in found.attributes || (to.noun === 'email' && picture))) acts.push(same((s, x) => s.setAttribute(x, 'width', width.value)));
       if ('height' in found.attributes) acts.push(same((s, x) => s.setAttribute(x, 'height', picture ? null : (height?.value ?? found.attributes.height))));
-      const change = chain(to.html.value, place, acts);
+      const change = chain(to.source(), place, acts);
       if (change?.edits.length) to.change(change, [place]);
     },
+    moved: carried,
   };
+  /** The same for something on paper. */
+  function onPaper(place: number, { tag, attributes }: Found, size: { width?: number; height?: number }) {
+    const isCell = tag === 'td' || tag === 'th';
+    const at = isCell ? widthOf(to.source(), place) : place;
+    const long = (n: unknown) => (typeof n === 'number' && n >= 1 && n < 10_000 ? `${inUnit(n, 'mm')}mm` : null);
+    const [width, height] = [long(size.width), long(size.height)];
+    const styles = { ...(width ? { width } : {}), ...(tag === 'img' ? { height: null } : height && !isCell ? { height } : {}) };
+    const acts: Act[] = [(s, x) => s.setStyles(x, styles)];
+    if (tag === 'img') for (const name of ['width', 'height']) if (name in attributes) acts.push((s, x) => s.setAttribute(x, name, null));
+    const change = chain(to.source(), at, acts);
+    if (change?.edits.length) to.change(change, [isCell && change.at !== null && at < place ? place + change.edits.reduce((sum, e) => sum + e.insert.length - (e.to - e.from), 0) : place]);
+  }
+  /** Something free was moved, perhaps to another page. */
+  function carried({ into, all }: Carried) {
+    if (!isPlace(into) || !all.length || !all.every((x) => isPlace(x.at))) return;
+    typedIn = true;
+    const page = now(into);
+    const steps = new Steps(to.source());
+    let places: number[] = [];
+    const next = (act: Act, at: number) => {
+      const done = steps.next((s) => act(s, at));
+      if (done) places = places.map(done.moved);
+      return done?.at ?? null;
+    };
+    const from = all.map((x) => now(x.at));
+    for (const [i, { left, top }] of all.entries()) {
+      const isThere = to.source().find(from[i])?.path.some((p) => p.at === page);
+      let at = next((s, x) => s.setStyles(x, { left: `${left}mm`, top: `${top}mm` }), steps.where(from[i]));
+      if (at !== null && !isThere) at = next((s, x) => s.moveTo(x, { into: steps.where(page), before: null }), at);
+      if (at === null) {
+        to.refuse('It cannot stand there.');
+        return settle();
+      }
+      places.push(at);
+    }
+    const edits = steps.edits();
+    if (edits.length) to.change({ edits, at: places[0], from, all: places }, places);
+    else settle();
+  }
 
   // ---- to another place ----
 
@@ -260,7 +308,7 @@ export function useDesign(to: {
     move(places.map(now), here(spot));
   }
   function move(places: number[], spot: Spot) {
-    const change = several(to.html.value, places, (s, at, _, where) =>
+    const change = several(to.source(), places, (s, at, _, where) =>
       s.moveTo(at, { into: spot.into === null ? null : where(spot.into), before: spot.before === null ? null : where(spot.before), ...(spot.beside === undefined ? {} : { beside: where(spot.beside) }) }),
     );
     if (!change) to.refuse('It cannot stand there.');
@@ -277,7 +325,7 @@ export function useDesign(to: {
     put(to.source().insert(to.chosen.value[0]?.at ?? -1, what), what);
   }
   /** Pulls the selected elements, or a new block of this kind, from beside the page. */
-  function pull(what?: Pulled, tag = 'div'): Pull {
+  function pull(what?: Pulled, tag = what === 'sheet' ? 'section' : 'div'): Pull {
     const tell = (x: number, y: number, done: boolean) => {
       const at = what ? undefined : pick.value;
       frame.value?.send({ over: { ...frame.value.onPage(x, y), ...(at ? { at: [...at] } : { tag }), done } });
@@ -302,7 +350,7 @@ export function useDesign(to: {
   }
 
   return {
-    frame, page, shownText, pick, box, marks, writes, onPage, heard, show, take, choose, extend, insert, pull, hold, leaveAll,
+    frame, page, shownText, pick, box, marks, stands, writes, onPage, heard, show, take, choose, extend, insert, pull, hold, leaveAll,
     type: (at: number) => begin(leaveAll()(at)),
     /** Somebody is about to type, as soon as the page is there. */
     waits: () => next !== null,

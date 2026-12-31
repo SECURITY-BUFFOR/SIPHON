@@ -19,18 +19,24 @@ function designer(tell) {
     .handle[data-side="x"] { cursor: ew-resize; }
     .handle[data-side="y"] { cursor: ns-resize; }
     .handle[data-side="xy"] { cursor: nwse-resize; }
+    .guide { position: fixed; background: #c2410c; }
     .size { position: fixed; padding: 2px 6px; background: #6a3fc4; color: #fff; font: 12px/1.4 sans-serif; white-space: nowrap; }`;
   /** One thing, even though it stands in a line of text. */
   const WHOLE = ['img', 'input', 'select', 'textarea', 'button', 'video', 'audio', 'iframe', 'object', 'canvas', 'svg'];
   /** They go with what is around them. */
   const PARTS = ['legend', 'caption', 'option', 'optgroup', 'summary', 'figcaption', 'source'];
   const EDGE = 40;
+  /** So many pixels are a millimetre. */
+  const MM = 96 / 25.4;
+  /** What is so near to an edge or to the middle of a page goes there. */
+  const NEAR = 6;
   /** What people change about the look of words. */
   const LOOKS = { 'font-weight': 'font-weight', 'font-style': 'font-style', 'text-decoration': 'text-decoration-line' };
   // A form gives its fields by their names, also one that is called "children".
   const inside = Object.getOwnPropertyDescriptor(Element.prototype, 'children').get;
 
-  let rules = { takesIn: [], homes: {}, looks: [] };
+  /** `paper`: each section is a page of a file, and has its size in millimetres. */
+  let rules = { takesIn: [], homes: {}, looks: [], paper: false };
   let picked = [];
   let typing = null;
   let pressed = null;
@@ -65,11 +71,104 @@ function designer(tell) {
     const style = getComputedStyle(element);
     const around = element.parentElement ? getComputedStyle(element.parentElement).display : '';
     tell({ look: { ...Object.fromEntries(rules.looks.map((name) => [name, style.getPropertyValue(name)])), around } });
+    if (rules.paper) tell({ stands: stands(element) });
+  }
+
+  // ---- on paper ----
+
+  const mm = (pixels) => Math.round((pixels / MM) * 10) / 10;
+  const isCell = (e) => ['td', 'th'].includes(e.localName);
+  /** Whether it stands anywhere on its page, and not in the text. */
+  const isFree = (e) => rules.paper && getComputedStyle(e).position === 'absolute' && !!e.closest('section[data-at]');
+  /** The first sheet of a page, on which things can stand free. */
+  function sheetOf(section) {
+    const { left, top, width } = section.getBoundingClientRect();
+    const { paddingLeft, minHeight } = getComputedStyle(section);
+    return { left, top, width, height: parseFloat(minHeight), margin: parseFloat(paddingLeft) };
+  }
+  /** Where an element is on its page, in millimetres. */
+  function stands(e) {
+    const section = e.closest('section');
+    if (!section || section === e || atOf(e) === null) return null;
+    const [own, sheet] = [e.getBoundingClientRect(), sheetOf(section)];
+    return {
+      at: atOf(e), left: mm(own.left - sheet.left), top: mm(own.top - sheet.top), width: mm(own.width), height: mm(own.height),
+      page: { width: mm(sheet.width), height: mm(sheet.height), margin: mm(sheet.margin) },
+    };
+  }
+
+  /** Free elements are taken in the hand, at this point. */
+  function lift(own, x, y) {
+    const free = own.map((e) => {
+      const { left, top } = e.getBoundingClientRect();
+      return { e, left: left + scrollX, top: top + scrollY, before: e.getAttribute('style'), section: e.closest('section') };
+    });
+    // Otherwise the next page would hide them.
+    free.forEach(({ section }) => (section.style.zIndex = 1));
+    return { own, free, from: [x + scrollX, y + scrollY], to: free[0].section };
+  }
+  /** Moves them with the mouse. `exact`: nothing pulls them to an edge. */
+  function carry(x, y, exact) {
+    const { free, from } = drag;
+    const under = document.elementsFromPoint(x, y).find((e) => e.localName === 'section' && e.hasAttribute('data-at'));
+    const to = under ?? drag.to;
+    const sheet = sheetOf(to);
+    const [first] = free;
+    const box = first.e.getBoundingClientRect();
+    const along = (at, size, whole) => {
+      const edges = [[sheet.margin, sheet.margin], [(whole - size) / 2, whole / 2], [whole - sheet.margin - size, whole - sheet.margin]];
+      const best = edges.reduce((a, b) => (Math.abs(b[0] - at) < Math.abs(a[0] - at) ? b : a));
+      if (!exact && Math.abs(best[0] - at) <= NEAR) return best;
+      return [Math.max(0, Math.min(at, whole - size)), null];
+    };
+    const [left, upright] = along(first.left + x - from[0] - sheet.left, box.width, sheet.width);
+    const [top, level] = along(first.top + y - from[1] - sheet.top, box.height, sheet.height);
+    const by = { x: left + sheet.left + scrollX - first.left, y: top + sheet.top + scrollY - first.top };
+    for (const { e, left, top, section } of free) {
+      const own = section.getBoundingClientRect();
+      e.style.setProperty('left', `${left + by.x - scrollX - own.left}px`, 'important');
+      e.style.setProperty('top', `${top + by.y - scrollY - own.top}px`, 'important');
+    }
+    Object.assign(drag, { x, y, exact, to, by });
+    const { upright: tall, level: wide } = over.guides;
+    [tall.hidden, wide.hidden] = [upright === null, level === null];
+    Object.assign(tall.style, { left: `${sheet.left + (upright ?? 0)}px`, top: `${sheet.top}px`, width: '1px', height: `${sheet.height}px` });
+    Object.assign(wide.style, { left: `${sheet.left}px`, top: `${sheet.top + (level ?? 0)}px`, width: `${sheet.width}px`, height: '1px' });
+    label(`${mm(left)} | ${mm(top)} mm`, first.e.getBoundingClientRect());
+    drag.turn ??= requestAnimationFrame(onward);
+  }
+  function letGo(done) {
+    const { free, by, to } = drag;
+    if (drag.turn) cancelAnimationFrame(drag.turn);
+    drag = null;
+    [over.guides.upright.hidden, over.guides.level.hidden, over.size.hidden] = [true, true, true];
+    free.forEach(({ section }) => (section.style.zIndex = ''));
+    if (done && by) {
+      const sheet = sheetOf(to);
+      const all = free.map(({ e, left, top }) => ({ at: atOf(e), left: Math.max(0, mm(left + by.x - scrollX - sheet.left)), top: Math.max(0, mm(top + by.y - scrollY - sheet.top)) }));
+      tell({ moved: { into: atOf(to), all } });
+    } else {
+      for (const { e, before } of free) {
+        if (before === null) e.removeAttribute('style');
+        else e.setAttribute('style', before);
+      }
+    }
+    place();
+  }
+  /** Tells a size or a place beside an element. */
+  function label(text, box) {
+    over.size.hidden = false;
+    over.size.textContent = text;
+    over.size.style.left = `${box.right + 8}px`;
+    over.size.style.top = `${box.bottom + 8}px`;
   }
 
   /** Whether its size can be changed: words in a line and the cells of a table have none of their own. */
   function sizeable(e) {
     if (['html', 'body'].includes(e.localName) || ['checkbox', 'radio', 'hidden'].includes(e.type)) return false;
+    // The width of a cell is that of its column.
+    if (rules.paper && isCell(e)) return true;
+    if (rules.paper && ['section', 'ul', 'ol', 'li'].includes(e.localName)) return false;
     const { display } = getComputedStyle(e);
     return WHOLE.includes(e.localName) || !(display === 'inline' || display === 'none' || display === 'contents' || display.startsWith('table-'));
   }
@@ -83,9 +182,11 @@ function designer(tell) {
     const [right, bottom] = [Math.max(...boxes.map((b) => b.right)), Math.max(...boxes.map((b) => b.bottom))];
     tell({ box: boxes.length && !drag ? [left, top, right - left, bottom - top] : null });
     const shown = all.length === 1 && boxes.length && !typing && !drag && sizeable(all[0]);
+    // On paper, a text is as high as its lines.
+    const isHigh = shown && (!rules.paper || ['div', 'a', 'img'].includes(all[0].localName));
     for (const [side, handle] of Object.entries(over.handles)) {
       // A picture keeps its shape.
-      handle.hidden = !shown || (side === 'y' && all[0].localName === 'img') || (side !== 'xy' && Math.min(right - left, bottom - top) < 30);
+      handle.hidden = !shown || (side !== 'x' && !isHigh) || (side === 'y' && all[0].localName === 'img') || (side !== 'xy' && Math.min(right - left, bottom - top) < (rules.paper ? 14 : 30));
       handle.style.left = `${side === 'y' ? (left + right) / 2 : right}px`;
       handle.style.top = `${side === 'x' ? (top + bottom) / 2 : bottom}px`;
     }
@@ -171,14 +272,17 @@ function designer(tell) {
   function onward() {
     if (!drag) return;
     drag.turn = null;
-    const { x, y, tags, own } = drag;
+    const { x, y, tags, own, exact } = drag;
     const by = y < 0 || y > innerHeight ? 0 : y < EDGE ? y - EDGE : y > innerHeight - EDGE ? y - innerHeight + EDGE : 0;
     const before = scrollY;
     if (by) scrollBy({ top: by / 3, behavior: 'instant' });
-    if (scrollY !== before) hover(x, y, tags, own);
+    if (scrollY === before) return;
+    if (drag.free) carry(x, y, exact);
+    else hover(x, y, tags, own);
   }
   function endDrag(done) {
     if (!drag) return;
+    if (drag.free) return letGo(done);
     const { spot: to, own } = drag;
     if (drag.turn) cancelAnimationFrame(drag.turn);
     own.forEach((e) => e.removeAttribute(DRAGGED));
@@ -192,8 +296,10 @@ function designer(tell) {
     if (!now) return endDrag(false);
     const own = (now.at ?? []).map(find).filter(Boolean);
     const begins = !drag;
-    hover(now.x, now.y, own.length ? own.map((e) => e.localName) : [now.tag], own);
-    if (begins) {
+    if (begins && own.length && own.every(isFree)) drag = lift(own, now.x, now.y);
+    if (drag?.free) carry(now.x, now.y, false);
+    else hover(now.x, now.y, own.length ? own.map((e) => e.localName) : [now.tag], own);
+    if (begins && !drag.free) {
       own.forEach((e) => e.setAttribute(DRAGGED, ''));
       place();
     }
@@ -207,51 +313,63 @@ function designer(tell) {
     const drawing = e.closest('svg');
     let now = drawing ?? e;
     while (now && (PARTS.includes(now.localName) || !now.hasAttribute('data-at') || (getComputedStyle(now).display === 'inline' && !WHOLE.includes(now.localName)))) now = now.parentElement;
-    return now && !['html', 'body'].includes(now.localName) ? now : null;
+    // Whoever pulls at an empty place of a sheet does not mean the whole page.
+    return now && !['html', 'body', ...(rules.paper ? ['section'] : [])].includes(now.localName) ? now : null;
   }
 
   // ---- size ----
 
+  /** What says how wide the column of a cell is. */
+  function columnOf(cell) {
+    const table = cell.closest('table');
+    const before = [...cell.parentElement.cells].slice(0, cell.cellIndex).reduce((sum, c) => sum + c.colSpan, 0);
+    if (!table.querySelector('colgroup')) table.prepend(document.createElement('colgroup'));
+    const columns = table.querySelector('colgroup');
+    const count = Math.max(...[...table.rows].map((row) => [...row.cells].reduce((sum, c) => sum + c.colSpan, 0)));
+    while (columns.childElementCount < count) columns.append(document.createElement('col'));
+    return columns.children[before + cell.colSpan - 1];
+  }
   function resize(e, side) {
-    const [element] = chosen();
-    if (!element || e.button) return;
+    const [chosenOne] = chosen();
+    if (!chosenOne || e.button) return;
+    const element = rules.paper && isCell(chosenOne) ? columnOf(chosenOne) : chosenOne;
     e.preventDefault();
     e.target.setPointerCapture(e.pointerId);
     tell({ busy: true });
     const style = getComputedStyle(element);
-    const box = element.getBoundingClientRect();
+    const box = chosenOne.getBoundingClientRect();
     const sum = (...names) => (style.boxSizing === 'border-box' ? 0 : names.reduce((all, name) => all + parseFloat(style[name]), 0));
     sizing = {
-      element, side, x: e.clientX, y: e.clientY, before: element.getAttribute('style'), picture: element.localName === 'img',
+      element, side, at: atOf(chosenOne), seen: chosenOne, x: e.clientX, y: e.clientY, before: element.getAttribute('style'), picture: element.localName === 'img',
       width: box.width - sum('paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'),
       height: box.height - sum('paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'),
     };
   }
   function resizing(e) {
     if (!sizing) return;
-    const { element, side, picture, x, y } = sizing;
+    const { element, side, picture, x, y, seen: shown } = sizing;
     const now = {};
     if (side !== 'y') now.width = Math.max(8, Math.round(sizing.width + e.clientX - x));
     if (side !== 'x' && !picture) now.height = Math.max(8, Math.round(sizing.height + e.clientY - y));
     sizing.now = now;
     if (now.width) element.style.setProperty('width', `${now.width}px`, 'important');
-    if (now.height) element.style.setProperty('height', `${now.height}px`, 'important');
+    if (now.height) {
+      element.style.setProperty('height', `${now.height}px`, 'important');
+      element.style.setProperty('min-height', '0', 'important');
+    }
     if (picture) element.style.setProperty('height', 'auto', 'important');
-    const box = element.getBoundingClientRect();
-    over.size.hidden = false;
-    over.size.textContent = `${Math.round(box.width)} × ${Math.round(box.height)}`;
-    over.size.style.left = `${box.right + 8}px`;
-    over.size.style.top = `${box.bottom + 8}px`;
+    const box = shown.getBoundingClientRect();
+    label(rules.paper ? `${mm(box.width)} × ${mm(box.height)} mm` : `${Math.round(box.width)} × ${Math.round(box.height)}`, box);
     place();
   }
   function endSizing(done) {
     if (!sizing) return;
-    const { element, before, now } = sizing;
+    const { element, at, before, now } = sizing;
     sizing = null;
     over.size.hidden = true;
     if (before === null) element.removeAttribute('style');
     else element.setAttribute('style', before);
-    if (done && now) tell({ sized: { at: atOf(element), ...now } });
+    if (done && now) tell({ sized: { at, ...now } });
     tell({ busy: false });
     place();
   }
@@ -670,12 +788,16 @@ function designer(tell) {
         if (!own.length) return (pressed = null);
         if (own.length === 1) tell({ picked: atOf(own[0]), add: false });
         document.documentElement.setPointerCapture(pressed.id);
-        own.forEach((x) => x.setAttribute(DRAGGED, ''));
         tell({ busy: true });
-        drag = { own };
+        if (own.every(isFree)) drag = lift(own, pressed.x, pressed.y);
+        else {
+          own.forEach((x) => x.setAttribute(DRAGGED, ''));
+          drag = { own };
+        }
         place();
       }
-      if (drag && pressed) hover(e.clientX, e.clientY, drag.own.map((x) => x.localName), drag.own);
+      if (drag?.free && pressed) carry(e.clientX, e.clientY, e.altKey);
+      else if (drag && pressed) hover(e.clientX, e.clientY, drag.own.map((x) => x.localName), drag.own);
     }, true);
     const release = (done) => () => {
       if (sizing) endSizing(done);
@@ -740,17 +862,20 @@ function designer(tell) {
     const host = document.createElement('div');
     host.style.cssText = 'all: initial !important; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important; pointer-events: none !important;';
     const root = host.attachShadow({ mode: 'open' });
-    root.innerHTML = `<style>${OVER}</style><div class="line" hidden></div><b class="handle" data-side="x" hidden></b><b class="handle" data-side="y" hidden></b><b class="handle" data-side="xy" hidden></b><span class="size" hidden></span>`;
+    root.innerHTML = `<style>${OVER}</style><div class="line" hidden></div><i class="guide" hidden></i><i class="guide" hidden></i><b class="handle" data-side="x" hidden></b><b class="handle" data-side="y" hidden></b><b class="handle" data-side="xy" hidden></b><span class="size" hidden></span>`;
     const state = document.createElement('style');
     document.documentElement.append(style, state, host);
     const handles = Object.fromEntries([...root.querySelectorAll('.handle')].map((e) => [e.dataset.side, e]));
     for (const [side, handle] of Object.entries(handles)) handle.addEventListener('pointerdown', (e) => resize(e, side));
-    over = { host, handles, state, line: root.querySelector('.line'), size: root.querySelector('.size') };
+    const [upright, level] = root.querySelectorAll('.guide');
+    over = { host, handles, state, guides: { upright, level }, line: root.querySelector('.line'), size: root.querySelector('.size') };
   }
 
   return {
     listen,
     shown,
+    /** Everything stands elsewhere. */
+    place,
     hear(message) {
       if (message.rules) ({ rules } = message);
       if (!over) return;

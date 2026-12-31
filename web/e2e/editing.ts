@@ -68,7 +68,7 @@ export async function select(page: Page, element: Locator, position?: { x: numbe
 }
 /** What is beside the selected element: what stands in it, how it looks, and what is on the whole page. */
 export const tab = (page: Page, name: 'Element' | 'Style' | 'Page' | 'Email') => page.getByRole('tab', { name, exact: true }).click();
-const LOOKS = /^(Text size|Line height|Letters apart|Width|Height|At most|Space|Border|Corners|Columns|Order)/;
+const LOOKS = /^(Text size|Line height|Letters apart|Width|Height|At most|Space|Border|Corners|Columns|Order|Colour of the code)/;
 /** Leaves a field, which tells what was typed. */
 export async function enter(page: Page, name: string, value: string) {
   await tab(page, LOOKS.test(name) ? 'Style' : 'Element');

@@ -5,7 +5,7 @@
       <summary class="ax-label">{{ OWN }}</summary>
       <slot />
     </details>
-    <details v-for="g in email ? EMAIL_BLOCKS : BLOCKS" :key="g.group" :open="!CLOSED.has(g.group)" role="group" :aria-label="`${g.group}: blocks`" @toggle="(e) => kept(g.group, e)">
+    <details v-for="g in BLOCKS[noun]" :key="g.group" :open="!CLOSED.has(g.group)" role="group" :aria-label="`${g.group}: blocks`" @toggle="(e) => kept(g.group, e)">
       <summary class="ax-label">{{ g.group }}</summary>
       <div class="blocks">
         <button v-for="b in g.blocks" :key="b.what" type="button" class="block" @click="emit('insert', b.what)" @pointerdown="(e) => begin(e, b.title, pull(b.what))">
@@ -31,10 +31,10 @@ const OWN = 'Your own';
 import { usePull, type Pull } from '@/composables/pull';
 import type { New, Ready } from '@/editor/source';
 import { DRAWINGS } from '@/util/drawings';
-import { BLOCKS, EMAIL_BLOCKS } from '@/util/element';
+import { BLOCKS, type Noun } from '@/util/element';
 
 defineProps<{
-  email?: boolean;
+  noun: Noun;
   /** What happens when a block is dragged. */
   pull: (what: New) => Pull;
 }>();

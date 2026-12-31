@@ -2,7 +2,7 @@
 //! reach SIPHON, and it loads nothing from anywhere.
 
 use axum::Extension;
-use axum::extract::Query;
+use axum::extract::{Path, Query};
 use axum::http::{HeaderValue, header};
 use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
@@ -43,4 +43,18 @@ pub async fn show(nonce: Extension<CspNonce>, Query(asked): Query<Asked>) -> Api
     let headers = answer.headers_mut();
     headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     Ok(answer)
+}
+
+/// Files from SIPHON are written in Calibri. Its place takes a free font with letters of the same
+/// width where a computer does not have it.
+pub async fn font(Path(name): Path<String>) -> ApiResult<Response> {
+    let data = name
+        .strip_suffix(".ttf")
+        .and_then(siphon_core::attachments::font_file)
+        .ok_or_else(ApiError::not_found)?;
+    let headers = [
+        (header::CONTENT_TYPE, "font/ttf"),
+        (header::CACHE_CONTROL, "public, max-age=604800"),
+    ];
+    Ok((headers, data).into_response())
 }

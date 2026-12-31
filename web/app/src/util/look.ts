@@ -20,12 +20,19 @@ export const FONTS: Choice[] = [
   { value: '"Times New Roman", Times, serif', title: 'Times New Roman' },
   { value: '"Courier New", Courier, monospace', title: 'Courier New' },
 ];
+/** Every program that opens files from Word and the others knows these. */
+export const PAPER_FONTS: Choice[] = [
+  { value: 'Calibri, sans-serif', title: 'Calibri' },
+  { value: 'Arial, sans-serif', title: 'Arial' },
+  { value: '"Times New Roman", serif', title: 'Times New Roman' },
+  { value: '"Courier New", monospace', title: 'Courier New' },
+];
 /** A list of fonts by its first one. */
 export const fontName = (fonts: string) => FONTS.find((f) => f.value === fonts)?.title ?? (fonts.split(',')[0].trim().replace(/^["']|["']$/g, '') || fonts);
 /** These and those that the page uses. */
-export function fontChoices(used: string[]): Choice[] {
-  const more = [...new Set(used)].filter((f) => !FONTS.some((x) => x.value === f));
-  return [...more.map((value) => ({ value, title: fontName(value) })), ...FONTS];
+export function fontChoices(used: string[], all = FONTS): Choice[] {
+  const more = [...new Set(used)].filter((f) => !all.some((x) => x.value === f));
+  return [...more.map((value) => ({ value, title: fontName(value) })), ...all];
 }
 
 export const COMPANY = '{{company.colour}}';

@@ -1,8 +1,9 @@
 /** New elements: neutral ones, which take on the look of the page they come into. */
 import { ready, type Around, type Ready } from './blocks';
+import type { OnPaper } from './paper';
 
 export type New =
-  | Ready | Field
+  | Ready | Field | OnPaper
   | 'heading' | 'text' | 'points' | 'link' | 'qrcode' | 'image' | 'line' | 'box' | 'columns' | 'button' | 'choice' | 'checkbox';
 type Field = 'input' | 'email' | 'password' | 'code' | 'long' | 'list';
 /** `select`: where the part begins that people want to change first. */
@@ -59,6 +60,6 @@ export function fresh(what: New, free: (name: string) => string, around: Around,
     case 'text':
       return { text: '<p>New text</p>', select: 0 };
     default:
-      return { text: ready(what, free, around).join(line), select: 0 };
+      return { text: ready(what as Ready, free, around).join(line), select: 0 };
   }
 }

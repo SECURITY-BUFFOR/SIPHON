@@ -260,7 +260,7 @@ test('new elements go to the place where they are dropped', () => {
       const change = source.insertAt({ into: into!, before }, what as keyof typeof kinds);
       const now = after(html, change)!;
       expect(elements(now).found.find((f) => f.at === change!.at)?.e.tagName, what).toBe(tag);
-      expect(after(now, several(now, [change!.at!], (s, at) => s.remove(at))), what).not.toBeNull();
+      expect(after(now, several(new Source(now), [change!.at!], (s, at) => s.remove(at))), what).not.toBeNull();
     }
   }
   expect(after('<p>a</p>', new Source('<p>a</p>').insertAt({ into: null, before: 0 }, 'line'))).toBe('<hr><p>a</p>');
@@ -270,19 +270,19 @@ test('new elements go to the place where they are dropped', () => {
 test('several elements are changed as one', () => {
   const html = '<body>\n<p>a</p>\n<p>b</p>\n<p>c</p>\n<div><i>d</i></div>\n</body>';
   const [a, b, c, div, i] = ['<p>a', '<p>b', '<p>c', '<div', '<i>'].map((x) => html.indexOf(x));
-  const all = (places: number[], act: (s: Source, at: number) => Change | null) => after(html, several(html, places, act));
+  const all = (places: number[], act: (s: Source, at: number) => Change | null) => after(html, several(new Source(html), places, act));
   expect(all([c, a], (s, at) => s.setStyle(at, 'color', 'red'))).toBe(html.replace('<p>a', '<p style="color: red">a').replace('<p>c', '<p style="color: red">c'));
   expect(all([a, b, c], (s, at) => s.remove(at))).toBe('<body>\n\n\n\n<div><i>d</i></div>\n</body>');
   expect(all([a, b], (s, at) => s.copy(at))).toBe(html.replace('<p>a</p>', '<p>a</p>\n<p>a</p>').replace('<p>b</p>', '<p>b</p>\n<p>b</p>'));
   // What stands in another selected one goes with it.
   expect(all([div, i], (s, at) => s.remove(at))).toBe('<body>\n<p>a</p>\n<p>b</p>\n<p>c</p>\n\n</body>');
   // They keep their order, wherever they were.
-  const change = several(html, [c, a], (s, at, _, now) => s.moveTo(at, { into: now(div), before: now(i) }))!;
+  const change = several(new Source(html), [c, a], (s, at, _, now) => s.moveTo(at, { into: now(div), before: now(i) }))!;
   expect(after(html, change)).toBe('<body>\n<p>b</p>\n<div><p>a</p><p>c</p><i>d</i></div>\n</body>');
   expect(change.all.map((at) => after(html, change)!.slice(at, at + 4))).toEqual(['<p>a', '<p>c']);
   // All of them or none.
-  expect(several(html, [a, 0], (s, at) => s.remove(at))).toBeNull();
-  expect(several(html, [], (s, at) => s.remove(at))).toBeNull();
+  expect(several(new Source(html), [a, 0], (s, at) => s.remove(at))).toBeNull();
+  expect(several(new Source(html), [], (s, at) => s.remove(at))).toBeNull();
 
   const boxed = new Source(html).wrap([c, b])!;
   expect(after(html, boxed)).toBe('<body>\n<p>a</p>\n<div>\n<p>b</p>\n<p>c</p>\n</div>\n<div><i>d</i></div>\n</body>');
@@ -300,9 +300,9 @@ test('several elements are changed as one', () => {
 test('several elements get the same look, whatever some of them have', () => {
   const html = '<p>1</p><p style="text-align: center">2</p><p>3</p>';
   const places = [0, 8, html.lastIndexOf('<p')];
-  const centre = several(html, places, same((s, at) => s.setStyle(at, 'text-align', 'center')))!;
+  const centre = several(new Source(html), places, same((s, at) => s.setStyle(at, 'text-align', 'center')))!;
   expect(after(html, centre)).toBe('<p style="text-align: center">1</p><p style="text-align: center">2</p><p style="text-align: center">3</p>');
-  expect(after(html, several(html, places, same((s, at) => s.setStyle(at, 'text-align', null))))).toBe('<p>1</p><p>2</p><p>3</p>');
+  expect(after(html, several(new Source(html), places, same((s, at) => s.setStyle(at, 'text-align', null))))).toBe('<p>1</p><p>2</p><p>3</p>');
 });
 
 test('elements in tables without all of their tags move, too', () => {
@@ -317,16 +317,16 @@ test('elements in tables without all of their tags move, too', () => {
 test('several changes of one element are one', () => {
   const html = '<p>a</p><img src="a.png" width="10">';
   const at = html.indexOf('<img');
-  const change = chain(html, at, [(s, at) => s.setStyles(at, { width: '20px', height: 'auto', color: null }), (s, at) => s.setAttribute(at, 'width', '20')]);
+  const change = chain(new Source(html), at, [(s, at) => s.setStyles(at, { width: '20px', height: 'auto', color: null }), (s, at) => s.setAttribute(at, 'width', '20')]);
   expect(after(html, change)).toBe('<p>a</p><img src="a.png" width="20" style="width: 20px; height: auto">');
-  expect(chain(html, at, [(s, at) => s.setAttribute(at, 'alt', 'x'), (s, at) => s.setText(at, 'x')])).toBeNull();
+  expect(chain(new Source(html), at, [(s, at) => s.setAttribute(at, 'alt', 'x'), (s, at) => s.setText(at, 'x')])).toBeNull();
 });
 
 test('what was copied can be put on any page', () => {
   const from = '<ul>\n<li id="a">One <input name="n"><li>Two</ul>';
   const li = { tag: 'li', html: new Source(from).textOf(from.indexOf('<li'))! };
   expect(li.html).toBe('<li id="a">One <input name="n"></li>');
-  const put = (html: string, at: number, what = li) => after(html, chain(html, at, [(s, at) => s.paste(at, what.tag, what.html), (s, at) => s.ownNames(at)]));
+  const put = (html: string, at: number, what = li) => after(html, chain(new Source(html), at, [(s, at) => s.paste(at, what.tag, what.html), (s, at) => s.ownNames(at)]));
   expect(put('<ul><li>x</li></ul>', 4)).toBe('<ul><li>x</li><li id="a">One <input name="n"></li></ul>');
   // Its names become others only where they are taken.
   expect(put('<ul><li id="a">x</li></ul><input name="b">', 4)).toBe('<ul><li id="a">x</li><li id="a-2">One <input name="n"></li></ul><input name="b">');
@@ -341,11 +341,11 @@ test('a copied question has answers of its own', () => {
   const question = '<fieldset><legend>VPN?</legend><label><input type="radio" name="vpn" value="y">Yes</label><label><input type="radio" name="vpn" value="n">No</label></fieldset>';
   const html = `<form>${question}</form>`;
   const source = new Source(html);
-  const now = after(html, chain(html, 6, [(s, at) => s.paste(at, 'fieldset', source.textOf(6)!), (s, at) => s.ownNames(at)]))!;
+  const now = after(html, chain(new Source(html), 6, [(s, at) => s.paste(at, 'fieldset', source.textOf(6)!), (s, at) => s.ownNames(at)]))!;
   expect(now).toBe(`<form>${question}${question.replaceAll('name="vpn"', 'name="vpn-2"')}</form>`);
   // One more answer belongs to its question.
   const answer = html.indexOf('<label>');
-  const more = after(html, chain(html, answer, [(s, at) => s.paste(at, 'label', source.textOf(answer)!), (s, at) => s.ownNames(at)]))!;
+  const more = after(html, chain(new Source(html), answer, [(s, at) => s.paste(at, 'label', source.textOf(answer)!), (s, at) => s.ownNames(at)]))!;
   expect(more.match(/name="vpn"/g)).toHaveLength(3);
   // A question without its answers, or the other way round, is no question.
   expect(source.wrap([html.indexOf('<legend>')])).toBeNull();

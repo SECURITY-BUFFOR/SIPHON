@@ -25,6 +25,9 @@ export const isCampaign = (address: string) => /^\{\{\s*link\s*\}\}$/.test(addre
 /** What stands for the picture with everybody's QR code. */
 export const QR_CODE = '{{ qrcode }}';
 export const isQrCode = (address: string) => /^\{\{\s*qrcode\s*\}\}$/.test(address.trim());
+/** What stands for the picture with the logo of the company. */
+export const LOGO = '{{ company.logo }}';
+export const isLogo = (address: string) => /^\{\{\s*company\.logo\s*\}\}$/.test(address.trim());
 export const hasQrCode = (html: string) => /\{\{\s*qrcode\s*\}\}/.test(html);
 
 /** Nobody learns what was typed there, so rules cannot compare it. */

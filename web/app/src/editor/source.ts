@@ -5,9 +5,10 @@
  */
 import { WHOLE, type Around } from './blocks';
 import { fresh, type Fresh, type New } from './fresh';
+import { isPrinted, printed } from './paper';
 import {
   AS_WRITTEN, ATTRIBUTE, CONTROLS, DRAWN_TEXT, elements, FIXED, HTML, inQuotes, inText, isElement, isText, meaning, nameOf, read, REFERS, ROWS, SPACE, SPACES,
-  takes, TAKES_IN, TEXTLESS, valueOf, VOID, type Child, type Element, type Parent, type TextNode,
+  PAPER, TEXTLESS, valueOf, VOID, WEB, type Child, type Element, type Parent, type Places, type TextNode,
 } from './html';
 import { apply, difference, type Edit } from './edits';
 import { split } from './selectors';
@@ -64,6 +65,9 @@ function onlySends(e: Element): boolean {
   return !!now;
 }
 
+/** What kind of element a new part is. */
+const tagOf = (what: New) => (what === 'sheet' ? 'section' : 'p');
+
 type Place = { from: number; /** Behind the start tag. */ open: number; close: number; to: number; ended: boolean };
 type Attribute = { name: string; from: number; to: number; /** It ends with `=`. */ open: boolean };
 
@@ -77,7 +81,8 @@ export class Source {
   /** Where the end tags of the whole page begin. The browser counts them to a last element that has none itself. */
   private readonly end: number;
 
-  constructor(html: string) {
+  /** `places`: what can stand in what. */
+  constructor(html: string, private readonly places: Places = WEB) {
     this.html = html;
     this.end = html.length - (/(?:<\/(?:body|html)[^<>]*>\s*)+$/i.exec(html.slice(-1000))?.[0].length ?? 0);
     this.doc = read(html);
@@ -87,6 +92,11 @@ export class Source {
       if (this.known.has(at)) this.crossed.add(at);
       else this.known.set(at, e);
     }
+  }
+
+  /** Another text of the same kind. */
+  with(html: string): Source {
+    return new Source(html, this.places);
   }
 
   /** The element whose start tag begins here. */
@@ -155,7 +165,7 @@ export class Source {
     const edits = [{ from: old.from, to: old.to, insert: before + inText(text) + after }];
     // The browser moves some texts elsewhere, such as those between the cells of a table.
     if (text.replace(SPACES, '')) {
-      const now = new Source(apply(this.html, edits)).find(at);
+      const now = this.with(apply(this.html, edits)).find(at);
       if (now?.texts[part] !== this.shown(e, text) || now.texts.length !== this.texts(e).length) return null;
     }
     return { edits, at };
@@ -285,7 +295,7 @@ export class Source {
     const { html } = this;
     const insert = `${!at || html[at - 1] === '\n' ? '' : '\n'}${text}${/^\r?\n|^$/.test(html.slice(at, at + 2)) ? '' : '\n'}`;
     const edits = [{ from: at, to: at, insert }];
-    const now = new Source(apply(html, edits));
+    const now = this.with(apply(html, edits));
     return now.known.size === this.known.size + 1 && meant(now) ? { edits, at: null } : null;
   }
   /** Adds styles behind all others, so that they count more. */
@@ -375,7 +385,7 @@ export class Source {
     if (!e || !spot || !this.whole(e)) return null;
     const { parent, next } = spot;
     for (let p: Parent | null = parent; p && isElement(p); p = p.parentNode) if (p === e) return next === e ? { edits: [], at } : null;
-    if (e.parentNode !== parent && !takes(parent.tagName, e.tagName)) return null;
+    if (e.parentNode !== parent && !this.takes(parent, e.tagName)) return null;
     const own = e.parentNode!.childNodes;
     const behind = own.slice(own.indexOf(e) + 1);
     const between = next && next !== e ? behind.slice(0, Math.max(0, behind.indexOf(next))) : behind;
@@ -411,11 +421,11 @@ export class Source {
 
   /** Puts a new element there. */
   insertAt(at: Spot, what: New): Change | null {
-    return this.putAt(at, (parent, lead) => (TAKES_IN.has(parent.tagName) ? this.fresh(what, parent, lead) : []));
+    return this.putAt(at, (parent, lead) => (this.takes(parent, tagOf(what)) ? this.fresh(what, parent, lead) : []));
   }
   /** The same with the text of an element of this kind. */
   pasteAt(at: Spot, tag: string, text: string): Change | null {
-    return this.putAt(at, (parent) => (takes(parent.tagName, tag) ? [{ text, select: 0 }] : []));
+    return this.putAt(at, (parent) => (this.takes(parent, tag) ? [{ text, select: 0 }] : []));
   }
   private putAt(at: Spot, texts: (parent: Element, lead: string) => Fresh[]): Change | null {
     const spot = this.spot(at);
@@ -434,7 +444,7 @@ export class Source {
   wrap(places: number[]): Change | null {
     const all = [...new Set(places)].sort((a, b) => a - b).map((at) => this.known.get(at));
     const [first, last] = [all[0], all.at(-1)];
-    if (!first || !last || !all.every((e, i) => e && this.whole(e) && !ONLY_THERE.has(e.tagName) && (!i || this.neighbour(all[i - 1]!, 1) === e)) || !takes((first.parentNode as Element).tagName, 'div')) return null;
+    if (!first || !last || !all.every((e, i) => e && this.whole(e) && !ONLY_THERE.has(e.tagName) && (!i || this.neighbour(all[i - 1]!, 1) === e)) || !this.takes(first.parentNode as Element, 'div')) return null;
     const [{ from }, { to }] = [this.place(first), this.place(last)];
     const lead = this.lead(from);
     const wanted = this.meant(() => {
@@ -454,7 +464,7 @@ export class Source {
   /** Takes the box away and leaves what is in it. */
   unwrap(at: number): Change | null {
     const e = this.known.get(at);
-    if (!e || !BOXES.has(e.tagName) || !this.whole(e)) return null;
+    if (!e || !(BOXES.has(e.tagName) || e.tagName === 'a') || !this.whole(e)) return null;
     const { from, open, close, to } = this.place(e);
     const wanted = this.meant(() => {
       const list = e.parentNode!.childNodes;
@@ -553,7 +563,7 @@ export class Source {
         if (change) return change;
       }
     }
-    return this.behind(after, 'p', (parent, lead) => this.fresh(what, parent, lead));
+    return this.behind(after, tagOf(what), (parent, lead) => this.fresh(what, parent, lead));
   }
   /** The same with the text of an element of this kind. */
   paste(after: number, tag: string, text: string): Change | null {
@@ -564,6 +574,8 @@ export class Source {
     const page = this.body();
     let e = this.known.get(after) ?? page;
     if (e && page && (e.tagName === 'html' || this.find(after)?.path.some((p) => p.tag === 'head'))) e = page;
+    // Without a page of its own, it stands on the last one.
+    if (e && e === page && !this.takes(e, tag)) e = this.sheets().at(-1);
     const first = (parent: Element | undefined, position: number, leads: string[], lead = '') => {
       for (const { text, select } of texts(parent, lead)) {
         for (const before of leads) {
@@ -574,7 +586,8 @@ export class Source {
       return null;
     };
     if (!e) return first(undefined, this.html.length, ['']);
-    if ((beside ? ['body'] : ['form', 'body']).includes(e.tagName) && takes(e.tagName, tag)) {
+    const goesInto = this.places === PAPER ? ['body', 'section'] : beside ? ['body'] : ['form', 'body'];
+    if (goesInto.includes(e.tagName) && this.takes(e, tag)) {
       const last = e.childNodes.filter(isElement).filter((c) => c.sourceCodeLocation?.startTag).pop();
       if (!last) return first(e, e.sourceCodeLocation?.startTag ? this.place(e).close : this.html.length, ['']);
       e = last;
@@ -582,12 +595,48 @@ export class Source {
     let p = e.parentNode;
     for (; ; p = p.parentNode) {
       if (!p || !isElement(p)) return null;
-      if (takes(p.tagName, tag)) break;
+      if (this.takes(p, tag)) break;
       if (p.sourceCodeLocation?.startTag && !FIXED.has(p.tagName)) e = p;
     }
     const { from, to } = this.place(e);
     const lead = this.lead(from);
     return first(p, to, [lead, this.ending(e) + lead], lead);
+  }
+
+  /** The pages of a file. */
+  private sheets(): Element[] {
+    return (this.body()?.childNodes ?? []).filter(isElement).filter((e) => e.tagName === 'section' && e.sourceCodeLocation?.startTag);
+  }
+  private takes(parent: Element, tag: string): boolean {
+    // Somebody who writes a file without pages has one, and everything can stand on it.
+    if (this.places === PAPER && parent.tagName === 'body' && tag !== 'section' && !this.sheets().length) return this.places.takes('section', tag);
+    return this.places.takes(parent.tagName, tag);
+  }
+  /** The rows of a table, with their cells. */
+  rows(at: number): { at: number; cells: { at: number; tag: string; style: string; span: number }[] }[] {
+    const own = (e: Element, tags: string[]) => e.childNodes.filter(isElement).filter((x) => tags.includes(x.tagName) && x.sourceCodeLocation?.startTag);
+    const table = this.known.get(at);
+    // The browser puts rows into a part of the table, also where that is not in the text.
+    const parts = table?.childNodes.filter(isElement).filter((x) => ['tbody', 'thead', 'tfoot'].includes(x.tagName)) ?? [];
+    return parts.flatMap((part) => own(part, ['tr'])).map((tr) => ({
+      at: this.place(tr).from,
+      cells: own(tr, ['td', 'th']).map((c) => ({ at: this.place(c).from, tag: c.tagName, style: valueOf(c, 'style') ?? '', span: Math.max(1, Math.trunc(Number(valueOf(c, 'colspan'))) || 1) })),
+    }));
+  }
+  /** Makes it an element of another kind, with everything that it has. */
+  turnInto(at: number, tag: string): Change | null {
+    const e = this.known.get(at);
+    if (!e || !this.whole(e)) return null;
+    if (e.tagName === tag) return { edits: [], at };
+    const { from, close, to, ended } = this.place(e);
+    const name = this.tagName(e).length;
+    const edits = [{ from: from + 1, to: from + 1 + name, insert: tag }, { from: close, to: ended ? to : close, insert: `</${tag}>` }];
+    const wanted = this.meant(() => {
+      const before = [e.nodeName, e.tagName];
+      [e.nodeName, e.tagName] = [tag, tag];
+      return () => ([e.nodeName, e.tagName] = before);
+    });
+    return meaning(read(apply(this.html, edits))) === wanted ? { edits, at } : null;
   }
 
   private body(): Element | undefined {
@@ -786,9 +835,10 @@ export class Source {
   }
   /** A form cannot stand in another one, also where that one was only left open. Then what is in it comes alone. */
   private fresh(what: New, parent: Element | undefined, lead: string): Fresh[] {
+    const line = /[\r\n]/.test(lead) ? lead : '\n';
+    if (this.places === PAPER && isPrinted(what)) return [printed(what, line)];
     const used = [...this.used('id'), ...this.used('name')];
     const around = this.surroundings(parent);
-    const line = /[\r\n]/.test(lead) ? lead : '\n';
     const texts = (around.form ? [around] : [around, { ...around, form: true }]).map((a) => {
       const now = new Set(used);
       return fresh(what, (name) => this.unused(name, now), a, line);

@@ -258,18 +258,25 @@ export type Attachment = {
   id: string;
   kind: AttachmentKind;
   name: string;
+  /** What stands in a file that is designed here. */
+  html: string;
+  paper: Paper;
+  /** Of an invitation: its title, its text and what its link is called. */
   title: string;
   text: string;
-  /** What its link is called; without a name it has none. */
   button: string;
+  /** Whether it has a QR code with the link. */
   qrcode: boolean;
-  logo: boolean;
   file: string;
   /** Of an invitation: so many working days after the email, at this time, for so many minutes. */
   days: number;
   time: string;
   minutes: number;
 };
+/** What all pages of an attachment have in common. The margin is in millimetres, and the text in points. */
+export type Paper = { size: 'a4' | 'a5' | 'letter' | 'wide' | 'slide'; sideways: boolean; margin: number; colour: string; font: 'arial' | 'calibri' | 'times' | 'courier'; text: number; ink: string };
+/** An attachment as the server sees it while somebody designs it. Without `html` nobody can read it. */
+export type AttachmentSeen = { html: string | null; problems: EmailProblem[]; tells: Tells; colour: string };
 /** What SIPHON sees of an attachment. */
 export type Tells = { opened: boolean; link: boolean; code: boolean };
 export type EmailLink = { line: number; text: string; address: string };

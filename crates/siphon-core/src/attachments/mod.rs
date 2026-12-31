@@ -19,6 +19,7 @@ pub(crate) use design::pictures as pictures_in;
 use design::tree::Node;
 use design::view::{Use, View};
 use design::{Filled, model};
+pub use fonts::file as font_file;
 use own::{Addresses, Own};
 pub use own::{Tells, look_into};
 use sheet::Sheet;

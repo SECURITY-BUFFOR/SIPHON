@@ -54,8 +54,8 @@
       </v-navigation-drawer>
 
       <v-main class="main">
-        <!-- Each page of a scenario gets an editor of its own. -->
-        <router-view :key="String(route.params.stageId ?? '')" />
+        <!-- Each page of a scenario, and each attachment, gets an editor of its own. -->
+        <router-view :key="String(route.params.stageId ?? route.params.attachmentId ?? '')" />
       </v-main>
     </template>
     <v-main v-else>

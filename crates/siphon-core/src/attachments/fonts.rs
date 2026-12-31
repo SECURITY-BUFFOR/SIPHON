@@ -62,6 +62,11 @@ pub fn font(family: PaperFont, bold: bool, italic: bool) -> &'static Font {
     &ALL[family * 4 + usize::from(bold) + 2 * usize::from(italic)]
 }
 
+/// The file of a font, for browsers on computers without it.
+pub fn file(name: &str) -> Option<&'static [u8]> {
+    ALL.iter().find(|f| f.name == name).map(|f| f.data)
+}
+
 /// As people know it, and as their programs find it.
 pub fn name(family: PaperFont) -> &'static str {
     match family {

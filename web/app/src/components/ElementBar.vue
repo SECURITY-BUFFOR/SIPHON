@@ -11,7 +11,7 @@
           <v-text-field ref="address" v-model="href" label="Leads to" density="compact" hide-details placeholder="https://" />
           <div class="row">
             <v-btn type="submit" color="primary" size="small" :disabled="!href.trim()">Set link</v-btn>
-            <v-btn v-if="email" variant="outlined" size="small" @click="link('{{ link }}')">To the campaign</v-btn>
+            <v-btn v-if="noun !== 'page'" variant="outlined" size="small" @click="link('{{ link }}')">To the campaign</v-btn>
             <v-btn v-if="marks?.link" variant="outlined" size="small" @click="link('')">Remove link</v-btn>
           </div>
         </form>
@@ -31,6 +31,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { VTextField } from 'vuetify/components';
 import { pulled, usePull, type Pull } from '@/composables/pull';
 import type { Box, Marks } from '@/components/PageFrame.vue';
+import type { Noun } from '@/util/element';
 
 export type BarAction = { title: string; icon: string; key?: string; disabled?: boolean; run: () => unknown };
 const props = defineProps<{
@@ -46,7 +47,7 @@ const props = defineProps<{
   /** Somebody types in it. */
   typing: boolean;
   marks: Marks | null;
-  email?: boolean;
+  noun: Noun;
 }>();
 /** `under`: a click was meant for what the bar hides. */
 const emit = defineEmits<{ mark: [what: 'b' | 'i' | 'u' | 'a', href?: string]; done: []; under: [click: MouseEvent]; back: [] }>();

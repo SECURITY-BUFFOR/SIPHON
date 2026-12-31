@@ -20,14 +20,23 @@ export const ROWS = new Set(['table', 'tbody', 'thead', 'tfoot', 'tr']);
 export const AS_WRITTEN = new Set(['pre', 'textarea', 'listing']);
 export const FIXED = new Set(['html', 'head', 'body']);
 /** New elements can stand directly in them. */
-export const TAKES_IN = new Set(['body', 'div', 'form', 'main', 'section', 'article', 'header', 'footer', 'aside', 'nav', 'fieldset', 'td', 'th', 'li', 'dd', 'blockquote', 'center', 'figure', 'details', 'dialog']);
+const TAKES_IN = ['body', 'div', 'form', 'main', 'section', 'article', 'header', 'footer', 'aside', 'nav', 'fieldset', 'td', 'th', 'li', 'dd', 'blockquote', 'center', 'figure', 'details', 'dialog'];
 /** Some elements stand only in certain others. */
 const HOMES: Record<string, string[]> = {
   li: ['ul', 'ol', 'menu'], dt: ['dl'], dd: ['dl'], td: ['tr'], th: ['tr'], tr: ['table', 'tbody', 'thead', 'tfoot'],
   tbody: ['table'], thead: ['table'], tfoot: ['table'], caption: ['table'], colgroup: ['table'], legend: ['fieldset'], option: ['select'],
 };
-export const takes = (parent: string, child: string) => (Object.hasOwn(HOMES, child) ? HOMES[child].includes(parent) : TAKES_IN.has(parent));
-export const PLACES = { takesIn: [...TAKES_IN], homes: HOMES };
+/** What can stand in what. */
+export class Places {
+  constructor(readonly takesIn: string[], readonly homes: Record<string, string[]>) {}
+  takes(parent: string, child: string): boolean {
+    return Object.hasOwn(this.homes, child) ? this.homes[child].includes(parent) : this.takesIn.includes(parent);
+  }
+}
+/** Of pages and emails. */
+export const WEB = new Places(TAKES_IN, HOMES);
+/** Of a file: each `section` is a page of it, and everything stands on one. */
+export const PAPER = new Places(['section', 'div', 'td', 'th', 'li', 'blockquote'], { ...HOMES, section: ['body'] });
 export const CONTROLS = new Set(['input', 'select', 'textarea', 'button', 'output']);
 /** Attributes that name ids. */
 export const REFERS = new Set(['for', 'form', 'list', 'headers', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-errormessage']);

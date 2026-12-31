@@ -7,6 +7,7 @@ import { kept, used, type Goal } from '@/editor/kept';
 import type { Files, Restyled } from '@/editor/sheets';
 import type { Found, Source, Spot } from '@/editor/source';
 import { useToastStore } from '@/stores/toast';
+import type { Noun } from '@/util/element';
 
 /** Fields in which somebody types, and questions that somebody answers. */
 const TYPING = 'input:not([type=checkbox], [type=radio], [type=range], [type=color], [inputmode=none], [readonly]), textarea';
@@ -15,12 +16,15 @@ const LOOK_AGAIN = 200;
 /** So many elements behind a place are remembered, in case that the first ones go. */
 const BEHIND = 50;
 
+/** What the server calls them. */
+export const KIND: Record<Noun, string> = { page: 'page', email: 'email', attachment: 'file' };
+
 /** Blocks that somebody keeps: those of the company and those of the library. */
 export function useBlocks(to: {
   scenarioUrl: string;
-  /** The page or the email. */
+  /** The page, or the email. */
   url: string;
-  isEmail: boolean;
+  noun: Noun;
   html: Ref<string>;
   /** The text as it is now, read. */
   source: () => Source;
@@ -47,7 +51,7 @@ export function useBlocks(to: {
 
   async function load() {
     try {
-      list.value = await api<OwnBlock[]>('GET', `${to.scenarioUrl}/blocks?for=${to.isEmail ? 'email' : 'page'}`);
+      list.value = await api<OwnBlock[]>('GET', `${to.scenarioUrl}/blocks?for=${KIND[to.noun]}`);
     } catch (e) {
       toast.error(e);
     }
@@ -88,7 +92,7 @@ export function useBlocks(to: {
     } while (busy());
     to.select();
     const goal = goalOf(order);
-    const done = goal && used(to.html.value, styles, html, goal, to.isEmail);
+    const done = goal && used(to.source(), styles, html, goal, to.noun !== 'page');
     if (!done) return toast.push(goal && 'after' in goal ? 'This block cannot stand behind what is selected. Select something else, or drag it to its place.' : 'It cannot stand there.');
     const next = orders.filter((o) => {
       const other = o === order ? null : goalOf(o);
@@ -147,7 +151,12 @@ export function useBlocks(to: {
     /** That element as a block. */
     async take(): Promise<ReturnType<typeof kept>> {
       const styles = await to.styles(true);
-      return marked && !marked.held.gone(marked.at) ? kept(to.html.value, styles, marked.held.now(marked.at)) : null;
+      if (!marked || marked.held.gone(marked.at)) return null;
+      const at = marked.held.now(marked.at);
+      if (to.noun !== 'attachment') return kept(to.html.value, styles, at);
+      // There, everything says itself how it looks.
+      const html = to.source().textOf(at);
+      return html === null ? null : { html, lost: [] };
     },
     leave: () => void (gone = true),
   };

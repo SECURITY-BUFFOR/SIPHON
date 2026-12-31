@@ -14,7 +14,7 @@ import { useToastStore } from '@/stores/toast';
 import FormDialog from '@/components/FormDialog.vue';
 
 /** `take` gives the selected element, and the rules of which something stays behind; `null` when it cannot be kept. */
-const props = defineProps<{ url: string; where: string; take: () => Promise<{ html: string; lost: string[] } | null> }>();
+const props = defineProps<{ url: string; where: string; /** What it is for, where that is not clear from the address. */ kind?: string; take: () => Promise<{ html: string; lost: string[] } | null> }>();
 const open = defineModel<boolean>({ required: true });
 const emit = defineEmits<{ kept: [] }>();
 const toast = useToastStore();
@@ -30,7 +30,7 @@ async function keep() {
     const taken = await props.take();
     if (!taken) throw new Error('This part cannot be kept: it has no clear beginning or end in the text. Select what is around it.');
     lost = taken.lost;
-    return api<OwnBlock>('POST', `${props.url}/blocks`, { name: name.value, html: taken.html });
+    return api<OwnBlock>('POST', `${props.url}/blocks`, { name: name.value, html: taken.html, ...(props.kind ? { for: props.kind } : {}) });
   });
   if (!made) return;
   open.value = false;

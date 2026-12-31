@@ -1359,6 +1359,26 @@ async fn the_frame_is_locked() {
     assert!(open("/frame?scripts=0").await.1.contains("'nonce-"));
 }
 
+/// Texts of files are as wide in the editor as in the program that opens them.
+#[tokio::test]
+async fn the_editor_of_files_gets_the_font_of_the_files() {
+    let app = TestApp::new().await;
+    let mut anyone = app.client();
+    for name in ["Regular", "Bold", "Italic", "BoldItalic"] {
+        let path = format!("/frame/fonts/Carlito-{name}.ttf");
+        let (status, font, headers) = anyone.send(Method::GET, &path, vec![], &[]).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert_eq!(headers["content-type"], "font/ttf");
+        assert_eq!(headers["cache-control"], "public, max-age=604800");
+        assert_eq!(font[..4], [0, 1, 0, 0]);
+    }
+    for path in ["Other.ttf", "Carlito-Regular", "..%2FCarlito-Regular.ttf"] {
+        let path = format!("/frame/fonts/{path}");
+        let (status, _, _) = anyone.send(Method::GET, &path, vec![], &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn a_page_can_always_be_finished() {
     let app = TestApp::new().await;

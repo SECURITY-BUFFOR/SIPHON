@@ -1,3 +1,5 @@
+import { isButton } from '@/editor/place';
+import type { Printed } from '@/editor/paper';
 import type { Found, New, Ready } from '@/editor/source';
 
 const NAMES: Record<string, string> = {
@@ -12,8 +14,13 @@ const BUTTONS = ['submit', 'button', 'reset', 'image'];
 type Named = Pick<Found, 'tag' | 'attributes'>;
 const typeOf = (e: Named) => (e.attributes.type ?? '').trim().toLowerCase();
 
-/** An element in plain words. */
-export function nameOf(e: Named): string {
+/** An element in plain words. In a file, each `section` is a page of it. */
+export function nameOf(e: Named, noun: Noun = 'page'): string {
+  if (noun === 'attachment') {
+    if (e.tag === 'section') return 'page';
+    if (e.tag === 'body') return 'file';
+    if (isButton(e)) return 'button';
+  }
   if (/^h[1-6]$/.test(e.tag)) return 'heading';
   if (e.tag === 'input') return BUTTONS.includes(typeOf(e)) ? 'button' : isChoice(e) ? 'answer' : 'field';
   return NAMES[e.tag] ?? e.tag;
@@ -39,7 +46,7 @@ export const kindOf = (e: Found) => (KINDS.some((k) => k.value === typeOf(e)) ? 
 
 /** With an icon, or a drawing when it is a ready-made part. */
 export type Block = { title: string; icon?: string; what: New };
-const ready = (...blocks: [Ready, string][]) => ({ group: 'Ready-made', blocks: blocks.map(([what, title]): Block => ({ title, what })) });
+const ready = (...blocks: [Ready | Printed, string][]) => ({ group: 'Ready-made', blocks: blocks.map(([what, title]): Block => ({ title, what })) });
 const TEXTS: Block[] = [
   { title: 'Heading', icon: 'mdi-format-header-1', what: 'heading' },
   { title: 'Text', icon: 'mdi-format-text', what: 'text' },
@@ -47,7 +54,8 @@ const TEXTS: Block[] = [
   { title: 'Line', icon: 'mdi-minus', what: 'line' },
 ];
 const PICTURE: Block = { title: 'Picture', icon: 'mdi-image-outline', what: 'image' };
-export const BLOCKS: { group: string; blocks: Block[] }[] = [
+type Blocks = { group: string; blocks: Block[] }[];
+const PAGE_BLOCKS: Blocks = [
   { group: 'Text', blocks: TEXTS },
   {
     group: 'Picture and layout',
@@ -73,7 +81,7 @@ export const BLOCKS: { group: string; blocks: Block[] }[] = [
   ),
 ];
 /** The same for an email, in which nobody can fill in anything. */
-export const EMAIL_BLOCKS: typeof BLOCKS = [
+const EMAIL_BLOCKS: Blocks = [
   { group: 'Text', blocks: TEXTS },
   {
     group: 'Picture and link',
@@ -81,5 +89,27 @@ export const EMAIL_BLOCKS: typeof BLOCKS = [
   },
   ready(['mailheader', 'Header'], ['mailbutton', 'Text with button'], ['mailcolumns', 'Two columns'], ['mailnotice', 'Notice'], ['signature', 'Signature'], ['mailfooter', 'Footer']),
 ];
+/** And for a file that comes with an email. */
+const FILE_BLOCKS: Blocks = [
+  { group: 'Text', blocks: TEXTS },
+  {
+    group: 'Link and picture',
+    blocks: [
+      { title: 'Button', icon: 'mdi-gesture-tap-button', what: 'filebutton' }, { title: 'Link', icon: 'mdi-link', what: 'link' }, { title: 'QR code', icon: 'mdi-qrcode', what: 'qrcode' },
+      PICTURE, { title: 'Logo', icon: 'mdi-domain', what: 'logo' },
+    ],
+  },
+  {
+    group: 'Layout',
+    blocks: [
+      { title: 'Table', icon: 'mdi-table', what: 'table' }, { title: 'Two columns', icon: 'mdi-view-column-outline', what: 'columns' },
+      { title: 'Box', icon: 'mdi-square-outline', what: 'box' }, { title: 'New page', icon: 'mdi-file-plus-outline', what: 'sheet' },
+    ],
+  },
+  ready(['filehead', 'Letterhead'], ['filescan', 'QR code with text'], ['filenotice', 'Notice'], ['fileamounts', 'Amounts'], ['filesigned', 'Signature'], ['filesmall', 'Small print']),
+];
+/** What somebody edits: a page of a scenario, its email, or a file that comes with the email. */
+export type Noun = 'page' | 'email' | 'attachment';
+export const BLOCKS: Record<Noun, Blocks> = { page: PAGE_BLOCKS, email: EMAIL_BLOCKS, attachment: FILE_BLOCKS };
 /** People want to write in them first. */
-export const WRITTEN: New[] = ['heading', 'text', 'link', 'button'];
+export const WRITTEN: New[] = ['heading', 'text', 'link', 'button', 'filebutton'];

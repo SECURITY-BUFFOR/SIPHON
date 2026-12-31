@@ -471,6 +471,7 @@ fn scenario_routes() -> Router<AppContext> {
         .route("/api/v1/scenarios/{id}/order", put(scenarios::reorder))
         .route("/api/v1/scenarios/{id}/preview", post(scenarios::preview))
         .route("/frame", get(crate::frame::show))
+        .route("/frame/fonts/{name}", get(crate::frame::font))
         .route(
             "/api/v1/scenarios/{id}/stages",
             post(scenarios::create_page),

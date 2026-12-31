@@ -1,4 +1,5 @@
 /** Small drawings of ready-made parts, 44 wide and 30 high. `line`: its edges, `fill`: what stands in it. */
+import type { Printed } from '@/editor/paper';
 import type { Ready } from '@/editor/source';
 
 type Box = [x: number, y: number, width: number, height: number];
@@ -10,7 +11,8 @@ const COLUMNS: Drawing = { fill: boxes([4, 6, 16, 3], [4, 13, 16, 1.5], [4, 17, 
 const HEADER: Drawing = { line: 'M2 22.5h40', fill: boxes([4, 8, 9, 9], [17, 11, 16, 3]) };
 const NOTICE: Drawing = { line: boxes([4, 7.5, 36, 15]), fill: boxes([4, 7, 3, 16], [11, 12, 22, 2], [11, 16.5, 16, 1.5]) };
 const FOOTER: Drawing = { line: 'M2 16.5h40', fill: boxes([4, 20, 18, 2]) };
-export const DRAWINGS: Record<Ready, Drawing> = {
+const SIGNATURE: Drawing = { fill: boxes([4, 5, 14, 1.5], [4, 12, 22, 3], [4, 18, 16, 1.5], [4, 22, 19, 1.5]) };
+export const DRAWINGS: Record<Ready | Printed, Drawing> = {
   header: HEADER,
   mailheader: HEADER,
   card: { line: boxes([6.5, 3.5, 31, 23]), fill: boxes([6, 3, 32, 3], [11, 10, 14, 3], [11, 16, 22, 1.5], [11, 20, 17, 1.5]) },
@@ -26,5 +28,11 @@ export const DRAWINGS: Record<Ready, Drawing> = {
   mailfooter: FOOTER,
   mailbutton: { fill: boxes([4, 4, 36, 1.5], [4, 8, 28, 1.5], [4, 15, 20, 9]) },
   mailcolumns: COLUMNS,
-  signature: { fill: boxes([4, 5, 14, 1.5], [4, 12, 22, 3], [4, 18, 16, 1.5], [4, 22, 19, 1.5]) },
+  signature: SIGNATURE,
+  filehead: { line: 'M2 22.5h40', fill: boxes([4, 8, 12, 8], [27, 9, 13, 1.5], [30, 13, 10, 1.5]) },
+  filescan: { fill: boxes([4, 6, 7, 7], [15, 6, 7, 7], [4, 17, 7, 7], [15, 17, 3, 3], [19, 21, 3, 3], [27, 9, 13, 3], [27, 16, 13, 1.5], [27, 20, 9, 1.5]) },
+  filenotice: NOTICE,
+  fileamounts: { line: 'M4.5 4.5h35v15h-35zM4.5 9.5h35M4.5 14.5h35M29 4.5v15', fill: boxes([27, 23, 13, 3]) },
+  filesigned: SIGNATURE,
+  filesmall: FOOTER,
 };

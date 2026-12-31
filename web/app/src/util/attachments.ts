@@ -1,5 +1,5 @@
 /** Files that come with an email, one of a kind for everybody. */
-import type { Attachment, AttachmentKind, Tells } from '@/api/types';
+import type { Attachment, AttachmentKind, Paper, Tells } from '@/api/types';
 
 /** So many can come with one email. */
 export const ATTACHMENTS_MAX = 5;
@@ -24,13 +24,16 @@ export const KINDS: Record<AttachmentKind, { title: string; ending: string; icon
     sees: 'Word, Excel, PowerPoint, PDF, HTML or SVG, up to 5 MB and without macros. Everybody gets a copy with what stands for them: {{ first_name }}, {{ company.name }} and the others, {{ link }} for their link, and {{ qrcode }} for their QR code. In a PDF only links that lead to {{ link }} are changed.',
   },
 };
+/** Whether people design it in SIPHON. */
+export const isDesigned = (kind: AttachmentKind) => kind !== 'ics' && kind !== 'own';
+export const NAME_HINT = 'Everybody can have a name of their own: Invoice for {{ last_name }}';
 /** Files that somebody can bring along. */
 export const OWN = ['docx', 'xlsx', 'pptx', 'pdf', 'html', 'htm', 'svg'].map((ending) => `.${ending}`).join(',');
 
 export const endingIn = (path: string) => /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase() ?? '';
 const endingOf = (a: Pick<Attachment, 'kind' | 'file'>) => (a.kind === 'own' ? endingIn(a.file) : KINDS[a.kind].ending);
 /** The name with the ending of this file, in place of that of another kind. */
-export function named(a: Attachment): string {
+export function named(a: Pick<Attachment, 'kind' | 'file' | 'name'>): string {
   const ending = endingOf(a);
   const known = [...Object.values(KINDS).map((k) => k.ending), 'htm'].filter(Boolean);
   const name = a.name.trim();
@@ -47,10 +50,28 @@ export function newId(): string {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
+/** What a new file of this kind is printed on. */
+export const paperOf = (kind: AttachmentKind): Paper => ({
+  size: kind === 'pptx' ? 'wide' : 'a4', sideways: false, margin: 20, colour: '#ffffff', font: 'calibri', text: kind === 'pptx' ? 18 : 11, ink: '#1f2933',
+});
+const UPRIGHT: Record<Paper['size'], [width: number, height: number]> = { a4: [210, 297], a5: [148, 210], letter: [215.9, 279.4], wide: [190.5, 338.7], slide: [190.5, 254] };
+/** Slides lie on their side already. */
+export const isSlide = ({ size }: Pick<Paper, 'size'>) => size === 'wide' || size === 'slide';
+/** So many pixels its pages need on the screen, with what is around them. */
+export const roomFor = (paper: Paper) => Math.ceil(UPRIGHT[paper.size][paper.sideways !== isSlide(paper) ? 1 : 0] * (96 / 25.4)) + 64;
+/** The same file as another kind. Slides are larger than paper, and so is their text. */
+export function turned<T extends Omit<Attachment, 'html'>>(a: T, kind: AttachmentKind): T {
+  const now = { ...a, kind };
+  const { size, text } = paperOf(kind);
+  const was = paperOf(a.kind);
+  const paper = size === was.size ? a.paper : { ...a.paper, ...(a.paper.size === was.size ? { size } : {}), ...(a.paper.text === was.text ? { text } : {}) };
+  return { ...now, paper, name: named(now) };
+}
+
 /** A new one, with words that somebody changes. */
 export const fresh = (): Attachment => ({
-  id: newId(), kind: 'docx', name: 'Document.docx', title: 'Document', text: 'Hello {{ first_name }},\n\nplease read this document.', button: 'Open the page',
-  qrcode: false, logo: true, file: '', days: 1, time: '10:00', minutes: 30,
+  id: newId(), kind: 'docx', name: 'Document.docx', html: '', paper: paperOf('docx'), title: 'Meeting', text: 'Hello {{ first_name }},\n\nplease join this meeting.', button: 'Open the page',
+  qrcode: false, file: '', days: 1, time: '10:00', minutes: 30,
 });
 
 /** "SIPHON sees when it is opened and when its link is used." */

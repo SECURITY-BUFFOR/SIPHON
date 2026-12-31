@@ -184,62 +184,53 @@ test('an email brings files that tell whether somebody opened them', async ({ pa
   // Nobody should wonder later why so few of them were opened.
   await expect(dialog).toContainText('Enable Editing');
   await dialog.getByLabel('Name of the file').fill('Invoice for {{ last_name }}');
-  await dialog.getByLabel('Heading').fill('Invoice 12/2026');
-  await dialog.getByLabel('Text', { exact: true }).fill('Dear {{ first_name }},\n\nplease check this invoice.');
-  await dialog.getByLabel('Name of the link').fill('Open the invoice');
-  await dialog.getByLabel('QR code with the link').check();
+  await dialog.getByText('Voucher', { exact: true }).click();
   const [sample] = await Promise.all([page.waitForEvent('download'), dialog.getByRole('button', { name: 'Download a sample' }).click()]);
   expect(sample.suggestedFilename()).toBe('Invoice for Kowalska.docx');
   expect((await readFile(await sample.path())).subarray(0, 2).toString()).toBe('PK');
   await checkPhone(page);
-  await dialog.getByRole('button', { name: 'Add' }).click();
-  await expect(files.getByRole('listitem')).toContainText('Invoice for {{ last_name }}.docx');
-  await expect(files.getByRole('listitem')).toContainText('SIPHON sees when it is opened, when its link is used and when its QR code is scanned.');
-
-  // It is a step like every other.
-  await button(page, 'Undo').click();
-  await expect(files.getByRole('listitem')).toHaveCount(0);
-  await button(page, 'Redo').click();
-  await button(page, 'Save').click();
-  await expect(button(page, 'Save')).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Add and design' }).click();
+  // It is designed in an editor of its own, and the email has it already.
+  await expect(page.getByRole('heading', { name: 'Invoice for {{ last_name }}.docx' })).toBeVisible();
   const saved = async () => (await api(page, 'GET', `/api/v1${scenario}/email`)).attachments;
-  expect(await saved()).toMatchObject([{ kind: 'docx', name: 'Invoice for {{ last_name }}.docx', title: 'Invoice 12/2026', button: 'Open the invoice', qrcode: true }]);
+  expect(await saved()).toMatchObject([{ kind: 'docx', name: 'Invoice for {{ last_name }}.docx', html: expect.stringContaining('Lunch voucher'), title: '', button: '' }]);
+  await page.goBack();
+  await expect(files.getByRole('listitem')).toContainText('Invoice for {{ last_name }}.docx');
+  await expect(files.getByRole('listitem')).toContainText('SIPHON sees when it is opened and when its QR code is scanned.');
 
   // Another kind of file has another ending, and says what it cannot do.
-  await files.getByRole('button', { name: 'Invoice for {{ last_name }}.docx', exact: true }).click();
-  await pick(dialog.getByRole('combobox', { name: 'Kind of file' }), 'Calendar invitation');
-  await expect(dialog.getByLabel('Begins at')).toHaveValue('10:00');
-  await expect(dialog.getByLabel('Minutes')).toHaveValue('30');
+  await add(page);
   await pick(dialog.getByRole('combobox', { name: 'Kind of file' }), 'PDF document');
   await expect(dialog).toContainText('A PDF cannot tell that somebody opened it.');
-  await expect(dialog.getByLabel('Name of the file')).toHaveValue('Invoice for {{ last_name }}.pdf');
-  await dialog.getByLabel('Name of the link').fill('');
-  await dialog.getByLabel('QR code with the link').uncheck();
-  await dialog.getByRole('button', { name: 'Apply' }).click();
-  const wrong = part(page, 'To correct');
-  await expect(wrong).toContainText('Nobody would know whether somebody opened this file.');
-  await wrong.getByRole('button', { name: 'Invoice for {{ last_name }}.pdf' }).click();
-  await dialog.getByLabel('Name of the link').fill('Open the invoice');
-  await dialog.getByRole('button', { name: 'Apply' }).click();
-  await expect(wrong).toHaveCount(0);
-  await expect(files.getByRole('listitem')).toContainText('SIPHON sees when its link is used.');
-
-  await add(page);
+  await expect(dialog.getByLabel('Name of the file')).toHaveValue('Document.pdf');
   await pick(dialog.getByRole('combobox', { name: 'Kind of file' }), 'Calendar invitation');
-  await expect(dialog.getByLabel('QR code with the link')).toHaveCount(0);
+  await expect(dialog.getByText('Voucher', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByLabel('Begins at')).toHaveValue('10:00');
+  await expect(dialog.getByLabel('Minutes')).toHaveValue('30');
   await dialog.getByLabel('Name of the file').fill('Meeting');
   await dialog.getByLabel('Heading').fill('Results of the survey');
   await dialog.getByLabel('Working days after the email').fill('2');
   await dialog.getByLabel('Begins at').fill('14:30');
   await dialog.getByLabel('Minutes').fill('45');
-  await dialog.getByRole('button', { name: 'Add' }).click();
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+  // It is a step like every other.
+  await expect(files.getByRole('listitem')).toHaveCount(2);
+  await button(page, 'Undo').click();
+  await expect(files.getByRole('listitem')).toHaveCount(1);
+  await button(page, 'Redo').click();
+  // It is changed where it was made.
+  await files.getByRole('button', { name: 'Meeting.ics', exact: true }).click();
+  await dialog.getByLabel('Name of the file').fill('');
+  await expect(dialog.getByRole('button', { name: 'Apply' })).toBeDisabled();
+  await dialog.getByLabel('Name of the file').fill('Meeting');
+  await dialog.getByRole('button', { name: 'Apply' }).click();
   await button(page, 'Save').click();
   await expect(button(page, 'Save')).toBeDisabled();
-  expect((await saved())[1]).toMatchObject({ kind: 'ics', name: 'Meeting.ics', days: 2, time: '14:30', minutes: 45, qrcode: false, logo: false });
+  expect((await saved())[1]).toMatchObject({ kind: 'ics', name: 'Meeting.ics', title: 'Results of the survey', html: '', days: 2, time: '14:30', minutes: 45, qrcode: false });
   await checkPhone(page);
 
   await view(page, 'Preview');
-  await expect(page.getByTestId('attached')).toHaveText('Invoice for Kowalska.pdf, Meeting.ics');
+  await expect(page.getByTestId('attached')).toHaveText('Invoice for Kowalska.docx, Meeting.ics');
   await view(page, 'Design');
   await files.getByRole('button', { name: 'Remove Meeting.ics' }).click();
   await expect(files.getByRole('listitem')).toHaveCount(1);

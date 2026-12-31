@@ -1,13 +1,13 @@
 // Blocks that somebody keeps, in a real browser but without a server: how they look at home and in another page.
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import type * as Editor from '../app/src/editor/kept';
+import type * as Editor from './keeping';
 
 type Files = Record<string, string>;
 let code = '';
 test.beforeAll(async () => {
   const { build } = await import('vite');
-  const entry = join(__dirname, '../app/src/editor/kept.ts');
+  const entry = join(__dirname, 'keeping.ts');
   const [made] = [await build({ configFile: false, logLevel: 'error', build: { write: false, minify: false, lib: { entry, formats: ['iife'], name: 'Editor', fileName: 'editor' } } })].flat();
   if (!('output' in made)) throw new Error('There is no code.');
   code = made.output[0].code;
@@ -25,9 +25,9 @@ async function travel(page: Page, home: string, next: string, { files = {}, emai
   await ready(page);
   const done = await page.evaluate(
     ([home, from, next, to, files, email]) => {
-      const { kept, used } = (window as unknown as { Editor: typeof Editor }).Editor;
+      const { kept, used, Source } = (window as unknown as { Editor: typeof Editor }).Editor;
       const block = kept(home, files, from);
-      const put = block && used(next, {}, block.html, { after: to }, email);
+      const put = block && used(new Source(next), {}, block.html, { after: to }, email);
       if (!block || !put) return null;
       let html = '';
       let last = 0;
@@ -274,11 +274,11 @@ test('large parts of large pages are kept and used in a moment', async ({ page }
   const deep = pageOf('div:hover > p { color: red } * { margin: 0 }', `<div id="b"><p>One</p></div><p id="here">Here</p>${'<div>'.repeat(8000)}<h1>Deep</h1>${'</div>'.repeat(8000)}`);
   for (const html of [wide, deep]) {
     const times = await page.evaluate(([html, from, to]) => {
-      const { kept, used } = (window as unknown as { Editor: typeof Editor }).Editor;
+      const { kept, used, Source } = (window as unknown as { Editor: typeof Editor }).Editor;
       const start = performance.now();
       const block = kept(html, {}, from)!;
       const between = performance.now();
-      if (!used(html, {}, block.html, { after: to }, false)) throw new Error('It cannot stand there.');
+      if (!used(new Source(html), {}, block.html, { after: to }, false)) throw new Error('It cannot stand there.');
       return [between - start, performance.now() - between];
     }, [html, at(html, 'b'), at(html, 'here')] as const);
     // Many times what it usually takes, so that a busy computer does not matter.

@@ -47,6 +47,12 @@ function show(html, mode) {
   if (top) addEventListener('load', back, { once: true });
 }
 
+/** Fonts that this computer may not have. */
+function bring(fonts) {
+  for (const { family, weight, style, data } of fonts) document.fonts.add(new FontFace(family, data, { weight, style }));
+  document.fonts.ready.then(design.place);
+}
+
 function listen() {
   addEventListener('message', (e) => {
     if (e.source !== parent) return;
@@ -54,6 +60,7 @@ function listen() {
       page = e.data.page;
       show(e.data.show, e.data.mode);
     }
+    if (e.data.fonts) bring(e.data.fonts);
     design.hear(e.data);
   });
 }

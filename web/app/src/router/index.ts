@@ -36,6 +36,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/scenarios/:scenarioId', name: 'scenario', component: () => import('@/pages/scenarios/Scenario.vue') },
   { path: '/scenarios/:scenarioId/email', name: 'email', component: () => import('@/pages/scenarios/PageEditor.vue') },
   { path: '/scenarios/:scenarioId/email/import', name: 'email-import', component: () => import('@/pages/scenarios/EmailReport.vue') },
+  { path: '/scenarios/:scenarioId/email/attachments/:attachmentId', name: 'attachment', component: () => import('@/pages/scenarios/PageEditor.vue') },
   { path: '/scenarios/:scenarioId/pages/:stageId', name: 'page', component: () => import('@/pages/scenarios/PageEditor.vue') },
   { path: '/scenarios/:scenarioId/pages/:stageId/import', name: 'page-import', component: () => import('@/pages/scenarios/ImportReport.vue') },
   { path: '/users', name: 'users', component: () => import('@/pages/Users.vue') },

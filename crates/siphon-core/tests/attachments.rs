@@ -797,6 +797,58 @@ fn a_column_is_as_wide_as_its_first_cell_with_a_width() {
     assert!(page.contains(columns), "{page}");
 }
 
+/// The editor and web pages leave this to the browser, and the other files to SIPHON.
+#[test]
+fn on_a_web_page_everything_stands_where_it_does_in_the_other_files() {
+    let html = "<img src=\"{{ qrcode }}\" alt=\"Code\" style=\"float: left; width: 40mm\">\n\
+        <p>Beside</p>\n\
+        <p><a href=\"{{ link }}\" style=\"padding: 8pt; background-color: #eee\">Below</a></p>\n\
+        <div style=\"display: flex; gap: 8mm\"><div><p>First</p><p>Last</p></div>\
+        <div><p style=\"margin-bottom: 3mm\">Asks</p></div></div>\n\
+        <p>After</p>";
+    let view = String::from_utf8(made(&design(Html, html)).data).unwrap();
+    let element = |text: &str| {
+        let at = view.find(&format!(">{text}<")).unwrap();
+        &view[view[..at].rfind('<').unwrap()..at]
+    };
+    assert!(!element("Beside").contains("clear"), "{view}");
+    // Only lines of text stand beside a picture.
+    assert!(element("Below").contains("clear: both"), "{view}");
+    // The space below the last thing in a column would only make the row higher.
+    assert!(element("First").contains("margin-top: 0"), "{view}");
+    assert!(!element("First").contains("margin-bottom: 0"), "{view}");
+    assert!(element("Last").contains("margin-bottom: 0"), "{view}");
+    assert!(element("Asks").contains("margin-bottom: 8.5pt"), "{view}");
+    // Browsers make every row higher by its line.
+    assert!(
+        view.contains("td, th { padding: calc(0.3em - 0.375pt) calc(0.55em - 0.375pt)"),
+        "{view}"
+    );
+}
+
+#[test]
+fn on_a_web_page_a_logo_and_a_code_look_as_in_the_other_files() {
+    let html = "<img src=\"{{ company.logo }}\" alt=\"\" style=\"margin-left: auto; margin-right: auto\">\n\
+        <img src=\"{{ company.logo }}\" alt=\"\" style=\"margin-left: auto\">\n\
+        <img src=\"{{ qrcode }}\" alt=\"Code\">\n\
+        <img src=\"{{ qrcode }}\" alt=\"Red\" style=\"color: #c00\">";
+    let view = String::from_utf8(made(&design(Html, html)).data).unwrap();
+    let element = |mark: &str| {
+        let at = view.find(mark).unwrap();
+        let from = view[..at].rfind('<').unwrap();
+        &view[from..][..view[from..].find('>').unwrap()]
+    };
+    // Without a logo, the name of the company stands in its place.
+    assert!(element(">Acme").contains("text-align: center"), "{view}");
+    assert_eq!(
+        view.matches("text-align: right; font-weight: bold").count(),
+        1
+    );
+    // The panel beside it tells which colour a code has.
+    assert!(element("alt=\"Code\"").contains("color: #000000"));
+    assert!(element("alt=\"Red\"").contains("color: #CC0000"));
+}
+
 #[test]
 fn an_email_has_a_few_attachments() {
     let all: Vec<Attachment> = (1..=6)

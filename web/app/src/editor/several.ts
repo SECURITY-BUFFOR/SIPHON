@@ -1,6 +1,6 @@
 /** One action on several elements, as one change of the text. */
 import { ChangeSet } from '@codemirror/state';
-import { apply, Source, type Change, type Edit } from './source';
+import { apply, type Change, type Edit, type Source } from './source';
 
 /** What to do with an element, once it is known where it stands. */
 export type Act = (source: Source, at: number) => Change | null;
@@ -23,7 +23,7 @@ export class Steps {
     if (!change) return null;
     const { html } = this.source;
     const step = ChangeSet.of(change.edits, html.length, '\n');
-    if (change.edits.length) this.source = new Source(apply(html, change.edits));
+    if (change.edits.length) this.source = this.source.with(apply(html, change.edits));
     this.changes = this.changes.compose(step);
     return { at: change.at, moved: (at) => step.mapPos(at, 1) };
   }
@@ -38,8 +38,7 @@ export class Steps {
 export type Several = Change & { from: number[]; all: number[] };
 
 /** All of them are changed, or none. What stands in another one of them goes with that one. `last`: the last one comes first. */
-export function several(html: string, places: number[], act: ActOnOne, last = false): Several | null {
-  const source = new Source(html);
+export function several(source: Source, places: number[], act: ActOnOne, last = false): Several | null {
   const chosen = new Set(places);
   const own = [...chosen].sort((a, b) => a - b).filter((at) => !source.find(at)?.path.some((p) => p.at !== at && chosen.has(p.at)));
   if (!own.length) return null;
@@ -55,8 +54,8 @@ export function several(html: string, places: number[], act: ActOnOne, last = fa
 }
 
 /** Several actions on one element, all or none. */
-export function chain(html: string, at: number, acts: Act[]): Change | null {
-  const steps = new Steps(new Source(html));
+export function chain(source: Source, at: number, acts: Act[]): Change | null {
+  const steps = new Steps(source);
   let now: number | null = at;
   for (const act of acts) {
     if (now === null) return null;

@@ -6,7 +6,7 @@
       <li v-for="a in list" :key="a.id" class="file">
         <v-icon :icon="KINDS[a.kind].icon" size="20" aria-hidden="true" />
         <span class="about">
-          <button v-if="!readonly" type="button" class="link name" @click="show(a.id)">{{ named(a) || 'Without a name' }}</button>
+          <button v-if="!readonly || isDesigned(a.kind)" type="button" class="link name" @click="show(a.id)">{{ named(a) || 'Without a name' }}</button>
           <span v-else class="name">{{ named(a) }}</span>
           <span v-if="tells[a.id]" class="muted d-block">{{ sees(tells[a.id]) }}</span>
         </span>
@@ -26,7 +26,7 @@
 import { computed, ref } from 'vue';
 import type { Attachment, Tells } from '@/api/types';
 import { useSample } from '@/composables/sample';
-import { ATTACHMENTS_MAX, KINDS, named, sees } from '@/util/attachments';
+import { ATTACHMENTS_MAX, isDesigned, KINDS, named, sees } from '@/util/attachments';
 import AttachmentForm from '@/components/AttachmentForm.vue';
 
 const props = defineProps<{
@@ -38,19 +38,22 @@ const props = defineProps<{
   readonly?: boolean;
 }>();
 /** `files`: those of the email are others now. */
-const emit = defineEmits<{ change: [list: Attachment[]]; files: [] }>();
+const emit = defineEmits<{ change: [list: Attachment[]]; files: []; /** Somebody wants to design it. */ design: [id: string] }>();
 const { busy, sample } = useSample(() => props.url);
 const open = ref(false);
 const which = ref<string>();
 const shown = computed(() => props.list.find((a) => a.id === which.value));
 /** Opens one of them, or a new one. */
 function show(id?: string) {
+  const a = props.list.find((x) => x.id === id);
+  if (a && isDesigned(a.kind)) return emit('design', a.id);
   which.value = id;
   open.value = true;
 }
 function done(now: Attachment) {
   const isThere = props.list.some((a) => a.id === now.id);
   emit('change', isThere ? props.list.map((a) => (a.id === now.id ? now : a)) : [...props.list, now]);
+  if (isDesigned(now.kind)) emit('design', now.id);
 }
 defineExpose({ show });
 </script>

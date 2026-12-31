@@ -16,8 +16,11 @@ opened it, so such a campaign does not start with them. See
 - QR codes in emails. The block **QR code** or `{{ qrcode }}` shows everybody a code with their own link, beside a normal link or
   in place of it.
 - Attachments that tell whether somebody opened them: Word, Excel, PowerPoint, PDF, web pages, SVG drawings and calendar
-  invitations. Everybody gets a file of their own, with their name, their link or a QR code in it. You write the text, or bring
-  a file that you made yourself.
+  invitations. Everybody gets a file of their own, with their name, their link or a QR code in it.
+- An editor for attachments, with sheets of paper in the middle. The link, the QR code, pictures and boxes stand in the text or
+  are dragged anywhere on the page, to the millimetre. Fonts, colours, borders, tables, columns, several pages, paper size and
+  margins can be set. It begins with a letter, an invoice, a notice with a QR code, a voucher or an almost empty page. You can
+  also bring a file that you made yourself.
 - Who scanned a code and who opened or used an attachment stands in the results, in Excel and CSV files, and in AXIOM, with a
   finding of its own. Files that mail servers and security programs open are left out.
 - SIPHON says before the start when a rule about networks or countries would keep out phones that scan a QR code.

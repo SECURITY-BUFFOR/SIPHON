@@ -85,7 +85,8 @@ pub fn base(paper: &Paper) -> String {
          img {{ display: block; max-width: 100%; clear: both; }}\n\
          div, table, hr {{ clear: both; }}\n\
          table {{ width: 100%; table-layout: fixed; border-collapse: collapse; color: inherit; }}\n\
-         td, th {{ padding: {up}em {side}em; border: 0.75pt solid {PALE}; vertical-align: top; \
+         td, th {{ padding: calc({up}em - 0.375pt) calc({side}em - 0.375pt); \
+         border: 0.75pt solid {PALE}; vertical-align: top; \
          text-align: inherit; font-size: 1em; font-weight: inherit; }}\n\
          th {{ font-weight: bold; background-color: #f0f2f5; }}\n\
          hr {{ height: 0; border: 0; border-top: 0.75pt solid {PALE}; }}\n\
@@ -248,7 +249,9 @@ impl View<'_> {
                 let is_inline = ["b", "strong", "i", "em", "u", "s", "span"].contains(&tag);
                 inner.beside_text = is_inline || is_text && seen.count() > 1;
                 inner.in_flex = tag == "div" && style.get("display") == "flex";
-                let is_box = tag == "td" || tag == "th" || tag == "div" && !self.is_plain(&style);
+                let is_box = tag == "td"
+                    || tag == "th"
+                    || tag == "div" && (around.in_flex || !self.is_plain(&style));
                 inner.begins = is_box || around.begins;
                 inner.ends = is_box || around.ends;
                 let look = self.look(&style, tag, around);
@@ -567,6 +570,7 @@ impl View<'_> {
             let is_wide = style.has("width");
             css += "display: table; max-width: 100%; ";
             if !style.is_free() && !style.has("float") {
+                css += "clear: both; ";
                 css += in_the_middle(style, around.align);
             }
             if !is_wide {
@@ -632,6 +636,11 @@ impl View<'_> {
             },
         };
         let mut css = self.of_box(style, "img", around);
+        if image == Image::Code {
+            // Nothing shows it here, but the editor tells it.
+            let colour = style.colour("color").unwrap_or(super::style::BLACK);
+            css += &format!("color: #{}; ", colour.hex());
+        }
         if style.has("background-color") {
             let colour = style.colour("background-color").map(Colour::hex);
             css += &colour.map_or(String::new(), |c| format!("background-color: #{c}; "));
@@ -674,12 +683,17 @@ impl View<'_> {
             .map(Colour::hex)
             .unwrap_or_default();
         let look = self.of_place(style, around);
+        let says = |side: &str| style.get(&format!("margin-{side}")) == "auto";
+        let align = match (says("left"), says("right")) {
+            (true, true) => "center",
+            (true, false) => "right",
+            _ => around.align,
+        };
         let name = escaped(self.company);
         format!(
             "<p{place} style=\"{}\">{name}</p>",
             escaped(&format!(
-                "text-align: {}; font-weight: bold; color: #{colour}; {look}",
-                around.align
+                "text-align: {align}; font-weight: bold; color: #{colour}; {look}"
             ))
         )
     }

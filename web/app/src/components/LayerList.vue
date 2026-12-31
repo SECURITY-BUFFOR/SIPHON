@@ -10,7 +10,7 @@
     @scroll="top = list!.scrollTop"
     @keydown="press"
   >
-    <p v-if="!rows.length" class="muted">Nothing is on the {{ email ? 'email' : 'page' }} yet.</p>
+    <p v-if="!rows.length" class="muted">Nothing is {{ noun === 'page' ? 'on' : 'in' }} the {{ noun }} yet.</p>
     <div ref="all" class="all" :style="{ height: `${rows.length * ROW}px` }">
       <div
         v-for="(x, i) in rows.slice(from, to)"
@@ -23,14 +23,14 @@
         :aria-level="x.depth + 1"
         :aria-selected="chosen.includes(x.at)"
         :aria-expanded="x.inside ? !folded.has(x.at) : undefined"
-        @pointerdown="(e) => !still && begin(e, nameOf(x), pull(x))"
+        @pointerdown="(e) => !still && begin(e, nameOf(x, noun), pull(x))"
         @click="(e) => emit('select', x.at, e.shiftKey || e.ctrlKey || e.metaKey)"
       >
         <button v-if="x.inside" type="button" tabindex="-1" class="fold" aria-hidden="true" :title="folded.has(x.at) ? 'Show what is in it' : 'Hide what is in it'" @pointerdown.stop @click.stop="fold(x.at)">
           <v-icon :icon="folded.has(x.at) ? 'mdi-chevron-right' : 'mdi-chevron-down'" size="16" />
         </button>
         <span v-else class="fold" />
-        <span class="name">{{ nameOf(x) }}</span>
+        <span class="name">{{ nameOf(x, noun) }}</span>
         <span class="muted says">{{ x.text }}</span>
       </div>
       <div v-if="mark && mark.where !== 'into'" class="line" :style="{ top: `${(mark.row + (mark.where === 'behind' ? 1 : 0)) * ROW - 1}px`, left: `${4 + Math.min(rows[mark.row].depth, 12) * 12}px` }" />
@@ -43,10 +43,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { usePull, type Pull } from '@/composables/pull';
 import { followed, type Moved } from '@/editor/edits';
-import { takes } from '@/editor/html';
+import type { Places } from '@/editor/html';
 import type { Layer, Spot } from '@/editor/source';
 import type { Key } from '@/components/PageFrame.vue';
-import { nameOf } from '@/util/element';
+import { nameOf, type Noun } from '@/util/element';
 
 const ROW = 26;
 const props = defineProps<{
@@ -55,7 +55,9 @@ const props = defineProps<{
   chosen: number[];
   /** They are only looked at. */
   still?: boolean;
-  email?: boolean;
+  noun: Noun;
+  /** What can stand in what. */
+  places: Places;
 }>();
 const emit = defineEmits<{ select: [at: number, add: boolean]; /** One more is selected, or one less on the way back. */ extend: [at: number]; move: [at: number, to: Spot]; key: [key: Key] }>();
 const begin = usePull();
@@ -141,7 +143,7 @@ function markAt(x: number, y: number, moved: Layer) {
   while (rows.value[end]?.depth > moved.depth) end++;
   if (!over || x < box.left || x > box.right || y < box.top || y > box.bottom || (row >= start && row < end)) return (mark.value = null);
   const part = place - row;
-  if (part > 0.25 && part < 0.75 && takes(over.tag, moved.tag)) return (mark.value = { row, where: 'into', to: { into: over.at, before: null } });
+  if (part > 0.25 && part < 0.75 && props.places.takes(over.tag, moved.tag)) return (mark.value = { row, where: 'into', to: { into: over.at, before: null } });
   // Below an open one comes the first element in it.
   if (part < 0.5) return (mark.value = { row, where: 'before', to: { into: null, beside: over.at, before: over.at } });
   let next = props.layers.indexOf(over) + 1;
