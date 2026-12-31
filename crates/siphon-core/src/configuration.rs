@@ -10,7 +10,7 @@
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
-use crate::audit::{self, Event};
+use crate::audit::{Entry, Event};
 use crate::users::User;
 use crate::{ApiError, AppContext, sso};
 
@@ -51,6 +51,10 @@ async fn listen(ctx: &AppContext, url: &str) -> redis::RedisResult<()> {
     let client = redis::Client::open(url)?;
     let mut pubsub = client.get_async_pubsub().await?;
     pubsub.subscribe(CHANNEL).await?;
+    // Nobody repeats what was announced before.
+    if let Err(e) = reload(ctx).await {
+        tracing::warn!("configuration reload failed: {}", e.message());
+    }
     let mut messages = pubsub.on_message();
     while let Some(msg) = messages.next().await {
         let ids: Vec<String> = msg
@@ -159,31 +163,23 @@ impl ConfigurationService {
             .config
             .validate_update(&request)
             .map_err(|e| ApiError::with_body(400, e.to_field_errors()))?;
-        keep_a_way_in(ctx, &changes).await?;
-        for c in &changes {
-            match &c.value {
-                Some(v) => {
-                    let sealed = ctx.cipher.enc_json(v)?;
-                    siphon_db::configuration::store(&ctx.db.pool, &c.id, &sealed).await?;
-                }
-                None => siphon_db::configuration::remove(&ctx.db.pool, &c.id).await?,
-            }
+        if changes.is_empty() {
+            return Ok(Self::values(ctx));
         }
+        keep_a_way_in(ctx, &changes).await?;
+        let ids: Vec<&str> = changes.iter().map(|c| c.id.as_str()).collect();
+        let mut sealed = Vec::with_capacity(changes.len());
+        for c in &changes {
+            let value = c.value.as_ref().map(|v| ctx.cipher.enc_json(v));
+            sealed.push((c.id.as_str(), value.transpose()?));
+        }
+        let details = json!({"settings": ids});
+        let entry = Entry::new(ctx, Event::SettingsChanged, actor, None, &details)?;
+        siphon_db::configuration::change(&ctx.db.pool, &sealed, entry.row()).await?;
         ctx.config.apply(&changes);
-        if !changes.is_empty() {
-            let ids: Vec<&str> = changes.iter().map(|c| c.id.as_str()).collect();
-            announce(ctx, &ids).await;
-            if ids.contains(&"AXIOM_PLUGIN_SECRET") {
-                crate::axiom::setup::begin_anew(ctx).await;
-            }
-            audit::record(
-                ctx,
-                Event::SettingsChanged,
-                actor,
-                None,
-                json!({"settings": ids}),
-            )
-            .await;
+        announce(ctx, &ids).await;
+        if ids.contains(&"AXIOM_PLUGIN_SECRET") {
+            crate::axiom::setup::begin_anew(ctx).await;
         }
         Ok(Self::values(ctx))
     }
