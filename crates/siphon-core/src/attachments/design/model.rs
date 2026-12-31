@@ -1100,31 +1100,19 @@ impl Builder<'_> {
     fn table(&mut self, node: &Node, around: &Around, style: &Style) -> Option<Block> {
         let inner = self.within(around, style);
         let size = inner.look.size;
-        let mut found = Vec::new();
-        for part in node.nodes() {
-            match part.tag.as_str() {
-                "tr" => found.push(part),
-                "tbody" | "thead" | "tfoot" => found.extend(part.nodes().filter(|n| n.tag == "tr")),
-                _ => {}
-            }
-        }
         let (mut rows, mut columns) = (Vec::new(), Vec::<Share>::new());
-        for tr in found {
+        for tr in rows_of(node) {
             let of_row = self.style(tr);
             let row = self.within(&inner, &of_row);
             let fill = of_row.colour("background-color");
             let mut cells = Vec::new();
             let mut at = 0;
-            for td in tr
-                .nodes()
-                .filter(|n| ["td", "th"].contains(&n.tag.as_str()))
-            {
+            for td in tr.nodes().filter(|n| CELLS.contains(&n.tag.as_str())) {
                 let own = self.style(td);
                 let mut around = row.clone();
                 around.look.bold |= td.tag == "th";
                 let within = self.within(&around, &own);
-                let span = td.attribute("colspan").trim().parse().unwrap_or(1_usize);
-                let span = span.clamp(1, COLUMNS_MAX);
+                let span = span(td);
                 let width = Length::read(own.get("width"), size).filter(|_| span == 1);
                 columns.resize(columns.len().max(at + span), Share::Rest(1.0));
                 if let (Some(width), Share::Rest(_)) = (width, columns[at]) {
@@ -1183,6 +1171,27 @@ impl Builder<'_> {
         let block = framed(group, frame, Sides::default(), width, align, margin);
         self.placed(block, style, around)
     }
+}
+
+pub const CELLS: [&str; 2] = ["td", "th"];
+
+/// The rows of a table.
+pub fn rows_of(table: &Node) -> Vec<&Node> {
+    let mut rows = Vec::new();
+    for part in table.nodes() {
+        match part.tag.as_str() {
+            "tr" => rows.push(part),
+            "tbody" | "thead" | "tfoot" => rows.extend(part.nodes().filter(|n| n.tag == "tr")),
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// Over how many columns a cell goes.
+pub fn span(cell: &Node) -> usize {
+    let span = cell.attribute("colspan").trim().parse().unwrap_or(1_usize);
+    span.clamp(1, COLUMNS_MAX)
 }
 
 /// More columns than Excel would show on one page.

@@ -5,7 +5,9 @@ use base64::engine::general_purpose::STANDARD;
 use siphon_db::emails::Paper;
 use siphon_protocol::text::{self, escaped};
 
-use super::model::{CELL, Filling, INDENT, Image, LINE, PALE, Pictures, Stored, TAGS, sheets};
+use super::model::{
+    CELL, CELLS, Filling, INDENT, Image, LINE, PALE, Pictures, Stored, TAGS, rows_of, sheets, span,
+};
 use super::style::{Colour, LINK, Length, Style};
 use super::tree::{Child, Node};
 use super::{is_address, is_logo, margin, size};
@@ -92,6 +94,11 @@ pub fn base(paper: &Paper) -> String {
     )
 }
 
+/// Stands for a picture that nobody has chosen yet.
+const EMPTY: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 50' \
+                     width='80' height='50'%3E%3Cpath d='M1 1h78v48H1z' fill='%23f0f2f5' \
+                     stroke='%23c9ced6' stroke-dasharray='3 2'/%3E%3Cpath \
+                     d='M26 34l9-12 7 9 4-5 8 8z' fill='%23c9ced6'/%3E%3C/svg%3E";
 const LINES: [&str; 4] = ["solid", "dashed", "dotted", "double"];
 
 impl View<'_> {
@@ -256,9 +263,38 @@ impl View<'_> {
                     _ => String::new(),
                 };
                 let inside = self.children(node.children.iter(), inner);
-                format!("<{tag}{place}{span}{start}{look}>{inside}</{tag}>")
+                let columns = match tag {
+                    "table" => self.columns(node),
+                    _ => String::new(),
+                };
+                format!("<{tag}{place}{span}{start}{look}>{columns}{inside}</{tag}>")
             }
         }
+    }
+
+    /// How wide the columns of a table are: as its first cell that says so. Browsers would only
+    /// look at the first row.
+    fn columns(&self, table: &Node) -> String {
+        let mut widths: Vec<Option<Length>> = Vec::new();
+        for row in rows_of(table) {
+            let mut at = 0;
+            for cell in row.nodes().filter(|n| CELLS.contains(&n.tag.as_str())) {
+                let span = span(cell);
+                widths.resize(widths.len().max(at + span), None);
+                if span == 1 && widths[at].is_none() {
+                    widths[at] = Length::read(self.style(cell).get("width"), self.paper.text);
+                }
+                at += span;
+            }
+        }
+        if widths.iter().all(Option::is_none) {
+            return String::new();
+        }
+        let columns = widths.into_iter().map(|width| match width {
+            Some(width) => format!("<col style=\"width: {}\">", length(width)),
+            None => "<col>".into(),
+        });
+        format!("<colgroup>{}</colgroup>", columns.collect::<String>())
     }
 
     /// Whether a box only changes the text in it.
@@ -549,6 +585,19 @@ impl View<'_> {
 
     fn picture(&self, node: &Node, style: &Style, around: Around, place: &str) -> String {
         let source = node.attribute("src").trim();
+        if source.is_empty() && matches!(self.using, Use::Editor { .. }) {
+            let css = self.of_box(style, "img", around);
+            let width = if style.has("width") {
+                ""
+            } else {
+                "width: 40mm; "
+            };
+            return format!(
+                "<img{place} src=\"{EMPTY}\" alt=\"{}\" style=\"{}\">",
+                escaped(node.attribute("alt")),
+                escaped(format!("{css}{width}").trim_end_matches("; "))
+            );
+        }
         let image = if is_code(source) {
             Image::Code
         } else if is_logo(source) {

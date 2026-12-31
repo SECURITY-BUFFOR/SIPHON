@@ -228,6 +228,7 @@ pub fn problems(a: &Attachment, files: Option<&Files>) -> Vec<(u32, String)> {
     };
     let mut found: Vec<(usize, String)> = Vec::new();
     wrong_text(&tree, &mut found);
+    wrong_places(&tree, &a.paper, &mut found);
     for child in tree.nodes() {
         wrong_in(child, false, files, &mut found);
     }
@@ -292,6 +293,22 @@ fn wrong_in(node: &Node, in_page: bool, files: Option<&Files>, found: &mut Vec<(
     }
 }
 
+/// What stands free on its page, but beside the paper.
+fn wrong_places(tree: &Node, paper: &Paper, found: &mut Vec<(usize, String)>) {
+    let (width, height) = size(paper);
+    tree.each(&mut |node| {
+        let style = style::Style::of(node.attribute("style"));
+        let beyond = |name: &str, whole: f64| {
+            let at = style::Length::read(style.get(name), paper.text);
+            at.is_some_and(|at| at.of(whole) > whole - 1.0)
+        };
+        if style.is_free() && (beyond("left", width) || beyond("top", height)) {
+            let text = "This stands beside the page, where nobody sees it. Give it another place.";
+            found.push((node.at, text.into()));
+        }
+    });
+}
+
 /// Placeholders that cannot stand in the text of an element.
 fn wrong_text(node: &Node, found: &mut Vec<(usize, String)>) {
     for child in &node.children {
@@ -341,7 +358,11 @@ fn wrong_address(address: &str) -> Option<String> {
 }
 
 fn wrong_picture(source: &str, files: Option<&Files>) -> Option<String> {
-    if source.is_empty() || is_code(source) || is_logo(source) {
+    if source.is_empty() {
+        let text = "This picture is still empty. Choose one for it, or take it out.";
+        return Some(text.into());
+    }
+    if is_code(source) || is_logo(source) {
         return None;
     }
     if text::placeholders(source).is_empty()

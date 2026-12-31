@@ -691,6 +691,14 @@ async fn the_editor_shows_the_pages_of_an_attachment() {
         assert!(shown.contains(&place), "{part} {place}: {shown}");
     }
     assert_eq!(shown.matches("src=\"data:image/png").count(), 2, "{shown}");
+    // A picture that nobody has chosen yet can be selected, too.
+    a["html"] = json!("<section><img alt=\"New picture\"></section>");
+    let (_, v) = w.operator.post(&url, json!({"attachment": a})).await;
+    let shown = text(&v["html"]);
+    assert!(
+        shown.contains("<img data-at=\"9\" src=\"data:image/svg+xml"),
+        "{shown}"
+    );
     // It is shown although something in it is wrong, unless nobody can read it.
     a["html"] = json!("<section><p>{{ nope }}</p></section>");
     let (_, v) = w.operator.post(&url, json!({"attachment": a})).await;

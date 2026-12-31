@@ -749,6 +749,55 @@ fn what_cannot_stand_in_a_design_is_said_with_its_line() {
 }
 
 #[test]
+fn what_nobody_would_see_is_said_before() {
+    let link = "<a href=\"{{ link }}\">Open</a>";
+    let on = |inside: &str| wrong_with(design(Docx, &format!("<section>{inside}{link}</section>")));
+    assert_eq!(on("<img alt=\"New picture\">").len(), 1);
+    assert!(on("<img>")[0].starts_with("1: This picture is still empty."));
+    let at = |place: &str| {
+        on(&format!(
+            "<p style=\"position: absolute; {place}\">Here</p>"
+        ))
+    };
+    for inside in [
+        "left: 0; top: 0",
+        "left: 205mm; top: 290mm",
+        "left: 95%; top: 1px",
+    ] {
+        assert_eq!(at(inside), NOTHING, "{inside}");
+    }
+    for beside in [
+        "left: 210mm; top: 0",
+        "left: 0; top: 300mm",
+        "left: 100%; top: 0",
+    ] {
+        let found = at(beside);
+        assert!(
+            found[0].starts_with("1: This stands beside the page"),
+            "{beside}: {found:?}"
+        );
+    }
+    let mut a = design(
+        Docx,
+        &format!("<p style=\"position: absolute; top: 250mm\">x</p>{link}"),
+    );
+    assert_eq!(wrong_with(a.clone()), NOTHING);
+    a.paper.sideways = true;
+    assert_eq!(wrong_with(a).len(), 1);
+}
+
+#[test]
+fn a_column_is_as_wide_as_its_first_cell_with_a_width() {
+    let cells = "<tr><td>a</td><td>b</td><td>c</td></tr>\
+                 <tr><td>d</td><td style=\"width: 30mm\">e</td><td style=\"width: 20%\">f</td></tr>";
+    let page = String::from_utf8(made(&design(Html, &format!("<table>{cells}</table>"))).data);
+    let columns =
+        "<colgroup><col><col style=\"width: 85.04pt\"><col style=\"width: 20%\"></colgroup>";
+    let page = page.unwrap();
+    assert!(page.contains(columns), "{page}");
+}
+
+#[test]
 fn an_email_has_a_few_attachments() {
     let all: Vec<Attachment> = (1..=6)
         .map(|n| Attachment {
