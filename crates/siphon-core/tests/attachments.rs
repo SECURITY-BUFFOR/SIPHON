@@ -459,7 +459,7 @@ fn office_files_need_no_more_than_a_name() {
         }
         (a.qrcode, a.logo) = (false, false);
         assert_eq!(
-            attachments::check(&[a.clone()], Some(&Files::new())),
+            attachments::check(std::slice::from_ref(&a), Some(&Files::new())),
             [],
             "{kind:?}"
         );
@@ -802,7 +802,10 @@ fn own(name: &str, data: Vec<u8>) -> (Attachment, Files) {
 
 fn made_of(name: &str, data: Vec<u8>) -> Made {
     let (a, files) = own(name, data);
-    assert_eq!(attachments::check(&[a.clone()], Some(&files)), []);
+    assert_eq!(
+        attachments::check(std::slice::from_ref(&a), Some(&files)),
+        []
+    );
     made_for(&a, &files, &acme())
 }
 
@@ -1233,7 +1236,7 @@ fn files_that_do_more_are_refused() {
 #[test]
 fn a_file_that_is_gone_or_changed_is_a_problem() {
     let (a, files) = own("7.docx", word_with("<w:p/>", &[]));
-    let check = |files: &Files| attachments::check(&[a.clone()], Some(files));
+    let check = |files: &Files| attachments::check(std::slice::from_ref(&a), Some(files));
     assert_eq!(check(&files), []);
     assert!(check(&Files::new())[0].text.contains("Upload it again"));
     let broken = [(a.file.clone(), file("7.docx", b"PK".to_vec()))].into();

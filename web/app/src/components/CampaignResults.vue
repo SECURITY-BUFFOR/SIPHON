@@ -35,6 +35,10 @@
             <p v-if="campaign.sending?.mailbox_fails_since" class="ax-problem w-100 mb-0">The <router-link :to="`/companies/${campaign.company.id}/senders`">mailbox</router-link> cannot be read. Since {{ moment(campaign.sending.mailbox_fails_since) }} no reports from there are counted.</p>
             <p v-if="campaign.sending?.mailbox_left_out" class="muted w-100 mb-0">{{ count(campaign.sending.mailbox_left_out, 'email') }} in the <router-link :to="`/companies/${campaign.company.id}/senders`">mailbox</router-link> could not be read. Reports among them have to be entered by hand.</p>
           </dd>
+          <template v-if="r.scanned !== null">
+            <dt>QR code</dt>
+            <dd><router-link v-if="r.scanned" :to="who({ step: 'scanned' })">{{ people(r.scanned) }}</router-link><span v-else>Nobody</span> scanned it</dd>
+          </template>
           <template v-if="r.finished"><dt>At the end</dt><dd><router-link :to="who({ step: 'finished' })">{{ people(r.finished) }}</router-link></dd></template>
           <template v-if="left"><dt>Left out</dt><dd>{{ left }} by programs, such as mail scanners</dd></template>
           <template v-if="r.passed_on"><dt>Passed on</dt><dd><router-link :to="who({ step: 'passed_on' })">{{ people(r.passed_on) }}</router-link>, maybe: another browser in another network</dd></template>
@@ -86,6 +90,16 @@
           </tr>
         </tbody>
       </v-table>
+    </section>
+    <section v-if="r.attachments.length" class="mb-8" aria-labelledby="attachments">
+      <h2 id="attachments" class="ax-h3 mb-3">Attachments</h2>
+      <v-table class="ax-table">
+        <thead><tr><th>File</th><th class="n">Opened</th><th class="n">Used its link</th></tr></thead>
+        <tbody>
+          <tr v-for="a in r.attachments" :key="a.id ?? ''"><td class="wrap py-2">{{ a.name }}</td><td class="n">{{ a.opened.toLocaleString('en') }}</td><td class="n">{{ a.followed.toLocaleString('en') }}</td></tr>
+        </tbody>
+      </v-table>
+      <p class="ax-meta mt-3 mb-0"><router-link v-if="r.opened_a_file" :to="who({ step: 'opened_a_file' })">{{ people(r.opened_a_file) }}</router-link><template v-else>Nobody</template> opened one, as far as SIPHON can see: Office files tell it only after “Enable Editing”, and PDF files and invitations only when their link is used.</p>
     </section>
     <section v-if="r.pages.length" class="mb-8" aria-labelledby="pages">
       <h2 id="pages" class="ax-h3 mb-3">Pages</h2>
@@ -139,8 +153,9 @@ const entering = ref(false);
 /** The people behind a number. */
 const who = (query: LocationQueryRaw) => ({ name: 'campaign', params: { campaignId: props.campaign.id, tab: 'people' }, query });
 const left = computed(() => {
-  const { visits = 0, pictures = 0 } = r.value?.automatic ?? {};
-  return [visits ? count(visits, 'visit') : '', pictures ? count(pictures, 'picture') : ''].filter(Boolean).join(' and ');
+  const { visits = 0, pictures = 0, files = 0 } = r.value?.automatic ?? {};
+  const all = [visits ? count(visits, 'visit') : '', pictures ? count(pictures, 'picture') : '', files ? count(files, 'attachment') : ''].filter(Boolean);
+  return all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all.at(-1)}` : all.join('');
 });
 
 const allDepartments = ref(false);

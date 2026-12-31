@@ -3,7 +3,7 @@ import { ready, type Around, type Ready } from './blocks';
 
 export type New =
   | Ready | Field
-  | 'heading' | 'text' | 'points' | 'link' | 'image' | 'line' | 'box' | 'columns' | 'button' | 'choice' | 'checkbox';
+  | 'heading' | 'text' | 'points' | 'link' | 'qrcode' | 'image' | 'line' | 'box' | 'columns' | 'button' | 'choice' | 'checkbox';
 type Field = 'input' | 'email' | 'password' | 'code' | 'long' | 'list';
 /** `select`: where the part begins that people want to change first. */
 export type Fresh = { text: string; select: number };
@@ -38,6 +38,8 @@ export function fresh(what: New, free: (name: string) => string, around: Around,
       return { text: '<ul><li>First</li><li>Second</li></ul>', select: 0 };
     case 'link':
       return from('<p><a href="{{ link }}">Open the page</a></p>', '<a');
+    case 'qrcode':
+      return { text: '<img src="{{ qrcode }}" alt="QR code" width="180" height="180">', select: 0 };
     case 'image':
       return { text: '<img alt="New image">', select: 0 };
     case 'line':

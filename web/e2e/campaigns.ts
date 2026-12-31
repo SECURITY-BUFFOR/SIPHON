@@ -58,6 +58,13 @@ export async function ready(page: Page, admin: Page, company: Client, agent: str
 /** The link in an email. */
 export const linkIn = (email: string) => /https:\/\/localhost:\d+\/[^\s"<]+/.exec(email.replace(/=\r\n/g, '').replace(/=3D/g, '='))![0];
 
+/** A file in an email, as whoever saves it has it. */
+export function fileIn(email: string, name: string): string {
+  const parts = email.split(/\r\n--[^\r\n]+/);
+  const part = parts.find((p) => p.split('\r\n\r\n')[0].includes(`"${name}"`))!;
+  return Buffer.from(part.slice(part.indexOf('\r\n\r\n')), 'base64').toString();
+}
+
 /** Starts a campaign and waits until all its emails are there. */
 export async function start(page: Page, url: string, mail: Mail, people: number) {
   await page.goto(url);

@@ -1,12 +1,16 @@
 <template>
   <section class="part" aria-labelledby="links">
     <h2 id="links" class="ax-h3">Links</h2>
-    <p v-if="!links.length" class="muted">This email has no links.</p>
+    <p v-if="!links.length && !code" class="muted">This email has no links.</p>
     <ul v-else class="plain">
       <li v-for="(x, i) in links" :key="i">
         <span class="d-block">{{ x.text || 'Without a text' }}</span>
         <span v-if="isCampaign(x.address)" class="muted">The first page of the campaign</span>
         <span v-else class="muted">{{ x.address }}</span>
+      </li>
+      <li v-if="code">
+        <span class="d-block">A QR code</span>
+        <span class="muted">The first page of the campaign, on the phone of whoever scans it</span>
       </li>
     </ul>
     <v-btn v-if="!readonly && others" variant="outlined" size="small" :loading="busy" @click="point">Point all links at the campaign</v-btn>
@@ -31,7 +35,7 @@ import { computed } from 'vue';
 import { api } from '@/api/client';
 import type { EmailLink } from '@/api/types';
 import { useSubmit } from '@/composables/submit';
-import { isCampaign } from '@/util/scenario';
+import { hasQrCode, isCampaign } from '@/util/scenario';
 
 type Parts = { html: string; text: string };
 const props = defineProps<{
@@ -46,6 +50,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ typing: []; change: [text: string]; /** `sent`: what it was made of. */ point: [to: Parts, sent: Parts] }>();
 const { busy, submit } = useSubmit();
+const code = computed(() => hasQrCode(props.html));
 const others = computed(() => props.links.some((x) => !isCampaign(x.address) && !/^(mailto|tel|sms):/i.test(x.address)));
 async function point() {
   const sent = { html: props.html, text: props.text };

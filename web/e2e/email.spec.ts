@@ -1,5 +1,6 @@
+import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
-import { api, checkPhone, expect, largeWindow, login, mailServer, newAccounts, newScenario, pick, png, quietAgent, running, test } from './helpers';
+import { api, checkPhone, expect, largeWindow, login, mailServer, newAccounts, newScenario, pick, png, quietAgent, running, test, zip } from './helpers';
 
 const part = (page: Page, name: string | RegExp) => page.getByRole('region', { name });
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
@@ -131,6 +132,178 @@ test('an email is written by hand, and its text too', async ({ page, newPage }) 
   await part(page, /^Selected/).getByRole('button', { name: 'Lead to the campaign' }).click();
   await expect(leads).toHaveValue('{{ link }}');
   await expect(part(page, 'To correct')).toHaveCount(0);
+});
+
+test('an email shows everybody a QR code with their own link', async ({ page, newPage }) => {
+  const { operator, company } = await newAccounts(newPage);
+  await largeWindow(page);
+  await login(page, operator.username, operator.password);
+  const scenario = await newScenario(page, company, 'Questionnaire');
+  await page.goto(scenario);
+  await button(page, 'Write an email').click();
+  await frame(page).getByText('Hello').click();
+  await part(page, 'Blocks and layers').getByRole('button', { name: 'QR code' }).click();
+  const code = frame(page).getByRole('img', { name: 'QR code' });
+  await expect(code).toBeVisible();
+  await expect.poll(() => code.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(100);
+  await expect(part(page, /^Selected/).getByRole('combobox', { name: 'Picture' })).toHaveValue('A QR code with the link');
+  await expect(part(page, 'Links')).toContainText('A QR code');
+
+  // It leads to the pages, so the email needs no other link. Whoever has no pictures sees the address.
+  await frame(page).getByRole('link', { name: 'Open the page' }).click();
+  await page.keyboard.press('Delete');
+  await expect(frame(page).getByRole('link')).toHaveCount(0);
+  await expect(part(page, 'Without HTML')).toContainText('{{ link }}');
+  await expect(part(page, 'To correct')).toHaveCount(0);
+  await button(page, 'Save').click();
+  await expect(button(page, 'Save')).toBeDisabled();
+  expect((await api(page, 'GET', `/api/v1${scenario}/email`)).html).toContain('src="{{ qrcode }}"');
+
+  // Any picture can become one.
+  await part(page, 'Blocks and layers').getByRole('button', { name: 'Picture' }).click();
+  await pick(part(page, /^Selected/).getByRole('combobox', { name: 'Picture' }), 'A QR code with the link');
+  await expect(frame(page).getByRole('img')).toHaveCount(2);
+  await view(page, 'Preview');
+  await expect(frame(page).getByRole('img', { name: 'QR code' })).toBeVisible();
+});
+
+const add = (page: Page) => part(page, 'Attachments').getByRole('button', { name: 'Add an attachment' }).click();
+
+test('an email brings files that tell whether somebody opened them', async ({ page, newPage }) => {
+  const { operator, viewer, company } = await newAccounts(newPage);
+  await largeWindow(page);
+  await login(page, operator.username, operator.password);
+  const scenario = await newScenario(page, company, 'Invoice');
+  await page.goto(scenario);
+  await button(page, 'Write an email').click();
+  const files = part(page, 'Attachments');
+  await expect(files).toContainText('This email brings no files.');
+  await add(page);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('combobox', { name: 'Kind of file' })).toHaveValue('Word document');
+  // Nobody should wonder later why so few of them were opened.
+  await expect(dialog).toContainText('Enable Editing');
+  await dialog.getByLabel('Name of the file').fill('Invoice for {{ last_name }}');
+  await dialog.getByLabel('Heading').fill('Invoice 12/2026');
+  await dialog.getByLabel('Text', { exact: true }).fill('Dear {{ first_name }},\n\nplease check this invoice.');
+  await dialog.getByLabel('Name of the link').fill('Open the invoice');
+  await dialog.getByLabel('QR code with the link').check();
+  const [sample] = await Promise.all([page.waitForEvent('download'), dialog.getByRole('button', { name: 'Download a sample' }).click()]);
+  expect(sample.suggestedFilename()).toBe('Invoice for Kowalska.docx');
+  expect((await readFile(await sample.path())).subarray(0, 2).toString()).toBe('PK');
+  await checkPhone(page);
+  await dialog.getByRole('button', { name: 'Add' }).click();
+  await expect(files.getByRole('listitem')).toContainText('Invoice for {{ last_name }}.docx');
+  await expect(files.getByRole('listitem')).toContainText('SIPHON sees when it is opened, when its link is used and when its QR code is scanned.');
+
+  // It is a step like every other.
+  await button(page, 'Undo').click();
+  await expect(files.getByRole('listitem')).toHaveCount(0);
+  await button(page, 'Redo').click();
+  await button(page, 'Save').click();
+  await expect(button(page, 'Save')).toBeDisabled();
+  const saved = async () => (await api(page, 'GET', `/api/v1${scenario}/email`)).attachments;
+  expect(await saved()).toMatchObject([{ kind: 'docx', name: 'Invoice for {{ last_name }}.docx', title: 'Invoice 12/2026', button: 'Open the invoice', qrcode: true }]);
+
+  // Another kind of file has another ending, and says what it cannot do.
+  await files.getByRole('button', { name: 'Invoice for {{ last_name }}.docx', exact: true }).click();
+  await pick(dialog.getByRole('combobox', { name: 'Kind of file' }), 'Calendar invitation');
+  await expect(dialog.getByLabel('Begins at')).toHaveValue('10:00');
+  await expect(dialog.getByLabel('Minutes')).toHaveValue('30');
+  await pick(dialog.getByRole('combobox', { name: 'Kind of file' }), 'PDF document');
+  await expect(dialog).toContainText('A PDF cannot tell that somebody opened it.');
+  await expect(dialog.getByLabel('Name of the file')).toHaveValue('Invoice for {{ last_name }}.pdf');
+  await dialog.getByLabel('Name of the link').fill('');
+  await dialog.getByLabel('QR code with the link').uncheck();
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  const wrong = part(page, 'To correct');
+  await expect(wrong).toContainText('Nobody would know whether somebody opened this file.');
+  await wrong.getByRole('button', { name: 'Invoice for {{ last_name }}.pdf' }).click();
+  await dialog.getByLabel('Name of the link').fill('Open the invoice');
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  await expect(wrong).toHaveCount(0);
+  await expect(files.getByRole('listitem')).toContainText('SIPHON sees when its link is used.');
+
+  await add(page);
+  await pick(dialog.getByRole('combobox', { name: 'Kind of file' }), 'Calendar invitation');
+  await expect(dialog.getByLabel('QR code with the link')).toHaveCount(0);
+  await dialog.getByLabel('Name of the file').fill('Meeting');
+  await dialog.getByLabel('Heading').fill('Results of the survey');
+  await dialog.getByLabel('Working days after the email').fill('2');
+  await dialog.getByLabel('Begins at').fill('14:30');
+  await dialog.getByLabel('Minutes').fill('45');
+  await dialog.getByRole('button', { name: 'Add' }).click();
+  await button(page, 'Save').click();
+  await expect(button(page, 'Save')).toBeDisabled();
+  expect((await saved())[1]).toMatchObject({ kind: 'ics', name: 'Meeting.ics', days: 2, time: '14:30', minutes: 45, qrcode: false, logo: false });
+  await checkPhone(page);
+
+  await view(page, 'Preview');
+  await expect(page.getByTestId('attached')).toHaveText('Invoice for Kowalska.pdf, Meeting.ics');
+  await view(page, 'Design');
+  await files.getByRole('button', { name: 'Remove Meeting.ics' }).click();
+  await expect(files.getByRole('listitem')).toHaveCount(1);
+
+  // A viewer looks at a file and changes nothing.
+  const other = await newPage();
+  await login(other, viewer.username, viewer.password);
+  await other.goto(`${scenario}/email`);
+  const shown = part(other, 'Attachments');
+  await expect(shown.getByRole('listitem')).toHaveCount(2);
+  await expect(shown.getByRole('button', { name: /Add|Remove/ })).toHaveCount(0);
+  const [seen] = await Promise.all([other.waitForEvent('download'), shown.getByRole('button', { name: 'Download a sample of Meeting.ics' }).click()]);
+  expect(await readFile(await seen.path(), 'utf8')).toContain('SUMMARY:Results of the survey');
+});
+
+test('somebody attaches a file that they made themselves', async ({ page, newPage }) => {
+  const { operator, company } = await newAccounts(newPage);
+  await largeWindow(page);
+  await login(page, operator.username, operator.password);
+  const scenario = await newScenario(page, company, 'Plan');
+  await page.goto(scenario);
+  await button(page, 'Write an email').click();
+  const files = part(page, 'Attachments');
+  const dialog = page.getByRole('dialog');
+  const upload = dialog.getByLabel('File', { exact: true });
+  const stored = async () => (await api(page, 'GET', `/api/v1${scenario}/email/files`)).map((f: { path: string }) => f.path);
+  const own = (text: string) => ({ name: 'Plan for you.html', mimeType: 'text/html', buffer: Buffer.from(`<!doctype html><title>Plan</title><h1>${text}</h1><p><a href="{{ link }}">More</a></p>`) });
+
+  await add(page);
+  await pick(dialog.getByRole('combobox', { name: 'Kind of file' }), 'A file of your own');
+  await expect(dialog).toContainText('{{ qrcode }}');
+  await expect(dialog.getByRole('button', { name: 'Add' })).toBeDisabled();
+  // Nothing that runs a program goes along.
+  await upload.setInputFiles(zip('Plan.docm', { 'word/vbaProject.bin': 'x' }));
+  const refused = dialog.getByText(/^Files with macros are not possible/);
+  await expect(refused).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Add' })).toBeDisabled();
+
+  // Whoever changes their mind leaves nothing behind.
+  await upload.setInputFiles(own('First'));
+  await expect(dialog.getByLabel('Name of the file')).toHaveValue('Plan for you.html');
+  expect(await stored()).toHaveLength(1);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect.poll(stored).toEqual([]);
+
+  await add(page);
+  await pick(dialog.getByRole('combobox', { name: 'Kind of file' }), 'A file of your own');
+  await upload.setInputFiles(own('First'));
+  await expect(refused).toHaveCount(0);
+  await upload.setInputFiles(own('Second for {{ first_name }}'));
+  await expect(dialog.getByRole('button', { name: 'Add' })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Add' }).click();
+  await expect(files.getByRole('listitem')).toContainText('SIPHON sees when it is opened and when its link is used.');
+  // It is listed once, under its own name.
+  await expect(part(page, 'Files of this email')).toHaveCount(0);
+  await button(page, 'Save').click();
+  await expect(button(page, 'Save')).toBeDisabled();
+  await expect.poll(stored).toHaveLength(1);
+
+  const [sample] = await Promise.all([page.waitForEvent('download'), files.getByRole('button', { name: 'Download a sample of Plan for you.html' }).click()]);
+  expect(sample.suggestedFilename()).toBe('Plan for you.html');
+  const text = await readFile(await sample.path(), 'utf8');
+  expect(text).toContain('Second for Anna');
+  expect(text).not.toContain('{{');
 });
 
 test('an email that is not saved yet goes with its writer to every view', async ({ page, newPage }) => {

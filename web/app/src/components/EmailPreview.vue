@@ -11,6 +11,7 @@
   <div class="canvas">
     <template v-if="email">
       <p class="subject"><span class="muted">Subject</span> <b data-testid="subject">{{ email.subject }}</b></p>
+      <p v-if="email.attachments.length" class="subject"><span class="muted">Attachments</span> <b data-testid="attached">{{ email.attachments.join(', ') }}</b></p>
       <pre v-if="kind === 'text'" class="plain-text" :style="{ maxWidth: width && `${width}px` }" data-testid="plain">{{ email.text }}</pre>
       <page-frame v-else :html="email[kind]" title="The email as people see it" :width="width" />
     </template>
@@ -25,7 +26,7 @@ import { api } from '@/api/client';
 import { useSubmit } from '@/composables/submit';
 import PageFrame from '@/components/PageFrame.vue';
 
-type Shown = { subject: string; html: string; without_pictures: string; text: string };
+type Shown = { subject: string; html: string; without_pictures: string; text: string; attachments: string[] };
 const props = defineProps<{ url: string; width?: number }>();
 const { busy, submit } = useSubmit();
 const kind = ref<'html' | 'without_pictures' | 'text'>('html');

@@ -14,6 +14,7 @@ defineProps<{ events: TestEvent[] }>();
 
 function said(e: TestEvent): string {
   const page = e.page ?? (e.deleted ? 'A deleted page' : 'The address at the end');
+  const file = e.attachment ? `the attachment “${e.attachment}”` : 'a deleted attachment';
   switch (e.kind) {
     case 'opened': return 'Email opened';
     case 'visited': return `${page} opened`;
@@ -22,6 +23,9 @@ function said(e: TestEvent): string {
     case 'asked_again': return `${page} asked again`;
     case 'finished': return 'The end was reached';
     case 'refused': return `${page} refused`;
+    case 'scanned': return e.attachment || e.deleted ? `QR code in ${file} scanned` : 'QR code scanned';
+    case 'attachment_opened': return e.attachment ? `Attachment “${e.attachment}” opened` : 'A deleted attachment opened';
+    case 'attachment_followed': return `Link in ${file} used`;
   }
 }
 const time = (iso: string) => {

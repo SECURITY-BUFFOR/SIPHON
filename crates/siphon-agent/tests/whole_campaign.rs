@@ -22,6 +22,7 @@ use siphon_agent::enroll;
 use siphon_core::{AppContext, backup, local_ca, results, sending};
 use siphon_db::sqlx::{self, PgPool};
 use siphon_http::Running;
+use siphon_protocol::link::{Attached, CODE};
 use siphon_protocol::message::logs_messages;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
@@ -29,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Level;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::prelude::*;
+use uuid::Uuid;
 
 /// Everything the servers of all tests here log, as detailed as `siphon serve` can.
 fn server_log() -> &'static Path {
@@ -439,6 +441,56 @@ async fn from_the_first_email_to_the_closed_review() {
         }
     }
     assert!(!readable(&std::fs::read(&file).unwrap(), id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_and_codes_tell_who_opened_and_scanned_them() {
+    let mut w = World::new(2).await;
+    let email = format!("{}/email", w.w.copy);
+    let (_, had) = w.w.operator.get(&email).await;
+    let html = format!(
+        "{}<img src=\"{{{{ qrcode }}}}\">",
+        ready::text(&had["html"])
+    );
+    let id = Uuid::new_v4();
+    let file = json!({"id": id, "kind": "html", "name": "Plan", "button": "Open", "qrcode": true});
+    let body = json!({"version": had["version"], "html": html, "attachments": [file]});
+    let (status, v) = w.w.operator.put(&email, body).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    w.w.step("start").await;
+
+    let mut places = Vec::new();
+    for to in ["anna@acme.com", "p1@acme.com", "p2@acme.com"] {
+        let link = w.link(to).await;
+        places.push(link[..link.rfind('/').unwrap()].to_string());
+    }
+    // One opens the file and goes on from it, one scans the code in it, one that in the email.
+    let picture = format!("{}/{}", places[0], Attached::Picture(id).slug());
+    let got = w.browser.get(&picture).send().await.unwrap();
+    assert_eq!(got.status(), StatusCode::OK);
+    assert_eq!(got.headers()["content-type"], "image/png");
+    let ways = [
+        Attached::Link(id).slug(),
+        Attached::Code(id).slug(),
+        CODE.into(),
+    ];
+    for (place, way) in places.iter().zip(&ways) {
+        w.answers(&format!("{place}/{way}"), "").await;
+    }
+    w.steps(&[3, 3, 3, 3, 0, 0]).await;
+    let found = w.results().await;
+    assert_eq!(
+        (&found["scanned"], &found["opened_a_file"]),
+        (&json!(2), &json!(2))
+    );
+    let files = json!([{"id": id, "name": "Plan.html", "opened": 2, "followed": 2}]);
+    assert_eq!(found["attachments"], files);
+    let anna = w.person("anna@acme.com").await.to_string();
+    assert!(anna.contains("Attachment “Plan.html” opened"), "{anna}");
+    assert!(
+        anna.contains("Link in the attachment “Plan.html” used"),
+        "{anna}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

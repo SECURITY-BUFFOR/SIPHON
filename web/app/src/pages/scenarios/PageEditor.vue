@@ -44,7 +44,7 @@
         </v-tabs>
         <div v-if="tool === 'files'" class="inside">
           <new-file v-if="canChange && !isEmail" :url="url" @made="made" />
-          <file-list :files="p.files" :page="PAGE" :places="written(html)" :shown="shown" :changed="changedFiles.map((x) => x.path)" @open="(path) => (shown = path)" @go="(at) => goTo(null, at)" />
+          <file-list :files="listed" :page="PAGE" :places="written(html)" :shown="shown" :changed="changedFiles.map((x) => x.path)" @open="(path) => (shown = path)" @go="(at) => goTo(null, at)" />
         </div>
         <div v-else-if="tool === 'blocks'" class="inside">
           <block-list :email="isEmail" :pull="design.pull" @insert="insert">
@@ -131,6 +131,9 @@
           <ul class="plain">
             <li v-for="(x, i) in wrong" :key="i" class="wrap">
               <button v-if="x.line" type="button" class="link" @click="go(x.line)">Line {{ x.line }}</button>
+              <template v-else-if="x.attachment">
+                <button v-if="canChange" type="button" class="link" @click="files?.show(x.attachment)">{{ fileName(x.attachment) }}</button><b v-else>{{ fileName(x.attachment) }}</b>:
+              </template>
               <b v-else-if="x.part === 'subject' || x.part === 'text'">{{ x.part === 'subject' ? 'Subject:' : 'Without HTML:' }}</b>
               {{ x.text }}
             </li>
@@ -149,7 +152,7 @@
           :turn="turn"
           :field="field"
           :computed-look="computedLook"
-          :files="p.files"
+          :files="listed"
           :url="url"
           :refused="refused"
           :email="isEmail"
@@ -169,9 +172,10 @@
           @uploaded="filesChanged"
         />
         <email-parts v-if="isEmail" :url="url" :html="html" :text="extra.text" :plain="plain" :links="links" :readonly="!canChange" @typing="typing = true" @change="(text) => tell({ text })" @point="point" />
+        <email-attachments v-if="isEmail" ref="files" :url="url" :list="extra.attachments" :tells="tells" :readonly="!canChange" @change="(attachments) => tell({ attachments })" @files="filesChanged(null)" />
         <stage-fields v-if="!isEmail" :fields="extra.fields" :script="withScript" :busy="settingPasswords" :readonly="!canChange" @change="(fields) => set({ fields })" @reveal="goToInput" @leave-out="leaveOut" @open-script="goTo(SCRIPT, 0)" />
         <stage-rules v-if="!isEmail" :rules="extra.rules" :fields="extra.fields" :stages="s.stages" :here="p.id" :redirect="s.redirect_url" :has-form="inspection.has_form" :problems="problems" :readonly="!canChange" :open="rule" :company="s.company?.id" @change="(rules) => set({ rules })" />
-        <stage-files :url="url" :files="p.files" :missing="missing" :elsewhere="elsewhere" :email="isEmail" :readonly="!canChange" @changed="filesChanged" />
+        <stage-files :url="url" :files="listed" :missing="missing" :elsewhere="elsewhere" :email="isEmail" :readonly="!canChange" @changed="filesChanged" />
       </div>
     </div>
     <keep-block v-model="keeping" :url="url" :where="s.company ? `all ${noun}s of ${s.company.name}` : `the ${noun}s of all companies`" :take="own.take" @kept="own.load" />
@@ -195,7 +199,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowR
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 import { isEqual } from 'lodash-es';
 import { api, apiBlob, apiFile, ApiError, qs } from '@/api/client';
-import type { Email, EmailLink, EmailSeen, Inspection, PageProblem, Rule, Scenario, Stage, StageField, StageFile } from '@/api/types';
+import type { Attachment, Email, EmailLink, EmailSeen, Inspection, PageProblem, Rule, Scenario, Stage, StageField, StageFile, Tells } from '@/api/types';
 import { useLoadError } from '@/composables/notfound';
 import { useBreadcrumbs } from '@/stores/appbar';
 import { canChangeScenario, nameOfScenario, pathToScenario } from '@/util/campaign';
@@ -212,10 +216,12 @@ import { Source, type Change, type Found, type New } from '@/editor/source';
 import { useAuthStore } from '@/stores/auth';
 import { isField, nameOf } from '@/util/element';
 import { SCRIPT, SCRIPT_TEXT } from '@/util/passwords';
+import { named } from '@/util/attachments';
 import { isPassword } from '@/util/scenario';
 import { isDrawing, isScript, isStyles, languageOf, mayBeText, nameIn, textIn, written } from '@/util/files';
 import BlockList from '@/components/BlockList.vue';
 import CodeEditor from '@/components/CodeEditor.vue';
+import EmailAttachments from '@/components/EmailAttachments.vue';
 import EmailParts from '@/components/EmailParts.vue';
 import EmailPreview from '@/components/EmailPreview.vue';
 import ElementBar, { type BarAction } from '@/components/ElementBar.vue';
@@ -236,8 +242,8 @@ import WidthChoice from '@/components/WidthChoice.vue';
 
 type Editor = InstanceType<typeof CodeEditor>;
 type Frame = InstanceType<typeof PageFrame>;
-/** What is saved together with the HTML: fields and rules of a page, subject and text of an email. */
-type Beside = { fields: StageField[]; rules: Rule[]; subject: string; text: string };
+/** What is saved together with the HTML: fields and rules of a page, subject, text and attachments of an email. */
+type Beside = { fields: StageField[]; rules: Rule[]; subject: string; text: string; attachments: Attachment[] };
 /** All that one step can change. `texts`: those of files that were opened, `since`: which time each was. */
 type Extra = Beside & { texts: Files; since: Record<string, number> };
 /** A page or an email. */
@@ -259,7 +265,7 @@ const url = isEmail ? `${scenarioUrl}/email` : `${scenarioUrl}/stages/${encodeUR
 const s = ref<Scenario | null>(null);
 const p = shallowRef<Edited | null>(null);
 const html = ref('');
-const extra = shallowRef<Extra>({ fields: [], rules: [], subject: '', text: '', texts: {}, since: {} });
+const extra = shallowRef<Extra>({ fields: [], rules: [], subject: '', text: '', attachments: [], texts: {}, since: {} });
 /** The page as the server has it. */
 const saved = shallowRef({ html: '', extra: extra.value });
 const saving = ref(false);
@@ -537,7 +543,7 @@ const shownFile = computed(() => fileOf(shown.value));
 const current = computed(() => (view.value === 'design' ? PAGE : shown.value));
 const editor = () => (current.value === PAGE ? main.value : editors[current.value]);
 const changedFiles = computed(() => Object.values(opened).filter((x) => extra.value.texts[x.path] !== x.saved));
-const beside = ({ fields, rules, subject, text }: Extra): Beside => ({ fields, rules, subject, text });
+const beside = ({ fields, rules, subject, text, attachments }: Extra): Beside => ({ fields, rules, subject, text, attachments });
 const pageChanged = computed(() => html.value !== saved.value.html || !isEqual(beside(extra.value), beside(saved.value.extra)));
 const dirty = computed(() => pageChanged.value || changedFiles.value.length > 0 || design.onPage.value !== null);
 
@@ -732,6 +738,12 @@ const elsewhere = shallowRef<string[]>([]);
 /** Of an email: where its links lead, and the text made from its HTML. */
 const links = shallowRef<EmailLink[]>([]);
 const plain = ref('');
+/** What SIPHON sees of the files that come with it. */
+const tells = shallowRef<Record<string, Tells>>({});
+const files = ref<InstanceType<typeof EmailAttachments> | null>(null);
+const fileName = (id: string) => named(extra.value.attachments.find((a) => a.id === id)!) || 'An attachment';
+/** Files of the page or the email itself. One that comes with an email stands among its attachments. */
+const listed = computed(() => (p.value?.files ?? []).filter((f) => !extra.value.attachments.some((a) => a.file === f.path)));
 /** Every field that was there once: an input that comes back has what was decided about it. */
 const known = new Map<string, StageField>();
 const suggested = new Map<string, StageField>();
@@ -763,13 +775,13 @@ function showPage(seen: string | null, text: string) {
   if (text === html.value && seen !== null) design.show(seen, text);
 }
 async function lookAtEmail(text: string, beside: Extra, view: string) {
-  const { subject } = beside;
-  const seen = await api<EmailSeen>('POST', `${url}/view`, { subject, html: text, text: beside.text, view });
+  const { subject, attachments } = beside;
+  const seen = await api<EmailSeen>('POST', `${url}/view`, { subject, html: text, text: beside.text, attachments, view });
   showPage(seen.html, text);
   if (text !== html.value || beside !== extra.value) return;
   problems.value = seen.problems;
   company.value = seen.colour;
-  [links.value, plain.value] = [seen.links, seen.plain];
+  [links.value, plain.value, tells.value] = [seen.links, seen.plain, seen.tells];
   [missing.value, elsewhere.value] = [seen.missing, seen.elsewhere];
 }
 async function look() {
@@ -839,8 +851,8 @@ watch(view, async (now, before) => {
 const contentOf = ({ html, extra }: Edited) => ({ html, extra });
 function edited(x: Stage | Email): Edited {
   const { id, version, html, files } = x;
-  if ('subject' in x) return { id, version, html, files, name: 'Email', extra: { fields: [], rules: [], subject: x.subject, text: x.text, texts: {}, since: {} } };
-  return { id, version, html, files, name: x.name, extra: { fields: x.fields, rules: x.rules, subject: '', text: '', texts: {}, since: {} } };
+  if ('subject' in x) return { id, version, html, files, name: 'Email', extra: { fields: [], rules: [], subject: x.subject, text: x.text, attachments: x.attachments, texts: {}, since: {} } };
+  return { id, version, html, files, name: x.name, extra: { fields: x.fields, rules: x.rules, subject: '', text: '', attachments: [], texts: {}, since: {} } };
 }
 const fetchIt = async () => edited(await api<Stage | Email>('GET', url));
 const auth = useAuthStore();
@@ -873,8 +885,8 @@ async function savePage(): Promise<boolean> {
   const sent = { html: html.value, extra: extra.value };
   const turn = filesTurn;
   const send = async (version?: number) => {
-    const { fields, rules, subject, text } = sent.extra;
-    const body = isEmail ? { subject, text } : { fields, rules };
+    const { fields, rules, subject, text, attachments } = sent.extra;
+    const body = isEmail ? { subject, text, attachments } : { fields, rules };
     return edited(await api<Stage | Email>(isEmail ? 'PUT' : 'PATCH', url, { version, html: sent.html, ...body }));
   };
   let now: Edited;

@@ -22,6 +22,11 @@ export const LEFT_OUT = 'Emails leave them out, so that no other server learns w
 /** Whether a link in an email leads to the first page of the campaign. */
 export const isCampaign = (address: string) => /^\{\{\s*link\s*\}\}$/.test(address.trim());
 
+/** What stands for the picture with everybody's QR code. */
+export const QR_CODE = '{{ qrcode }}';
+export const isQrCode = (address: string) => /^\{\{\s*qrcode\s*\}\}$/.test(address.trim());
+export const hasQrCode = (html: string) => /\{\{\s*qrcode\s*\}\}/.test(html);
+
 /** Nobody learns what was typed there, so rules cannot compare it. */
 export const isSecret = (h: Handling) => isPassword(h) || h === 'one_time_code';
 

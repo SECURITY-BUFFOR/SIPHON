@@ -75,7 +75,10 @@ export const BLOCKS: { group: string; blocks: Block[] }[] = [
 /** The same for an email, in which nobody can fill in anything. */
 export const EMAIL_BLOCKS: typeof BLOCKS = [
   { group: 'Text', blocks: TEXTS },
-  { group: 'Picture and link', blocks: [PICTURE, { title: 'Link to the campaign', icon: 'mdi-link', what: 'link' }] },
+  {
+    group: 'Picture and link',
+    blocks: [PICTURE, { title: 'Link to the campaign', icon: 'mdi-link', what: 'link' }, { title: 'QR code', icon: 'mdi-qrcode', what: 'qrcode' }],
+  },
   ready(['mailheader', 'Header'], ['mailbutton', 'Text with button'], ['mailcolumns', 'Two columns'], ['mailnotice', 'Notice'], ['signature', 'Signature'], ['mailfooter', 'Footer']),
 ];
 /** People want to write in them first. */

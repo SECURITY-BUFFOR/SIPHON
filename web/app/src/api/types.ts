@@ -237,7 +237,7 @@ export type StageInOrder = StageShort & { reached: boolean; leads_on: boolean };
 export type OwnBlock = { id: string; name: string; /** The kind of its element. */ tag: string; library: boolean; can_change: boolean };
 export type StageFile = { id: string; path: string; content_type: string; size: number };
 /** `line` 0 is the whole page; `rule` counts from 0. */
-export type PageProblem = { line: number; text: string; rule?: number | null; part?: EmailProblem['part'] };
+export type PageProblem = { line: number; text: string; rule?: number | null; part?: EmailProblem['part']; attachment?: string | null };
 export type Inspection = {
   inputs: (StageField & { kind: string; line: number })[];
   problems: PageProblem[];
@@ -251,11 +251,32 @@ export type Stage = StageShort & { scenario: string; html: string; report: Impor
 
 export type EmailShort = { id: string; subject: string; version: number; updated: string; imported: boolean };
 /** The email of a scenario. An empty `text` is made from the HTML. */
-export type Email = EmailShort & { scenario: string; html: string; text: string; report: ImportReport | null; files: StageFile[] };
+export type Email = EmailShort & { scenario: string; html: string; text: string; attachments: Attachment[]; report: ImportReport | null; files: StageFile[] };
+export type AttachmentKind = 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'html' | 'svg' | 'ics' | 'own';
+/** A file that comes with an email. Everybody gets one of their own. `file`: the path of one that somebody made themselves. */
+export type Attachment = {
+  id: string;
+  kind: AttachmentKind;
+  name: string;
+  title: string;
+  text: string;
+  /** What its link is called; without a name it has none. */
+  button: string;
+  qrcode: boolean;
+  logo: boolean;
+  file: string;
+  /** Of an invitation: so many working days after the email, at this time, for so many minutes. */
+  days: number;
+  time: string;
+  minutes: number;
+};
+/** What SIPHON sees of an attachment. */
+export type Tells = { opened: boolean; link: boolean; code: boolean };
 export type EmailLink = { line: number; text: string; address: string };
-export type EmailProblem = { part: 'subject' | 'html' | 'text'; line: number; text: string };
+/** `attachment`: the id of the one that it is about. */
+export type EmailProblem = { part: 'subject' | 'html' | 'text' | 'attachment'; line: number; text: string; attachment?: string | null };
 /** An email as the server sees it while somebody writes it. */
-export type EmailSeen = { html: string | null; links: EmailLink[]; plain: string; problems: EmailProblem[]; missing: string[]; elsewhere: string[]; colour: string };
+export type EmailSeen = { html: string | null; links: EmailLink[]; plain: string; problems: EmailProblem[]; tells: Record<string, Tells>; missing: string[]; elsewhere: string[]; colour: string };
 
 export type Scenario = {
   id: string;
@@ -283,7 +304,7 @@ export type ScenarioShort = { id: string; created: string; updated: string; name
 /** Where a scenario names its company. Without a `stage` it is the email or the scenario itself. */
 export type Mention = {
   stage: string | null;
-  part: 'name' | 'tag' | 'end' | 'subject' | 'page' | 'text' | 'style' | 'address' | 'field' | 'rule' | 'file';
+  part: 'name' | 'tag' | 'end' | 'subject' | 'page' | 'text' | 'style' | 'address' | 'field' | 'rule' | 'file' | 'attachment';
   path: string | null;
   what: string;
   count: number;
@@ -291,10 +312,11 @@ export type Mention = {
 };
 /** `seen` says which state of the scenario this is; `unread` are files that SIPHON cannot read, such as pictures. */
 export type Mentions = { seen: string; mentions: Mention[]; unread: { stage: string | null; path: string | null; count: number }[] };
-/** `page` is null for the email, for an address elsewhere and for a deleted page. */
+/** `page` is null for the email, for an address elsewhere and for a deleted page. `attachment` is the file with which it happened. */
 export type TestEvent = {
-  kind: 'opened' | 'visited' | 'submitted' | 'active' | 'asked_again' | 'finished' | 'refused';
+  kind: 'opened' | 'visited' | 'submitted' | 'active' | 'asked_again' | 'finished' | 'refused' | 'scanned' | 'attachment_opened' | 'attachment_followed';
   page: string | null;
+  attachment: string | null;
   deleted: boolean;
   at: string;
 };
@@ -302,7 +324,7 @@ export type TestEvent = {
 export type CampaignStateName = 'draft' | 'waiting' | 'running' | 'paused' | 'ended';
 /** Something that a campaign needs before it can start. Without `required` it is a recommendation. */
 export type CampaignCheck = {
-  kind: 'engagement' | 'schedule' | 'people' | 'domains' | 'values' | 'email' | 'page' | 'problems' | 'form' | 'service' | 'address' | 'https' | 'agent' | 'certificate' | 'visitors' | 'open' | 'sender' | 'test_email';
+  kind: 'engagement' | 'schedule' | 'people' | 'domains' | 'values' | 'email' | 'page' | 'problems' | 'form' | 'service' | 'address' | 'https' | 'agent' | 'certificate' | 'visitors' | 'open' | 'sender' | 'test_email' | 'qrcode';
   ready: boolean;
   required: boolean;
   text: string;
@@ -404,7 +426,12 @@ export type Results = {
   reported: number;
   passed_on: number;
   not_let_in: number;
-  automatic: { visits: number; pictures: number };
+  /** `null` when there was no QR code. */
+  scanned: number | null;
+  opened_a_file: number;
+  /** `followed`: they used its link or its QR code. Without an `id` it is one that is gone. */
+  attachments: { id: string | null; name: string; opened: number; followed: number }[];
+  automatic: { visits: number; pictures: number; files: number };
   /** `sent` is empty for a page without a form. */
   pages: { id: string; name: string; opened: number; sent: number | null }[];
   departments: { name: string | null; people: number; clicked: number; password: number; real: number; reported: number }[];

@@ -94,6 +94,7 @@ const PART: Record<Mention['part'], string> = {
   field: 'in the name of a field',
   rule: 'in a rule',
   file: 'in the file',
+  attachment: 'in the attachment',
 };
 /** The page or the email that something is about. */
 function place(stage: string | null, part?: Mention['part']): { where: string; to?: RouteLocationRaw } {

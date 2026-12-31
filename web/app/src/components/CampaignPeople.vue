@@ -65,6 +65,8 @@ const steps = computed(() => [
   ...(r.value?.steps ?? []).map((s) => ({ value: s.key, title: s.title })),
   { value: 'to_decide', title: 'Password not decided yet' },
   { value: 'finished', title: 'Reached the end' },
+  ...(r.value?.scanned != null ? [{ value: 'scanned', title: 'Scanned a QR code' }] : []),
+  ...(r.value?.attachments.length ? [{ value: 'opened_a_file', title: 'Opened an attachment' }] : []),
   { value: 'reported', title: 'Reported the email' },
   { value: 'not_clicked', title: 'Did not click' },
   { value: 'not_sent', title: 'Not sent' },

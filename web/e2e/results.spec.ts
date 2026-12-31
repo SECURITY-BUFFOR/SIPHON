@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import type { Locator, Page } from '@playwright/test';
-import { answer, button, emailTo, linkIn, part, PATIENT, ready, signIn, start } from './campaigns';
-import { api, checkPhone, expect, login, mailServer, newUser } from './helpers';
+import { answer, button, emailTo, fileIn, linkIn, part, PATIENT, ready, signIn, start } from './campaigns';
+import { api, checkPhone, expect, login, mailServer, newUser, pick } from './helpers';
 import { test, world } from './machine';
 
 // This browser does not know who signed the certificates here.
@@ -118,6 +118,66 @@ test('how far people went, in numbers and one by one', async ({ page, newPage, m
   mail.close();
 });
 
+test('who opened an attachment and who scanned the QR code', async ({ page, newPage, machine }, info) => {
+  test.slow();
+  const mail = await mailServer('Right-pass-1');
+  const { admin, agent, company } = await world(newPage, machine);
+  const { url } = await ready(page, admin, company, agent.id, mail, ['anna@acme.com', 'jan@acme.com']);
+  const copy = `/api/v1/scenarios/${(await api(page, 'GET', `/api/v1${url}`)).scenario.id}/email`;
+  const { version, html } = await api(page, 'GET', copy);
+  const file = { id: '6f1c2b1e-5f0a-4f4e-9d6b-3f2a1c0b9e8d', kind: 'html', name: 'Invoice for {{ first_name }}', title: 'Invoice', text: 'Dear {{ first_name }}', button: 'See the details' };
+  await api(page, 'PUT', copy, { version, html: `${html}<img src="{{ qrcode }}" alt="QR code">`, attachments: [file] });
+
+  /** Opens the file that came with an email, as from a folder. */
+  const open = async (visitor: Page, email: string, name: string) => {
+    const path = info.outputPath(name);
+    await writeFile(path, fileIn(email, name));
+    const picture = visitor.waitForResponse((r) => r.url().endsWith('.png'));
+    await visitor.goto(`file://${path}`);
+    expect((await picture).status()).toBe(200);
+  };
+  const code = (email: string) => linkIn(email).replace(/[^/]*$/, 'code.html');
+
+  // The test email says already what will be seen.
+  await page.goto(url);
+  await expect(button(page, 'Send me a test')).toBeEnabled(PATIENT);
+  await button(page, 'Send me a test').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Send me the email' }).click();
+  await expect(dialog.getByText(/^Sent to jan@tester.example/)).toBeVisible();
+  const tester = await newPage();
+  await open(tester, mail.emails[0], 'Invoice for Jan.html');
+  await expect(tester.getByText('Dear Jan')).toBeVisible();
+  await tester.getByRole('link', { name: 'See the details' }).click();
+  await expect(tester.getByLabel('Both')).toBeVisible();
+  await tester.goto(code(mail.emails[0]));
+  for (const said of ['Attachment “Invoice for {{ first_name }}.html” opened', 'Link in the attachment “Invoice for {{ first_name }}.html” used', 'QR code scanned']) await expect(dialog.getByText(said)).toBeVisible();
+  await checkPhone(page);
+  await dialog.getByRole('button', { name: 'Close' }).click();
+
+  await start(page, url, mail, 3);
+  await expect(part(page, 'Attachments')).toContainText('Nobody opened one');
+  const visitor = await newPage();
+  await open(visitor, emailTo(mail, 'anna@acme.com'), 'Invoice for anna.html');
+  await answer(visitor, (await visitor.getByRole('link', { name: 'See the details' }).getAttribute('href'))!);
+  const other = await newPage();
+  await answer(other, code(emailTo(mail, 'jan@acme.com')));
+  await expect(part(page, 'Attachments').getByRole('row').nth(1)).toHaveText('Invoice for {{ first_name }}.html11', PATIENT);
+  await expect(part(page, 'Sending')).toContainText('1 person scanned it');
+  await checkPhone(page);
+
+  const found = page.getByRole('table', { name: 'People' }).getByRole('row').filter({ has: page.getByRole('link') });
+  await part(page, 'Attachments').getByRole('link', { name: '1 person' }).click();
+  await expect(found).toHaveCount(1);
+  await expect(found).toContainText('anna');
+  await pick(page.getByRole('combobox', { name: 'Who' }), 'Scanned a QR code');
+  await expect(found).toContainText('jan');
+  await expect(found).toHaveCount(1);
+  await found.getByRole('link').click();
+  await expect(part(page, 'What happened')).toContainText('QR code scanned');
+  mail.close();
+});
+
 test('what the numbers leave out is said beside them', async ({ page, newPage, machine }) => {
   const mail = await mailServer('Right-pass-1');
   const { admin, agent, company } = await world(newPage, machine);
@@ -129,7 +189,7 @@ test('what the numbers leave out is said beside them', async ({ page, newPage, m
     route.fulfill({
       json: {
         ...real,
-        automatic: { visits: 37, pictures: 1 }, passed_on: 3, not_let_in: 2, not_given: 4,
+        automatic: { visits: 37, pictures: 1, files: 2 }, passed_on: 3, not_let_in: 2, not_given: 4,
         problems: [{ problem: 'locked', count: 5, text: 'The key of its engagement cannot be read.' }],
         departments: Array.from({ length: 30 }, (_, n) => department(n)),
       },
@@ -144,7 +204,7 @@ test('what the numbers leave out is said beside them', async ({ page, newPage, m
   await expect(sending).toContainText('no reports from there are counted');
   await expect(sending).toContainText('2 emails in the mailbox could not be read');
   await expect(sending.getByRole('link', { name: 'mailbox' }).first()).toHaveAttribute('href', `/companies/${company.id}/senders`);
-  await expect(sending).toContainText('37 visits and 1 picture');
+  await expect(sending).toContainText('37 visits, 1 picture and 2 attachments');
   await expect(sending).toContainText('3 people');
   await expect(part(page, 'Not everything can be counted')).toContainText('5 results cannot be used. The key of its engagement cannot be read.');
   await expect(part(page, 'Not everything can be counted')).toContainText('4 results');
