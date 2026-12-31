@@ -10,6 +10,7 @@ use siphon_protocol::identity::{Nonce, Purpose, SigningKey, VerifyingKey, handsh
 use siphon_protocol::message::{AgentMessage, Report, ServerMessage};
 use siphon_protocol::rules::{Field, Handling};
 use siphon_protocol::state::{Blob, Campaign, Digest, Person, Site, Stage, Version, WantedState};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -118,6 +119,19 @@ impl Talk {
             .send(Message::binary(data.to_vec()))
             .await
             .unwrap();
+    }
+
+    /// The same over a slow line: so many parts, each after a pause.
+    pub async fn slow_blob(&mut self, data: &[u8], parts: usize, pause: Duration) {
+        let tcp = self.socket.get_mut();
+        // One frame, whose length has eight bytes.
+        tcp.write_all(&[0x82, 127]).await.unwrap();
+        let length = data.len() as u64;
+        tcp.write_all(&length.to_be_bytes()).await.unwrap();
+        for part in data.chunks(data.len().div_ceil(parts)) {
+            tokio::time::sleep(pause).await;
+            tcp.write_all(part).await.unwrap();
+        }
     }
 
     pub async fn hear(&mut self) -> AgentMessage {

@@ -18,6 +18,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpStream, lookup_host};
 use tokio::time::timeout;
 
+use crate::blocking;
+
 /// For each step: finding the address, connecting, HTTPS.
 const STEP: Duration = Duration::from_secs(10);
 
@@ -135,7 +137,10 @@ pub async fn connect(url: &url::Url, pin: Option<&str>) -> Result<Stream, Cause>
     }
     let name = ServerName::try_from(host.to_string());
     let name = name.map_err(|_| Cause::UnknownName(host.into()))?;
-    let config = Arc::new(config(pin)?);
+    let pin = pin.map(String::from);
+    // It reads the authorities of this machine from its disk.
+    let config = blocking(move || Ok(config(pin))).await??;
+    let config = Arc::new(config);
     let tls = tokio_rustls::TlsConnector::from(config).connect(name, tcp);
     match timeout(STEP, tls).await {
         Ok(Ok(tls)) => Ok(Box::new(tls)),
@@ -173,16 +178,13 @@ fn tls_cause(server: &str, e: &io::Error) -> Cause {
 
 /// With a pin only that key counts. Otherwise the machine's own authorities and the public ones
 /// that this program knows.
-fn config(pin: Option<&str>) -> Result<ClientConfig, Cause> {
+fn config(pin: Option<String>) -> Result<ClientConfig, Cause> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| Cause::Other(e.to_string()))?;
     if let Some(pin) = pin {
-        let check = Arc::new(Pinned {
-            pin: pin.to_string(),
-            provider,
-        });
+        let check = Arc::new(Pinned { pin, provider });
         return Ok(builder
             .dangerous()
             .with_custom_certificate_verifier(check)

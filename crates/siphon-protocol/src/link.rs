@@ -4,6 +4,8 @@
 //! so whoever reads an agent's disk cannot open anybody's link. The token's text ignores case,
 //! because some mail systems change it.
 
+use std::fmt::Display;
+
 use rand::RngCore;
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -153,8 +155,8 @@ pub fn each_token(data: &[u8], mut found: impl FnMut(Token)) {
     }
 }
 
-/// The address a person gets.
-pub fn url(https: bool, host: &str, port: u16, token: &Token, slug: &str) -> String {
+/// The address a person gets. The token can also be as somebody wrote it.
+pub fn url(https: bool, host: &str, port: u16, token: &dyn Display, slug: &str) -> String {
     let (scheme, usual) = if https { ("https", 443) } else { ("http", 80) };
     let port = if port == usual {
         String::new()

@@ -419,6 +419,8 @@ async fn plain_http_only_to_the_same_machine() {
         let read = enroll::server_url(good).unwrap();
         assert_eq!(read, good.trim_end_matches('/'));
     }
+    let read = enroll::server_url(" HTTPS://SIPHON.example.com/audits/ ").unwrap();
+    assert_eq!(read, "https://siphon.example.com/audits");
     for bad in [
         "http://siphon.example.com",
         "http://192.0.2.7:8000",
@@ -783,4 +785,211 @@ async fn results_leave_the_agent_when_the_server_has_them() {
     assert_eq!(agent.store().held().unwrap(), 3);
     talk.say(&ServerMessage::Received { up_to: 3 }).await;
     eventually("deleted", async || agent.store().held().unwrap() == 0).await;
+}
+
+/// The agent's database, as another program sees it.
+fn database(folder: &TempDir) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(folder.path().join("agent.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db
+}
+
+fn stored_events(folder: &TempDir) -> i64 {
+    let count = "SELECT count(*) FROM events";
+    database(folder).query_row(count, [], |r| r.get(0)).unwrap()
+}
+
+/// An agent that knows one campaign, and its conversation with the server.
+async fn talking(folder: &TempDir, options: Options, page: &str) -> (Agent, Fake, fake::Talk) {
+    let fake = Fake::new(&Store::open(folder.path()).unwrap()).await;
+    let (served, contents) = campaign(free_port(), page, &[]);
+    let state = fake.state(1, vec![served]);
+    let agent = Agent::start(folder.path(), options).await.unwrap();
+    let mut talk = fake.accept(0).await;
+    talk.state(&state, &fake.key).await;
+    assert_eq!(talk.asked().await.len(), 2);
+    talk.blob(&contents[1]).await;
+    (agent, fake, talk)
+}
+
+/// Whatever takes its time on the way is on its way.
+#[tokio::test]
+async fn a_slow_line_is_no_silence() {
+    let folder = tempfile::tempdir().unwrap();
+    let options = Options {
+        silence: Duration::from_millis(500),
+        ..options()
+    };
+    let page = "<p>Hello</p>".repeat(20_000);
+    let (agent, _fake, mut talk) = talking(&folder, options, &page).await;
+    let pause = Duration::from_millis(100);
+    talk.slow_blob(page.as_bytes(), 15, pause).await;
+    talk.report(|r| r.sites.iter().all(|s| s.problem.is_none()))
+        .await;
+
+    // Nothing at all is one.
+    let problem = problem_of(&agent).await;
+    assert!(problem.contains("was cut after"), "{problem}");
+}
+
+#[tokio::test]
+async fn results_that_cannot_be_deleted_yet_are_sent_only_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(folder.path()).unwrap();
+    let fake = Fake::new(&store).await;
+    let [first, second] = [(); 2].map(|()| event(Uuid::new_v4()));
+    store.add_events(std::slice::from_ref(&first)).unwrap();
+    drop(store);
+    let agent = start(&folder).await;
+    let mut talk = fake.accept(0).await;
+    assert_eq!(sent(&mut talk).await, [first.id]);
+    let db = database(&folder);
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE DELETE ON events \
+         BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END",
+    )
+    .unwrap();
+    talk.say(&ServerMessage::Received { up_to: 1 }).await;
+    let report = talk.report(|r| !r.problems.is_empty()).await;
+    assert!(report.problems[0].contains("full"), "{:?}", report.problems);
+    assert_eq!(report.held, 0, "the server has it");
+
+    // The conversation goes on.
+    agent.add_events(std::slice::from_ref(&second)).unwrap();
+    assert_eq!(sent(&mut talk).await, [second.id]);
+    talk.say(&ServerMessage::Received { up_to: 2 }).await;
+    drop(talk);
+    let mut talk = fake.accept(2).await;
+    assert_eq!(stored_events(&folder), 2);
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    talk.report(|r| r.problems.is_empty()).await;
+    assert_eq!(stored_events(&folder), 0);
+}
+
+/// Such as one of a newer program that was here before.
+#[tokio::test]
+async fn a_result_that_cannot_be_read_holds_up_no_other() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(folder.path()).unwrap();
+    let fake = Fake::new(&store).await;
+    let new = [(); 3].map(|()| event(Uuid::new_v4()));
+    store.add_events(&new).unwrap();
+    drop(store);
+    let change = "UPDATE events SET event = replace(event, 'visited', 'dreamt') WHERE number = 2";
+    let write = |sql: &str| assert_eq!(database(&folder).execute(sql, []).unwrap(), 1);
+    write(change);
+    let agent = start(&folder).await;
+    let mut talk = fake.accept(0).await;
+    assert_eq!(sent(&mut talk).await, [new[0].id, new[2].id]);
+    talk.say(&ServerMessage::Received { up_to: 3 }).await;
+    let report = talk.report(|r| !r.problems.is_empty()).await;
+    let says = "1 result cannot be read by this version of siphon-agent. Update it.";
+    assert_eq!(report.problems, [says]);
+    eventually("the others are deleted", async || {
+        stored_events(&folder) == 1
+    })
+    .await;
+    assert_eq!(agent.store().held().unwrap(), 1);
+    agent.stop().await;
+
+    // It is still there for a program that can.
+    write("UPDATE events SET event = replace(event, 'dreamt', 'visited')");
+    let _agent = start(&folder).await;
+    let mut talk = fake.accept(3).await;
+    assert_eq!(sent(&mut talk).await, [new[1].id]);
+}
+
+#[tokio::test]
+async fn a_server_that_ends_every_conversation_is_asked_less_and_less() {
+    let folder = tempfile::tempdir().unwrap();
+    let fake = Fake::new(&Store::open(folder.path()).unwrap()).await;
+    let options = Options {
+        retry: Duration::from_millis(50)..=Duration::from_secs(2),
+        ..Options::default()
+    };
+    let _agent = Agent::start(folder.path(), options).await.unwrap();
+    let mut times = 0;
+    let all = async {
+        loop {
+            drop(fake.accept(0).await);
+            times += 1;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(2), all).await;
+    assert!((3..12).contains(&times), "{times} times");
+}
+
+/// All in one thread, as on a machine with one processor.
+#[tokio::test]
+async fn connecting_holds_up_nothing_else() {
+    let folder = tempfile::tempdir().unwrap();
+    let (agent, fake, talk) = talking(&folder, options(), "<p>Hello</p>").await;
+    eventually("the list is stored", async || {
+        agent.current().missing().len() == 1
+    })
+    .await;
+    let other = database(&folder);
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // Somebody's visit waits for the disk, and has the agent's database for itself.
+    let agent = std::sync::Arc::new(agent);
+    let visited = agent.clone();
+    let visit = tokio::task::spawn_blocking(move || visited.add_events(&[event(Uuid::new_v4())]));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(talk);
+    let back = tokio::spawn(async move { fake.accept(0).await });
+    let mut longest = Duration::ZERO;
+    for _ in 0..50 {
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        longest = longest.max(start.elapsed());
+    }
+    other.execute_batch("ROLLBACK").unwrap();
+    assert!(longest < Duration::from_millis(500), "{longest:?}");
+    visit.await.unwrap().unwrap();
+    back.await.unwrap();
+}
+
+#[tokio::test]
+async fn the_address_of_the_server_can_have_capital_letters() {
+    let w = World::new().await;
+    let folder = tempfile::tempdir().unwrap();
+    let [server, code, pin] = w.command("Agent 1").await;
+    let typed = server.replace("https://localhost", "HTTPS://Localhost");
+    enroll::enroll(folder.path(), &typed, &code, Some(&pin), false)
+        .await
+        .unwrap();
+    let store = Store::open(folder.path()).unwrap();
+    let mut identity = store.identity().unwrap().unwrap();
+    assert_eq!(identity.server, server);
+    // As older versions kept it.
+    identity.server = typed.clone();
+    store.set_identity(&identity).unwrap();
+    let agent = start(&folder).await;
+    eventually("online", async || w.online(identity.agent)).await;
+    agent.stop().await;
+    for server in [server, typed] {
+        enroll::trust(folder.path(), &server, Some(&pin)).unwrap();
+    }
+}
+
+/// What is still done after a connection does not count for how long it lasted.
+#[tokio::test]
+async fn work_that_is_left_does_not_make_a_connection_longer() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(folder.path()).unwrap();
+    let fake = Fake::new(&store).await;
+    store.add_events(&[event(Uuid::new_v4())]).unwrap();
+    drop(store);
+    let agent = start(&folder).await;
+    let mut talk = fake.accept(0).await;
+    assert_eq!(sent(&mut talk).await.len(), 1);
+    let other = database(&folder);
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    talk.say(&ServerMessage::Received { up_to: 1 }).await;
+    drop(talk);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    other.execute_batch("ROLLBACK").unwrap();
+    let problem = problem_of(&agent).await;
+    assert!(problem.contains("was cut after 0 seconds"), "{problem}");
+    assert_eq!(stored_events(&folder), 0);
 }

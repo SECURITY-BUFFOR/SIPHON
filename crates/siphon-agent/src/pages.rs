@@ -258,9 +258,16 @@ fn find<B>(shared: &Shared, visitor: Visitor, request: &Request<B>) -> Option<Gu
         true => Some(true),
         false => current.lets_in(&campaign, visitor.ip),
     };
-    let (https, token) = (site.tls.is_some(), &link.token);
+    // Browsers compare it exactly, and some mail systems change the letters of a link.
+    let typed = request.uri().path().split('/').nth(1)?;
     Some(Guest {
-        signal: link::url(https, &site.host, site.port, token, link::ACTIVITY),
+        signal: link::url(
+            site.tls.is_some(),
+            &site.host,
+            site.port,
+            &typed,
+            link::ACTIVITY,
+        ),
         link,
         campaign,
         content,
@@ -333,6 +340,18 @@ impl Guest {
             Attached::Code(id) => Some((EventKind::Scanned, id)),
             Attached::Picture(_) => None,
         }
+    }
+
+    /// Where somebody is, and whether they got to the end, now or before.
+    fn reached(&self, shared: &Shared) -> (Place, bool) {
+        let reached = shared.store.reached(self.campaign.id, self.person.id);
+        let here = reached.map_or(Place::Page(0), |r| self.place(r.stage));
+        (here, reached.is_some_and(|r| r.finished))
+    }
+
+    /// Whether the link shows only the end any more.
+    fn is_closed(&self, finished: bool) -> bool {
+        finished && self.campaign.close_links && !self.person.test
     }
 
     fn page(&self, number: usize) -> Result<&Page> {
@@ -409,9 +428,7 @@ impl Guest {
         visitor: Visitor,
         request: Request<Incoming>,
     ) -> Result<Answer> {
-        let reached = shared.store.reached(self.campaign.id, self.person.id);
-        let here = reached.map_or(Place::Page(0), |r| self.place(r.stage));
-        let finished = reached.is_some_and(|r| r.finished);
+        let (here, finished) = self.reached(shared);
         let details = details(visitor, &request);
         let method = request.method().clone();
         let slug = self.link.slug.as_deref();
@@ -428,7 +445,7 @@ impl Guest {
             self.note(shared, &[way], None, details.clone()).await?;
         }
         let asked = self.number_of(|s| Some(s.slug.as_str()) == slug);
-        if finished && self.campaign.close_links && !self.person.test {
+        if self.is_closed(finished) {
             return self.show_the_end(shared, asked, &method, details).await;
         }
         let Some(asked) = asked else {
@@ -448,11 +465,18 @@ impl Guest {
             // A slow form can take a minute, and somebody may have stopped everything meanwhile, or
             // changed who may open the pages.
             let head = Request::from_parts(head, ());
-            match find(shared, visitor, &head).map(|now| now.lets_in) {
-                Some(Some(true)) => {}
-                Some(Some(false)) => return self.refuse(shared, visitor, &head).await,
-                Some(None) => return Ok(page(StatusCode::SERVICE_UNAVAILABLE, LATER)),
-                None => return Ok(neutral(shared, visitor, &head)),
+            let Some(now) = find(shared, visitor, &head) else {
+                return Ok(neutral(shared, visitor, &head));
+            };
+            match now.lets_in {
+                Some(true) => {}
+                Some(false) => return self.refuse(shared, visitor, &head).await,
+                None => return Ok(page(StatusCode::SERVICE_UNAVAILABLE, LATER)),
+            }
+            // They themselves may have got further meanwhile, in another window.
+            let (here, finished) = self.reached(shared);
+            if now.is_closed(finished) {
+                return now.lead_to(now.end(), &Method::POST);
             }
             let number = asked;
             let asked = self.page(number)?;
@@ -568,7 +592,8 @@ impl Guest {
             let slug = self.link.slug.as_deref();
             let asked = self.number_of(|s| Some(s.slug.as_str()) == slug);
             let refused = (EventKind::Refused, self.page(asked.unwrap_or(0))?.stage.id);
-            let what: Vec<_> = self.way().into_iter().chain([refused]).collect();
+            let way = self.way().filter(|_| self.is_visit(request.method()));
+            let what: Vec<_> = way.into_iter().chain([refused]).collect();
             let details = details(visitor, request);
             self.note(shared, &what, None, details).await?;
         }

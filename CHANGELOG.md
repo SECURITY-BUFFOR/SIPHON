@@ -35,6 +35,15 @@ opened it, so such a campaign does not start with them. See
   connection.
 - Uploads work behind a proxy that says the name in `X-Forwarded-Host`.
 - Addresses of clients are read from `X-Forwarded-For` also when the proxy adds a port.
+- A stop also holds on an agent whose disk is slow or that is still working on something else.
+- Over a slow line, a large page or picture may take two minutes to reach an agent. Before, it was cut after one and began
+  again.
+- When new pages cannot be fetched yet, an agent goes on with the ones it has, also after a restart.
+- A form that somebody sends after the end of a campaign that closes its links is no longer kept.
+- An agent whose disk is full no longer sends the same results again and again, and a result that it cannot read no longer holds
+  up all others. Problems with either are shown at the agent.
+- Damaged or late pages are always fetched again.
+- Agents answer over IPv4 also on machines that keep IPv4 and IPv6 apart.
 - When somebody cannot be signed out, SIPHON says so. When the database cannot be reached, it no longer says that nobody is
   signed in.
 
@@ -46,6 +55,8 @@ opened it, so such a campaign does not start with them. See
 - From one address, or one IPv6 network, 200 wrong passwords can be tried in 15 minutes over all accounts, and 20 forgotten
   passwords reset in an hour. Many tries at once no longer hold up everything else on the server.
 - Links on other websites that start single sign-on no longer sign people out.
+- Agents cut off visitors who send endless headers, delete the keys of web addresses that were removed, and keep nothing of
+  their old server when they are set up for another one.
 
 ## [0.11.0] - 2026-12-30
 

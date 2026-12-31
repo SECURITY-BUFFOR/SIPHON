@@ -2361,3 +2361,238 @@ async fn nothing_is_left_after_the_end() {
         assert!(!left(what), "{what}");
     }
 }
+
+/// A form for the first page, of which the last part is still to come.
+fn begin_form(w: &World) -> TcpStream {
+    let mut tcp = TcpStream::connect(here(w.port)).unwrap();
+    let begin = format!(
+        "POST /{}/start HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\n\
+         Expect: 100-continue\r\n\r\n",
+        w.token
+    );
+    tcp.write_all(begin.as_bytes()).unwrap();
+    let mut said = [0; 25];
+    // Now the agent waits for the form.
+    tcp.read_exact(&mut said).unwrap();
+    assert_eq!(&said, b"HTTP/1.1 100 Continue\r\n\r\n");
+    tcp.write_all(b"answe").unwrap();
+    tcp
+}
+
+fn end_form(mut tcp: TcpStream) -> String {
+    tcp.write_all(b"r=yes").unwrap();
+    let mut answer = String::new();
+    tcp.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+/// As long as this is there, nothing gets to the agent's disk.
+fn write_elsewhere(w: &World) -> rusqlite::Connection {
+    let other = rusqlite::Connection::open(w.folder.path().join("agent.db")).unwrap();
+    other.busy_timeout(Duration::from_secs(5)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    other
+}
+
+/// How many rows a table of the agent has.
+fn rows(w: &World, table: &str) -> i64 {
+    let db = rusqlite::Connection::open(w.folder.path().join("agent.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let count = format!("SELECT count(*) FROM {table}");
+    db.query_row(&count, [], |r| r.get(0)).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_from_outside_is_no_scan() {
+    let mut w = World::new().await;
+    w.only_from(&["192.0.2.0/24"]);
+    w.apply().await;
+    let (status, _) = w.send(&w.token, "/code.html", &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let start = w.campaign().stages[0].id;
+    assert_eq!(about(&w), [(EventKind::Refused, start)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_on_its_way_is_not_kept_after_the_end() {
+    let mut w = World::new().await;
+    w.campaign().close_links = true;
+    // Whoever gets to the last page is done.
+    w.campaign().stages[2].fields.clear();
+    w.apply().await;
+    let slow = begin_form(&w);
+    w.send(&w.token, "/start", &[("answer", "no")]).await;
+    let to = w.send(&w.token, "/login", &[("user", "jan")]).await.1;
+    assert_eq!(to, format!("/{}/end", w.token));
+    let before = did(&w);
+    assert_eq!(before.last().unwrap().0, EventKind::Finished);
+    let answer = end_form(slow).to_lowercase();
+    assert!(answer.starts_with("http/1.1 303"), "{answer}");
+    assert!(answer.contains(&format!("location: {to}\r\n")), "{answer}");
+    assert_eq!(did(&w), before);
+}
+
+/// Neither for people whose visits wait to be written down, nor for a state before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_does_not_wait_for_the_disk() {
+    let mut w = World::new().await;
+    let other = write_elsewhere(&w);
+    let visit = browser(w.port).get(w.url(&w.token, "/start")).send();
+    let visit = tokio::spawn(visit);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(w.get(&w.token, "").await.0, StatusCode::SEE_OTHER);
+    let better = w.content("<h1>Better questions</h1>");
+    w.campaign().stages[0].page = better;
+    w.send_state().await;
+    w.campaign().serve = false;
+    w.send_state().await;
+    let start = Instant::now();
+    while w.get(&w.token, "").await.0 != StatusCode::NOT_FOUND {
+        assert!(start.elapsed() < Duration::from_secs(2), "still served");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!visit.is_finished(), "nothing had to wait");
+
+    // It counts as done only when it outlasts a restart.
+    other.execute_batch("ROLLBACK").unwrap();
+    let report = w.answer_until(|_| true).await;
+    assert!(report.may_serve.is_empty(), "{report:?}");
+    w.restart().await;
+    assert_eq!(w.get(&w.token, "").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_pages_outlast_a_restart_until_new_ones_are_here() {
+    let mut w = World::new().await;
+    let questions = |text: &str| (StatusCode::OK, format!("<h1>{text}</h1>"));
+    for (number, text) in ["Better questions", "The best questions"]
+        .iter()
+        .enumerate()
+    {
+        let new = w.content(format!("<h1>{text}</h1>"));
+        w.campaign().stages[0].page = new;
+        w.send_state().await;
+        let talk = w.talk.as_mut().unwrap();
+        // After a restart it asked once more for the one before.
+        while talk.asked().await != [new.sha256] {}
+        let version = w.state.version;
+        talk.report(|r| r.applied == Some(version)).await;
+        // It never gets it, and its machine starts again.
+        for _ in 0..=number {
+            w.restart().await;
+            assert_eq!(w.get(&w.token, "/start").await, questions("Questions"));
+        }
+    }
+    w.apply().await;
+    let now = w.get(&w.token, "/start").await;
+    assert_eq!(now, questions("The best questions"));
+    // Three pages and the list of people.
+    eventually("the old page is deleted", async || rows(&w, "blobs") == 4).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_page_is_fetched_again_also_when_the_disk_was_full() {
+    let mut w = World::new().await;
+    w.agent.take().unwrap().stop().await;
+    let page = w.campaign().stages[0].page.sha256;
+    let db = w.refuse("DELETE ON blobs");
+    let damage = "UPDATE blobs SET data = x'00' WHERE sha256 = ?1";
+    assert_eq!(db.execute(damage, [page.as_bytes()]).unwrap(), 1);
+    w.start_again().await;
+    assert_eq!(w.get(&w.token, "/start").await.0, StatusCode::NOT_FOUND);
+    let talk = w.talk.as_mut().unwrap();
+    assert_eq!(talk.asked().await, [page]);
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    let data = w.contents[page.as_bytes().as_slice()].clone();
+    w.talk.as_mut().unwrap().blob(&data).await;
+    w.answer_until(|r| r.sites[0].problem.is_none()).await;
+    assert_eq!(w.get(&w.token, "/start").await.0, StatusCode::OK);
+}
+
+/// Some mail systems change the letters of a link. Browsers compare them exactly.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_in_capital_letters_can_tell_that_somebody_is_active() {
+    let w = World::new().await;
+    let link = |slug: &str| {
+        let token = w.token.to_string().to_uppercase();
+        format!("http://{HOST}:{}/{token}{slug}", w.port)
+    };
+    let browser = browser(w.port);
+    let answer = browser.get(link("/start")).send().await.unwrap();
+    let policy = answer.headers()["content-security-policy"].clone();
+    let policy = policy.to_str().unwrap();
+    let signal = link("/activity.txt");
+    assert!(policy.ends_with(&format!(" {signal}")), "{policy}");
+    let told = browser.post(signal).send().await.unwrap();
+    assert_eq!(told.status(), StatusCode::NO_CONTENT);
+    assert_eq!(w.events().last().unwrap().0.kind, EventKind::Active);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn endless_headers_are_cut_off() {
+    let mut w = World::new().await;
+    w.options.header_time = Duration::from_secs(5);
+    w.restart().await;
+    let mut tcp = TcpStream::connect(here(w.port)).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let begin = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\nCookie: ");
+    tcp.write_all(begin.as_bytes()).unwrap();
+    // Not finished, and more than any browser sends.
+    let _ = tcp.write_all(&[b'a'; 100_000]);
+    let mut answer = [0; 12];
+    tcp.read_exact(&mut answer).expect("it waits for more");
+    assert_eq!(&answer, b"HTTP/1.1 431");
+
+    // A few old cookies are no problem.
+    let cookies = "a".repeat(20_000);
+    let request = browser(w.port).get(w.url(&w.token, "/start"));
+    let answer = request.header("cookie", cookies).send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_key_is_deleted_as_soon_as_that_works() {
+    let mut w = World::new().await;
+    let token = Token::random();
+    w.add_campaign("mail.example.com", free_port(), &[person(&token, false)]);
+    w.state.sites[1].tls = Some(Tls::Issued { chain: None });
+    w.apply_until(|_| true).await;
+    assert_eq!(rows(&w, "keys"), 1);
+    let db = w.refuse("DELETE ON keys");
+    w.state.sites.pop();
+    w.state.campaigns.pop();
+    w.apply().await;
+    assert_eq!(rows(&w, "keys"), 1);
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    eventually("the key is gone", async || rows(&w, "keys") == 0).await;
+}
+
+/// `net.ipv6.bindv6only` can only be changed for a whole network, so this runs in one of its own.
+#[test]
+fn ipv4_works_also_where_the_system_keeps_it_apart() {
+    const INSIDE: &str = "SIPHON_TEST_IN_OWN_NETWORK";
+    if std::env::var_os(INSIDE).is_some() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        return runtime.block_on(async {
+            let w = World::new().await;
+            assert!(TcpListener::bind(("0.0.0.0", w.port)).is_err(), "not open");
+            assert_eq!(w.get(&w.token, "/start").await.0, StatusCode::OK);
+        });
+    }
+    let own_network = |script: &str| {
+        let mut command = Command::new("unshare");
+        command.args(["-rn", "sh", "-c", script]);
+        command.arg(std::env::current_exe().unwrap());
+        command.env(INSIDE, "1").output()
+    };
+    let prepare = "sysctl -qw net.ipv6.bindv6only=1 && ip link set lo up";
+    if !own_network(prepare).is_ok_and(|done| done.status.success()) {
+        eprintln!("not checked: this system allows no networks of one's own");
+        return;
+    }
+    let name = "ipv4_works_also_where_the_system_keeps_it_apart";
+    let done = own_network(&format!("{prepare} && exec \"$0\" --exact {name}")).unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(done.status.success(), "{said}");
+}

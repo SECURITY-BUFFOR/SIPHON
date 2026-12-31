@@ -21,15 +21,15 @@ use std::mem;
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use siphon_protocol::identity::VerifyingKey;
-use siphon_protocol::message::{Report, SiteReport};
-use siphon_protocol::state::{Digest, SignedState, Version};
+use siphon_protocol::message::{Event, MAX_EVENTS, Report, SiteReport};
+use siphon_protocol::state::{Digest, SignedState, Version, WantedState};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
@@ -52,6 +52,8 @@ const GOODBYE: Duration = Duration::from_secs(5);
 pub struct Options {
     /// How long to wait before connecting again: at first, and at most.
     pub retry: RangeInclusive<Duration>,
+    /// The server asks every 20 seconds; after this time without any sign it is gone.
+    pub silence: Duration,
     /// How long a browser may take to say what it wants.
     pub header_time: Duration,
     /// How many connections there can be on all ports together, and half as many from one address.
@@ -64,6 +66,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             retry: Duration::from_secs(1)..=Duration::from_secs(60),
+            silence: Duration::from_secs(60),
             header_time: Duration::from_secs(10),
             connections: 2000,
         }
@@ -107,16 +110,30 @@ struct Waiting {
     writing: bool,
 }
 
+/// The newest state that came from the server.
+#[derive(Default)]
+struct Newest {
+    version: Option<Version>,
+    /// The state itself, until somebody does the work for it.
+    waits: Option<(WantedState, SignedState)>,
+}
+
+/// Whoever holds this takes up a state, stores a page or tidies up. One after another, because
+/// each of them builds on what the one before left.
+type Turn<'a> = MutexGuard<'a, ()>;
+
 /// What all parts of a running agent know.
 pub struct Shared {
     pub(crate) store: Store,
     pub(crate) options: Options,
+    /// What counts at the moment. Whoever changes it holds `newest`.
     current: watch::Sender<Arc<Current>>,
+    newest: Mutex<Newest>,
+    turn: Mutex<()>,
     status: watch::Sender<Status>,
     /// Why the last state of the server was not applied.
     refused_state: watch::Sender<Option<String>>,
-    /// The state that is followed, as long as it is not on the disk. Whoever changes `current` to
-    /// a new state holds this.
+    /// The state that is followed, as long as it is not on the disk.
     unsaved: Mutex<Option<SignedState>>,
     /// Why it is not there yet.
     unsaved_problem: watch::Sender<Option<String>>,
@@ -127,6 +144,8 @@ pub struct Shared {
     storage_problem: watch::Sender<Option<String>>,
     /// Why pages or lists of people cannot be stored.
     pages_problem: watch::Sender<Option<String>>,
+    /// Why results that the server has are still here.
+    deleting_problem: watch::Sender<Option<String>>,
     /// What does not work on the ports.
     conditions: watch::Sender<Conditions>,
     visits: Visits,
@@ -142,10 +161,16 @@ pub struct Shared {
 
 impl Shared {
     fn new(store: Store, options: Options, current: Current, stopped_here: bool) -> Self {
+        let newest = Newest {
+            version: current.version(),
+            waits: None,
+        };
         Self {
             store,
             options,
             current: watch::Sender::new(Arc::new(current)),
+            newest: Mutex::new(newest),
+            turn: Mutex::default(),
             status: watch::Sender::default(),
             refused_state: watch::Sender::default(),
             unsaved: Mutex::default(),
@@ -154,6 +179,7 @@ impl Shared {
             waiting: Mutex::default(),
             storage_problem: watch::Sender::default(),
             pages_problem: watch::Sender::default(),
+            deleting_problem: watch::Sender::default(),
             conditions: watch::Sender::default(),
             visits: Visits::default(),
             strangers: Strangers::default(),
@@ -174,6 +200,14 @@ impl Shared {
 
     fn waiting(&self) -> MutexGuard<'_, Waiting> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn newest(&self) -> MutexGuard<'_, Newest> {
+        self.newest.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn turn(&self) -> Turn<'_> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Keeps what a person did, and sends it as soon as there is a connection. Returns when it is
@@ -233,68 +267,96 @@ impl Shared {
         added.into_iter().map(|a| a.map(|_| ())).collect()
     }
 
-    /// Deletes what the server has now. When that was the last, nothing of it stays in the files.
-    pub(crate) fn forget_events(&self, up_to: u64) -> Result<()> {
-        self.store.delivered(up_to)?;
-        if self.store.held()? == 0 {
-            self.untidy.store(true, Ordering::Relaxed);
+    /// The next events for the server.
+    pub(crate) fn next_events(&self) -> Result<Vec<Event>> {
+        let before = self.store.unreadable();
+        let events = self.store.undelivered(MAX_EVENTS)?;
+        if self.store.unreadable() != before {
+            self.changed();
         }
-        Ok(())
+        Ok(events)
     }
 
-    /// Takes up a state if it is good. Returns what is wrong with it otherwise.
-    fn apply(
-        &self,
-        signed: &SignedState,
-        server: &VerifyingKey,
-        agent: Uuid,
-    ) -> Result<Option<String>> {
+    /// Deletes what the server has now. If that does not work yet, it is not sent again either.
+    pub(crate) fn delivered(&self, up_to: u64) {
+        self.deleted(&self.store.delivered(up_to));
+    }
+
+    fn deleted(&self, done: &Result<bool>) {
+        let what = "Results that SIPHON has cannot be deleted here yet";
+        if note(&self.deleting_problem, what, done) {
+            self.changed();
+        }
+        let is_last = || {
+            let held = self.store.held();
+            held.is_ok_and(|held| held == self.store.unreadable() as u64)
+        };
+        // When that was the last, nothing of it stays in the files.
+        if matches!(done, Ok(true)) && is_last() {
+            self.untidy.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Listens to a state from the server if it is good. Returns what is wrong with it otherwise.
+    /// What it stops is stopped when this returns, however long the rest takes: that is done by
+    /// [`Self::take_up`].
+    fn follow(&self, signed: SignedState, server: &VerifyingKey, agent: Uuid) -> Option<String> {
         let state = match signed.open(server, agent) {
             Ok(state) => state,
-            Err(e) => return Ok(Some(format!("{e}."))),
+            Err(e) => return Some(format!("{e}.")),
         };
-        let before = self.current();
-        let version = before.version();
-        if version == Some(state.version) {
-            return Ok(None);
-        }
-        if version.is_some_and(|v| v > state.version) {
-            return Ok(Some(
+        let mut newest = self.newest();
+        if newest.version.is_some_and(|v| v > state.version) {
+            return Some(
                 "The server sent instructions that are older than the ones this agent follows."
                     .into(),
-            ));
+            );
         }
-        let sites: Vec<Uuid> = state.sites.iter().map(|s| s.id).collect();
-        let (new, next) = (Current::new(state, &self.store, &before), signed.clone());
-        // First what matters most: nothing that is stopped is served, whatever fails later.
-        let mut unsaved = self.unsaved();
-        let newest = self.replace(new, |now, new| now < new);
-        if !newest {
-            // Another connection brought a later one meanwhile.
-            return Ok(None);
+        let current = self.current();
+        // The server says the same again after each new connection.
+        if current.version() == Some(state.version) {
+            return None;
         }
-        *unsaved = Some(next);
-        drop(unsaved);
-        self.save_state();
-        self.untidy.store(true, Ordering::Relaxed);
-        self.tidy();
-        self.forget_keys(&sites);
-        Ok(None)
+        self.current
+            .send_replace(Arc::new(current.held_back(&state)));
+        newest.version = Some(state.version);
+        newest.waits = Some((state, signed));
+        None
+    }
+
+    /// Does everything that the newest state needs, if nobody did that yet.
+    fn take_up(&self, turn: &Turn<'_>) {
+        loop {
+            let next = self.newest().waits.take();
+            let Some((state, signed)) = next else { return };
+            let (version, before) = (state.version, self.current());
+            if before.version() == Some(version) {
+                continue;
+            }
+            let new = Current::new(state, &self.store, &before);
+            let newest = self.newest();
+            if newest.version != Some(version) {
+                // A later one came meanwhile.
+                continue;
+            }
+            *self.unsaved() = Some(signed);
+            self.current.send_replace(Arc::new(new));
+            drop(newest);
+            self.save_state(turn);
+            self.untidy.store(true, Ordering::Relaxed);
+            self.tidy(turn);
+        }
     }
 
     /// Deletes what the state does not need any more, as soon as that is on the disk. What does
     /// not work now is done later.
-    fn tidy(&self) {
-        // As long as this is held, no other state comes.
-        let unsaved = self.unsaved();
+    fn tidy(&self, _: &Turn<'_>) {
         let current = self.current();
-        let Some(state) = current.state.as_ref().filter(|_| unsaved.is_none()) else {
-            return;
-        };
-        if !self.untidy.swap(false, Ordering::Relaxed) {
+        let Some(state) = &current.state else { return };
+        if self.unsaved().is_some() || !self.untidy.swap(false, Ordering::Relaxed) {
             return;
         }
-        if let Err(e) = self.store.tidy(state) {
+        if let Err(e) = self.store.tidy(state, &current.older()) {
             self.untidy.store(true, Ordering::Relaxed);
             tracing::error!("old pages cannot be deleted yet: {e:#}");
         }
@@ -304,32 +366,15 @@ impl Shared {
         self.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Goes on with `new` if the versions of what is there and of `new` allow it.
-    fn replace(
-        &self,
-        new: Current,
-        allowed: impl Fn(Option<Version>, Option<Version>) -> bool,
-    ) -> bool {
-        self.current.send_if_modified(|now| {
-            let replaces = allowed(now.version(), new.version());
-            if replaces {
-                *now = Arc::new(new);
-            }
-            replaces
-        })
-    }
-
     /// Writes the state that is followed to the disk, if it is not there. Until that works the
     /// server hears that nothing is confirmed: after a restart an older state would be back.
     /// Returns whether there is something new to tell.
-    fn save_state(&self) -> bool {
-        let mut unsaved = self.unsaved();
-        let Some(signed) = &*unsaved else {
-            return false;
-        };
-        let saved = self.store.set_state(signed);
+    fn save_state(&self, _: &Turn<'_>) -> bool {
+        let unsaved = self.unsaved().clone();
+        let Some(signed) = unsaved else { return false };
+        let saved = self.store.set_state(&signed, &self.current().older());
         if saved.is_ok() {
-            *unsaved = None;
+            *self.unsaved() = None;
         }
         note(
             &self.unsaved_problem,
@@ -338,15 +383,56 @@ impl Shared {
         )
     }
 
-    /// Throws away keys that are of no use any more. Nothing waits for that.
-    fn forget_keys(&self, sites: &[Uuid]) {
-        if let Err(e) = self.store.keep_keys_of(sites) {
-            tracing::error!("old keys cannot be deleted: {e:#}");
+    /// Does what did not work before, or what a connection that ended left behind.
+    fn catch_up(&self) {
+        self.deleted(&self.store.delete_confirmed());
+        // Whoever has it does this, too, and somebody who wants to stop everything does not wait.
+        let turn = match self.turn.try_lock() {
+            Ok(turn) => turn,
+            Err(TryLockError::Poisoned(turn)) => turn.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        self.take_up(&turn);
+        if self.save_state(&turn) {
+            self.changed();
         }
+        self.tidy(&turn);
+    }
+
+    /// Follows what somebody wants on this machine, and writes down how the agent is unless it `said`
+    /// that already. Returns what is written there now.
+    fn look_around(&self, said: Option<Status>) -> Result<Option<Status>> {
+        // First of all: on a full disk only reading works.
+        let stopped = self.store.stopped_here()?;
+        let changed = self.stopped_here.send_if_modified(|now| {
+            let changed = *now != stopped;
+            *now = stopped;
+            changed
+        });
+        if changed {
+            tracing::warn!(stopped, "changed on this machine");
+            self.changed();
+        }
+        self.catch_up();
+        let status = self.status();
+        if said.as_ref() == Some(&status) {
+            return Ok(said);
+        }
+        let text = serde_json::to_string(&status)?;
+        let told = self.store.set_status(&text);
+        if let Err(e) = &told {
+            tracing::error!("the status cannot be written down: {e:#}");
+        }
+        Ok(told.is_ok().then_some(status))
+    }
+
+    fn status(&self) -> Status {
+        self.status.borrow().clone()
     }
 
     /// Keeps content that was asked for, and uses it. Returns `false` when it cannot be stored.
     fn add_blob(&self, data: &[u8]) -> bool {
+        let _turn = self.turn();
         let before = self.current();
         let Some(state) = &before.state else {
             return true;
@@ -361,6 +447,11 @@ impl Shared {
         if stored.is_err() {
             return false;
         }
+        // A new state that came meanwhile looks for itself what is here.
+        let is_newest = |newest: &Newest| newest.version == before.version();
+        if !is_newest(&self.newest()) {
+            return true;
+        }
         let now = Current::new(state.clone(), &self.store, &before);
         let complete = |current: &Current| {
             let campaigns = state.campaigns.iter();
@@ -369,24 +460,45 @@ impl Shared {
                 + sites.filter(|s| current.has_neutral(s)).count()
         };
         let more = complete(&now) > complete(&before);
-        // Not if there is a new state meanwhile, which asks for what it needs.
-        if !self.replace(now, |now, new| now == new) {
+        let replaced = now.older().len() < before.older().len();
+        let newest = self.newest();
+        if !is_newest(&newest) {
+            return true;
+        }
+        self.current.send_replace(Arc::new(now));
+        drop(newest);
+        if replaced {
+            // Nobody needs the older content any more.
             self.untidy.store(true, Ordering::Relaxed);
-        } else if more {
+        }
+        if more {
             self.changed();
         }
         true
     }
 
     fn report(&self) -> Result<Report> {
-        let current = self.current();
+        let (current, confirmed) = {
+            let newest = self.newest();
+            let current = self.current();
+            let confirmed = newest.version == current.version() && self.unsaved().is_none();
+            (current, confirmed)
+        };
         let conditions = self.conditions.borrow().clone();
-        let unsaved = self.unsaved().is_some();
+        let unreadable = match self.store.unreadable() {
+            0 => None,
+            1 => Some("1 result".to_string()),
+            many => Some(format!("{many} results")),
+        };
+        let unreadable = unreadable.map(|results| {
+            format!("{results} cannot be read by this version of siphon-agent. Update it.")
+        });
         let problems = [
             &self.refused_state,
             &self.unsaved_problem,
             &self.storage_problem,
             &self.pages_problem,
+            &self.deleting_problem,
         ];
         let mut report = Report {
             started: Some(self.started),
@@ -395,12 +507,13 @@ impl Shared {
             problems: problems
                 .into_iter()
                 .filter_map(|p| p.borrow().clone())
+                .chain(unreadable)
                 .collect(),
             ports: conditions.ports,
             ..Report::default()
         };
         if let Some(state) = &current.state {
-            report.applied = (!unsaved).then_some(state.version);
+            report.applied = confirmed.then_some(state.version);
             let served = state.campaigns.iter().filter(|c| c.serve);
             let engagements: BTreeSet<Uuid> = served.map(|c| c.engagement).collect();
             report.may_serve = engagements.into_iter().collect();
@@ -448,11 +561,15 @@ impl Agent {
                 Err(e) => tracing::error!("the kept state cannot be used: {e}"),
             }
         }
+        let older = store.older().unwrap_or_else(|e| {
+            tracing::error!("the older pages cannot be used: {e:#}");
+            Vec::new()
+        });
         // It may have ended before it was done with that.
-        if let Some(Err(e)) = kept.as_ref().map(|state| store.tidy(state)) {
+        if let Some(Err(e)) = kept.as_ref().map(|state| store.tidy(state, &older)) {
             tracing::error!("old pages cannot be deleted yet: {e:#}");
         }
-        let mut current = Current::after(store.old_links()?);
+        let mut current = Current::after(store.old_links()?, &older, &store);
         if let Some(state) = kept {
             current = Current::new(state, &store, &current);
         }
@@ -472,7 +589,7 @@ impl Agent {
     }
 
     pub fn status(&self) -> Status {
-        self.shared.status.borrow().clone()
+        self.shared.status()
     }
 
     pub fn current(&self) -> Arc<Current> {
@@ -501,39 +618,9 @@ impl Agent {
 async fn look(shared: Arc<Shared>) {
     let mut said = None;
     loop {
-        let (status, before) = (shared.status.borrow().clone(), said.take());
-        let looker = shared.clone();
-        let done = blocking(move || {
-            // First what somebody wants: on a full disk only reading works.
-            let stopped = looker.store.stopped_here()?;
-            if looker.save_state() {
-                looker.changed();
-            }
-            looker.tidy();
-            if before.as_ref() == Some(&status) {
-                return Ok((stopped, before));
-            }
-            let text = serde_json::to_string(&status)?;
-            let told = looker.store.set_status(&text);
-            if let Err(e) = &told {
-                tracing::error!("the status cannot be written down: {e:#}");
-            }
-            Ok((stopped, told.is_ok().then_some(status)))
-        })
-        .await;
-        match done {
-            Ok((stopped, told)) => {
-                said = told;
-                let changed = shared.stopped_here.send_if_modified(|now| {
-                    let changed = *now != stopped;
-                    *now = stopped;
-                    changed
-                });
-                if changed {
-                    tracing::warn!(stopped, "changed on this machine");
-                    shared.changed();
-                }
-            }
+        let (looker, before) = (shared.clone(), said.take());
+        match blocking(move || looker.look_around(before)).await {
+            Ok(told) => said = told,
             Err(e) => tracing::error!("the agent's folder cannot be used: {e:#}"),
         }
         tokio::time::sleep(LOOK).await;
@@ -542,14 +629,25 @@ async fn look(shared: Arc<Shared>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
     use std::thread;
 
     use chrono::TimeDelta;
     use siphon_protocol::identity::SigningKey;
     use siphon_protocol::link::Token;
-    use siphon_protocol::state::{Blob, Campaign, Person, Site, WantedState};
+    use siphon_protocol::message::EventKind;
+    use siphon_protocol::state::{Blob, Campaign, Person, Site, Stage, Tls, WantedState};
 
     use super::*;
+
+    fn apply(shared: &Shared, signed: &SignedState, key: &SigningKey, agent: Uuid) {
+        assert_eq!(shared.follow(signed.clone(), &key.public(), agent), None);
+        shared.take_up(&shared.turn());
+    }
+
+    fn is_here(shared: &Shared, data: &[u8]) -> bool {
+        shared.store.blobs().unwrap().contains(&Digest::of(data))
+    }
 
     /// A connection can end while something it brought is still being worked on. What the next
     /// connection brings meanwhile must win, above all a stop.
@@ -596,19 +694,19 @@ mod tests {
             }
             state.sign(&server).unwrap()
         };
-        let apply = |signed: &SignedState| shared.apply(signed, &server.public(), agent).unwrap();
+        let apply = |signed: &SignedState| apply(&shared, signed, &server, agent);
         let version = || shared.current().state.as_ref().unwrap().version.counter;
         let begun = || thread::sleep(Duration::from_millis(30));
 
-        assert_eq!(apply(&state(1, true)), None);
+        apply(&state(1, true));
         thread::scope(|s| {
             let slow = s.spawn(|| assert!(shared.add_blob(&list)));
-            while !shared.store.has_blob(&Digest::of(&list)).unwrap() {
+            while !is_here(&shared, &list) {
                 thread::yield_now();
             }
             begun();
             assert!(!slow.is_finished(), "too fast to show anything");
-            assert_eq!(apply(&state(2, false)), None);
+            apply(&state(2, false));
         });
         assert_eq!(version(), 2, "late pages brought the old state back");
 
@@ -619,11 +717,178 @@ mod tests {
             let slow = s.spawn(move || apply(&old));
             begun();
             assert!(!slow.is_finished(), "too fast to show anything");
-            assert_eq!(apply(&state(4, false)), None);
+            apply(&state(4, false));
         });
         assert_eq!(version(), 4, "an older state replaced a newer one");
         let kept = shared.store.state().unwrap().unwrap();
         let kept = kept.open(&server.public(), agent).unwrap();
         assert_eq!(kept.version.counter, 4, "it would be back after a restart");
+    }
+
+    /// A site with a campaign that has one page.
+    fn served(page: &[u8], people: &[u8]) -> (Site, Campaign) {
+        let site = Site {
+            id: Uuid::new_v4(),
+            host: "portal.example.com".into(),
+            port: 8443,
+            tls: Some(Tls::Issued { chain: None }),
+            neutral: None,
+        };
+        let campaign = Campaign {
+            id: Uuid::new_v4(),
+            engagement: Uuid::new_v4(),
+            site: site.id,
+            public_key: siphon_protocol::seal::generate().1,
+            serve: true,
+            from: Utc::now(),
+            until: Utc::now() + TimeDelta::days(1),
+            stages: vec![stage(page)],
+            redirect: None,
+            close_links: false,
+            people: Blob::of(people),
+            visitors: None,
+        };
+        (site, campaign)
+    }
+
+    fn event() -> NewEvent {
+        NewEvent {
+            id: Uuid::new_v4(),
+            engagement: Uuid::new_v4(),
+            campaign: Uuid::new_v4(),
+            person: Uuid::new_v4(),
+            test: false,
+            kind: EventKind::Visited,
+            stage: Uuid::new_v4(),
+            at: Utc::now(),
+            sealed: vec![3; 60],
+            reaches: None,
+        }
+    }
+
+    fn stage(page: &[u8]) -> Stage {
+        Stage {
+            id: Uuid::new_v4(),
+            slug: "start".into(),
+            page: Blob::of(page),
+            again: None,
+            fields: vec![],
+            rules: vec![],
+        }
+    }
+
+    /// An agent that follows a state with these campaigns.
+    fn following(folder: &Path, all: Vec<(Site, Campaign)>) -> Shared {
+        let store = Store::open(folder).unwrap();
+        let shared = Shared::new(store, Options::default(), Current::default(), false);
+        let (server, agent) = (SigningKey::generate(), Uuid::new_v4());
+        let version = Version {
+            epoch: 1,
+            counter: 1,
+        };
+        let mut state = WantedState::empty(agent, version);
+        (state.sites, state.campaigns) = all.into_iter().unzip();
+        let signed = state.sign(&server).unwrap();
+        apply(&shared, &signed, &server, agent);
+        shared
+    }
+
+    /// The work of a connection that broke goes on beside that of the next one.
+    #[test]
+    fn pages_that_come_at_the_same_time_all_count() {
+        let folder = tempfile::tempdir().unwrap();
+        let person = || Person {
+            id: Uuid::new_v4(),
+            token: Token::random().hash(),
+            test: false,
+            values: Default::default(),
+        };
+        let many: Vec<Person> = (0..150_000).map(|_| person()).collect();
+        let (many, few) = (serde_json::to_vec(&many).unwrap(), b"[]".as_slice());
+        let all = [
+            served(b"one", few),
+            served(b"two", few),
+            served(b"three", &many),
+        ];
+        let ids = all.each_ref().map(|(_, c)| c.id);
+        let shared = following(folder.path(), all.into());
+        assert!(shared.add_blob(few) && shared.add_blob(&many));
+        assert_eq!(shared.current().missing().len(), 3);
+        thread::scope(|s| {
+            // Both read the long list, which takes a while.
+            s.spawn(|| assert!(shared.add_blob(b"three")));
+            while !is_here(&shared, b"three") {
+                thread::yield_now();
+            }
+            thread::sleep(Duration::from_millis(100));
+            s.spawn(|| assert!(shared.add_blob(b"two")));
+            while shared.current().content(ids[2]).is_none() {
+                thread::yield_now();
+            }
+            assert!(shared.add_blob(b"one"));
+        });
+        let current = shared.current();
+        let there = ids.map(|id| current.content(id).is_some());
+        assert_eq!((there, current.missing().len()), ([true; 3], 0));
+    }
+
+    #[test]
+    fn a_stop_on_this_machine_does_not_wait_for_the_disk() {
+        let folder = tempfile::tempdir().unwrap();
+        let shared = following(folder.path(), vec![served(b"page", b"[]")]);
+        shared.store.set_stopped_here(true).unwrap();
+        // The server has a result that is still to be deleted here, and another program is writing.
+        let other = rusqlite::Connection::open(folder.path().join("agent.db")).unwrap();
+        let refuse = "CREATE TRIGGER full BEFORE DELETE ON events \
+                      BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END";
+        other.execute_batch(refuse).unwrap();
+        shared.store.add_events(&[event()]).unwrap();
+        assert!(shared.store.delivered(1).is_err());
+        other
+            .execute_batch("DROP TRIGGER full; BEGIN IMMEDIATE")
+            .unwrap();
+        let stopped = || *shared.stopped_here.borrow();
+        thread::scope(|s| {
+            let looking = s.spawn(|| shared.look_around(None));
+            thread::sleep(Duration::from_millis(300));
+            assert!(!looking.is_finished(), "nothing had to wait");
+            let at_once = stopped();
+            other.execute_batch("ROLLBACK").unwrap();
+            looking.join().unwrap().unwrap();
+            assert!(at_once && stopped());
+        });
+    }
+
+    static READ: AtomicUsize = AtomicUsize::new(0);
+
+    fn count_reading(sql: &str) {
+        if sql.starts_with("SELECT data FROM blobs") {
+            READ.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn what_is_here_is_not_read_again_for_each_page() {
+        let folder = tempfile::tempdir().unwrap();
+        let (site, mut campaign) = served(b"page 0", b"[]");
+        let pages: Vec<String> = (0..20).map(|n| format!("page {n}")).collect();
+        campaign.stages = pages.iter().map(|p| stage(p.as_bytes())).collect();
+        let (site_id, id) = (site.id, campaign.id);
+        let shared = following(folder.path(), vec![(site, campaign)]);
+        let asks_for = || shared.current().requests().to_vec();
+        let first = asks_for();
+        assert_eq!((first.len(), first[0].0), (1, site_id));
+        shared.store.db().trace(Some(count_reading));
+        assert!(shared.add_blob(b"[]"));
+        for page in &pages {
+            assert!(shared.current().content(id).is_none());
+            assert!(shared.add_blob(page.as_bytes()));
+        }
+        shared.store.db().trace(None);
+        assert_eq!(shared.current().content(id).unwrap().stages.len(), 20);
+        let read = READ.load(Ordering::Relaxed);
+        assert!(read <= 21, "{read} times for 20 pages and a list");
+        // Each one would be signed anew.
+        assert_eq!(asks_for(), first);
     }
 }

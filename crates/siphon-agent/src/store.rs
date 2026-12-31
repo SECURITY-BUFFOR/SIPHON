@@ -1,26 +1,27 @@
 //! Everything the agent must still have after a crash, in one SQLite database.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
 use siphon_protocol::identity::{SigningKey, VerifyingKey};
 use siphon_protocol::link::TokenHash;
 use siphon_protocol::message::{Event, EventKind};
-use siphon_protocol::state::{Campaign, Digest, Person, SignedState, WantedState};
+use siphon_protocol::state::{Blob, Campaign, Digest, Person, SignedState, Stage, WantedState};
 use uuid::Uuid;
 
 const DATABASE: &str = "agent.db";
 const LOCK: &str = "running.lock";
 /// Rises when the tables change.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 const TABLES: &str = "
 CREATE TABLE identity (
     one        INTEGER PRIMARY KEY CHECK (one = 1),
@@ -86,6 +87,15 @@ CREATE TABLE old_links (
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// What version 3 adds to version 2.
+const OLDER: &str = "
+-- Campaigns that go on with older pages or people until the new ones are here, and with which.
+CREATE TABLE older (
+    campaign  BLOB PRIMARY KEY,
+    made_from TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+";
+
 /// The links of campaigns that are over, by site.
 pub type OldLinks = HashMap<Uuid, HashSet<TokenHash>>;
 
@@ -97,6 +107,16 @@ pub struct Reached {
     /// Whether they got to the end, then or before.
     pub finished: bool,
 }
+
+/// The pages and people that a campaign has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeFrom {
+    pub stages: Vec<Stage>,
+    pub people: Blob,
+}
+
+/// Campaigns that go on with something older than the state wants.
+pub type Older = Vec<(Uuid, MadeFrom)>;
 
 /// Who this agent is, and whom it obeys.
 #[derive(Debug)]
@@ -131,9 +151,21 @@ pub struct Store {
     db: Mutex<Connection>,
     /// The table `progress` by campaign and person: whoever opens a page does not wait for the disk.
     progress: RwLock<Progress>,
+    delivery: Mutex<Delivery>,
 }
 
 type Progress = HashMap<(Uuid, Uuid), Reached>;
+
+/// What the table `events` does not say by itself.
+#[derive(Default)]
+struct Delivery {
+    /// The server has everything up to this number.
+    confirmed: u64,
+    /// And up to this one it is deleted here.
+    deleted: u64,
+    /// Events that this program cannot read. They stay for one that can.
+    unreadable: BTreeSet<u64>,
+}
 
 /// While this exists, no other program runs an agent in the folder.
 pub struct RunLock(#[allow(dead_code)] File);
@@ -318,6 +350,13 @@ fn add_event(change: &Connection, new: &NewEvent) -> Result<u64> {
     Ok(event.number)
 }
 
+impl MadeFrom {
+    fn blobs(&self) -> impl Iterator<Item = Blob> + '_ {
+        let pages = self.stages.iter().flat_map(|s| [Some(s.page), s.again]);
+        pages.flatten().chain([self.people])
+    }
+}
+
 impl Store {
     pub fn open(folder: &Path) -> Result<Self> {
         private_folder(folder)?;
@@ -340,19 +379,36 @@ impl Store {
         if version < 1 {
             change.execute_batch(TABLES)?;
         }
-        if version < VERSION {
+        if version < 2 {
             change.execute_batch(CAMPAIGNS)?;
+        }
+        if version < 3 {
+            change.execute_batch(OLDER)?;
+        }
+        if version < VERSION {
             change.pragma_update(None, "user_version", VERSION)?;
         }
         change.commit()?;
-        let progress = RwLock::new(read_progress(&db)?);
-        let db = Mutex::new(db);
-        Ok(Self { db, progress })
+        Ok(Self {
+            progress: RwLock::new(read_progress(&db)?),
+            db: Mutex::new(db),
+            delivery: Mutex::default(),
+        })
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         // A transaction that a panic interrupted was rolled back.
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn progress(&self) -> RwLockWriteGuard<'_, Progress> {
+        self.progress
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn delivery(&self) -> MutexGuard<'_, Delivery> {
+        self.delivery.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     // ---- identity ----
@@ -390,12 +446,17 @@ impl Store {
     /// this only when nothing waits for the old one.
     pub fn set_identity(&self, new: &Identity) -> Result<()> {
         let old = self.identity()?;
+        let other = old.is_some_and(|old| old.server_key != new.server_key);
         let mut db = self.db();
         let change = db.transaction()?;
-        change.execute("DELETE FROM state", [])?;
-        if old.is_some_and(|old| old.server_key != new.server_key) {
-            change.execute("DELETE FROM events", [])?;
-            change.execute("DELETE FROM blobs", [])?;
+        change.execute_batch(
+            "DELETE FROM state; DELETE FROM older; UPDATE numbers SET status = '';",
+        )?;
+        if other {
+            change.execute_batch(
+                "DELETE FROM events; DELETE FROM blobs; DELETE FROM keys; DELETE FROM progress; \
+                 DELETE FROM ended; DELETE FROM old_links;",
+            )?;
         }
         change.execute(
             "INSERT OR REPLACE INTO identity (one, agent, server, server_key, key, pin) \
@@ -409,6 +470,9 @@ impl Store {
             ],
         )?;
         change.commit()?;
+        if other {
+            self.progress().clear();
+        }
         Ok(())
     }
 
@@ -429,8 +493,9 @@ impl Store {
         Ok(text.map(|t| serde_json::from_str(&t)).transpose()?)
     }
 
-    /// Notes also which campaigns are over with it, for [`Self::tidy`].
-    pub fn set_state(&self, state: &SignedState) -> Result<()> {
+    /// Notes also which campaigns are over with it, for [`Self::tidy`], and which ones have to go on
+    /// with something `older`, also after a restart.
+    pub fn set_state(&self, state: &SignedState, older: &Older) -> Result<()> {
         let mut db = self.db();
         let change = db.transaction()?;
         let before: Option<String> = change
@@ -453,14 +518,34 @@ impl Store {
             "INSERT OR REPLACE INTO state (one, signed) VALUES (1, ?1)",
             [serde_json::to_string(state)?],
         )?;
+        change.execute("DELETE FROM older", [])?;
+        for (campaign, made_from) in older {
+            change.execute(
+                "INSERT INTO older (campaign, made_from) VALUES (?1, ?2)",
+                params![campaign.as_bytes(), serde_json::to_string(made_from)?],
+            )?;
+        }
         change.commit()?;
         Ok(())
     }
 
-    /// Deletes everything that the state does not need any more: pages, people, and how far they
-    /// got. Of campaigns that are over only the hashes of their links stay, as long as the site is
-    /// there. Afterwards nothing of the rest is in the files.
-    pub fn tidy(&self, state: &WantedState) -> Result<()> {
+    /// See [`Self::set_state`].
+    pub fn older(&self) -> Result<Older> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT campaign, made_from FROM older")?;
+        let rows = query.query_map([], |r| Ok((uuid(r, 0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (campaign, made_from) = row?;
+            Ok((campaign, serde_json::from_str(&made_from)?))
+        })
+        .collect()
+    }
+
+    /// Deletes everything that neither the state needs any more nor campaigns that go on with
+    /// something `older`: pages, people, how far they got, and the keys of sites that are gone. Of
+    /// campaigns that are over only the hashes of their links stay, as long as the site is there.
+    /// Afterwards nothing of the rest is in the files.
+    pub fn tidy(&self, state: &WantedState, older: &Older) -> Result<()> {
         let mut db = self.db();
         let change = db.transaction()?;
         let ended: Vec<(Uuid, Uuid, [u8; 32])> = {
@@ -487,7 +572,9 @@ impl Store {
             }
         }
         change.execute("DELETE FROM ended", [])?;
-        let keep: HashSet<[u8; 32]> = state.blobs().map(|b| *b.sha256.as_bytes()).collect();
+        let blobs = older.iter().flat_map(|(_, made_from)| made_from.blobs());
+        let blobs = state.blobs().chain(blobs);
+        let keep: HashSet<[u8; 32]> = blobs.map(|b| *b.sha256.as_bytes()).collect();
         delete_others(&change, "blobs", "sha256", |key| {
             <[u8; 32]>::try_from(key).is_ok_and(|key| keep.contains(&key))
         })?;
@@ -495,16 +582,17 @@ impl Store {
         delete_others(&change, "progress", "campaign", |key| {
             state.campaigns.iter().any(|c| is(&c.id, key))
         })?;
-        delete_others(&change, "old_links", "site", |key| {
-            state.sites.iter().any(|s| is(&s.id, key))
+        delete_others(&change, "older", "campaign", |key| {
+            older.iter().any(|(campaign, _)| is(campaign, key))
         })?;
+        for table in ["old_links", "keys"] {
+            delete_others(&change, table, "site", |key| {
+                state.sites.iter().any(|s| is(&s.id, key))
+            })?;
+        }
         change.commit()?;
-        let mut progress = self
-            .progress
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        progress.retain(|(campaign, _), _| state.campaigns.iter().any(|c| c.id == *campaign));
-        drop(progress);
+        self.progress()
+            .retain(|(campaign, _), _| state.campaigns.iter().any(|c| c.id == *campaign));
         // Until then the old pages of the database are still in its main file.
         let busy: bool = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
             r.get::<_, bool>(0)
@@ -530,7 +618,7 @@ impl Store {
         Ok(links)
     }
 
-    /// Damaged content is deleted, so the agent asks the server for it again.
+    /// `None` when it is not here, or damaged. Then the agent has to ask the server for it.
     pub fn blob(&self, digest: &Digest) -> Result<Option<Vec<u8>>> {
         let key = [digest.as_bytes()];
         let db = self.db();
@@ -541,23 +629,23 @@ impl Store {
             .optional()?;
         if data.as_ref().is_some_and(|d| Digest::of(d) != *digest) {
             tracing::error!("something in the agent's folder is damaged and is fetched again");
-            db.execute("DELETE FROM blobs WHERE sha256 = ?1", key)?;
             return Ok(None);
         }
         Ok(data)
     }
 
-    pub fn has_blob(&self, digest: &Digest) -> Result<bool> {
-        Ok(self.db().query_row(
-            "SELECT EXISTS (SELECT 1 FROM blobs WHERE sha256 = ?1)",
-            [digest.as_bytes()],
-            |r| r.get(0),
-        )?)
+    /// The names of all content that is here.
+    pub fn blobs(&self) -> Result<HashSet<Digest>> {
+        let db = self.db();
+        let mut query = db.prepare_cached("SELECT sha256 FROM blobs")?;
+        let rows = query.query_map([], |r| r.get(0).map(Digest::from_bytes))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Also in the place of something damaged.
     pub fn add_blob(&self, data: &[u8]) -> Result<()> {
         self.db().execute(
-            "INSERT OR IGNORE INTO blobs (sha256, data) VALUES (?1, ?2)",
+            "INSERT OR REPLACE INTO blobs (sha256, data) VALUES (?1, ?2)",
             params![Digest::of(data).as_bytes(), data],
         )?;
         Ok(())
@@ -594,22 +682,6 @@ impl Store {
         Ok(kept)
     }
 
-    /// Throws away the keys of sites that are not served from here any more.
-    pub fn keep_keys_of(&self, sites: &[Uuid]) -> Result<()> {
-        let mut db = self.db();
-        let change = db.transaction()?;
-        let all: Vec<Uuid> = {
-            let mut query = change.prepare("SELECT site FROM keys")?;
-            let rows = query.query_map([], |r| uuid(r, 0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        for gone in all.iter().filter(|site| !sites.contains(site)) {
-            change.execute("DELETE FROM keys WHERE site = ?1", [gone.as_bytes()])?;
-        }
-        change.commit()?;
-        Ok(())
-    }
-
     // ---- events ----
 
     /// Where the last form of a person led them, if they sent one.
@@ -633,10 +705,7 @@ impl Store {
             Ok(done) => done,
             Err(e) => return all.iter().map(|_| Err(anyhow!("{e:#}"))).collect(),
         };
-        let mut progress = self
-            .progress
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut progress = self.progress();
         let kept = all.iter().zip(&done).filter(|(_, done)| done.is_ok());
         for event in kept.flat_map(|(events, _)| events) {
             let Some(to) = event.reaches else { continue };
@@ -649,28 +718,49 @@ impl Store {
         done
     }
 
-    /// The first events that the server has not confirmed, at most `limit`.
+    /// The first events that the server has not confirmed, at most `limit`. Those that this program
+    /// cannot read are left out.
     pub fn undelivered(&self, limit: usize) -> Result<Vec<Event>> {
+        let confirmed = signed(self.delivery().confirmed)?;
         let db = self.db();
-        let mut query =
-            db.prepare_cached("SELECT number, event FROM events ORDER BY number LIMIT ?1")?;
-        let rows = query.query_map([i64::try_from(limit)?], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-        })?;
-        rows.map(|row| {
-            let (number, text) = row?;
-            let mut event: Event = serde_json::from_str(&text)?;
-            event.number = unsigned(number);
-            Ok(event)
-        })
-        .collect()
+        let mut query = db
+            .prepare_cached("SELECT number, event FROM events WHERE number > ?1 ORDER BY number")?;
+        let mut rows = query.query([confirmed])?;
+        let mut events = Vec::new();
+        while events.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let number = unsigned(row.get(0)?);
+            let text = row.get_ref(1)?.as_bytes()?;
+            match serde_json::from_slice::<Event>(text) {
+                Ok(event) => events.push(Event { number, ..event }),
+                Err(e) => {
+                    if self.delivery().unreadable.insert(number) {
+                        tracing::error!("result {number} cannot be read: {e}");
+                    }
+                }
+            }
+        }
+        Ok(events)
     }
 
     /// How many events the server has not confirmed.
     pub fn held(&self) -> Result<u64> {
-        let count = "SELECT count(*) FROM events";
-        let count: i64 = self.db().query_row(count, [], |r| r.get(0))?;
-        Ok(unsigned(count))
+        let (confirmed, kept) = {
+            let delivery = self.delivery();
+            let kept = delivery.unreadable.range(..=delivery.confirmed).count();
+            (delivery.confirmed, kept)
+        };
+        let count = "SELECT count(*) FROM events WHERE number > ?1";
+        let count: i64 = self
+            .db()
+            .query_row(count, [signed(confirmed)?], |r| r.get(0))?;
+        Ok(unsigned(count) + u64::try_from(kept)?)
+    }
+
+    /// How many of them this program cannot read.
+    pub fn unreadable(&self) -> usize {
+        self.delivery().unreadable.len()
     }
 
     pub fn last_number(&self) -> Result<u64> {
@@ -679,11 +769,32 @@ impl Store {
         Ok(unsigned(last))
     }
 
-    /// The server confirmed everything up to this number: from now on only the server has it.
-    pub fn delivered(&self, up_to: u64) -> Result<()> {
-        self.db()
-            .execute("DELETE FROM events WHERE number <= ?1", [signed(up_to)?])?;
-        Ok(())
+    /// The server confirmed everything up to this number: from now on only the server has it. Fails
+    /// when it cannot be deleted yet; it does not wait for the server any more in any case.
+    pub fn delivered(&self, up_to: u64) -> Result<bool> {
+        let mut delivery = self.delivery();
+        delivery.confirmed = delivery.confirmed.max(up_to);
+        drop(delivery);
+        self.delete_confirmed()
+    }
+
+    /// Returns whether there was something to delete.
+    pub fn delete_confirmed(&self) -> Result<bool> {
+        let (up_to, kept) = {
+            let delivery = self.delivery();
+            if delivery.deleted >= delivery.confirmed {
+                return Ok(false);
+            }
+            let kept = serde_json::to_string(&delivery.unreadable)?;
+            (delivery.confirmed, kept)
+        };
+        self.db().execute(
+            "DELETE FROM events WHERE number <= ?1 \
+             AND number NOT IN (SELECT value FROM json_each(?2))",
+            params![signed(up_to)?, kept],
+        )?;
+        self.delivery().deleted = up_to;
+        Ok(true)
     }
 
     // ---- this machine ----
@@ -727,7 +838,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use siphon_protocol::link::Token;
-    use siphon_protocol::state::{Blob, Site, Stage, Version};
+    use siphon_protocol::state::{Site, Version};
 
     use super::*;
 
@@ -915,8 +1026,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path()).unwrap();
         let (mut state, [ended, goes_on]) = state(&store);
-        store.set_state(&signed(&state)).unwrap();
-        store.tidy(&state).unwrap();
+        store.set_state(&signed(&state), &vec![]).unwrap();
+        store.tidy(&state, &vec![]).unwrap();
         assert_eq!(store.old_links().unwrap(), OldLinks::new());
         let [first, second] = [0, 1].map(|n| state.campaigns[n].id);
         let person = Uuid::new_v4();
@@ -933,11 +1044,11 @@ mod tests {
         store.delivered(2).unwrap();
 
         state.campaigns.remove(0);
-        store.set_state(&signed(&state)).unwrap();
+        store.set_state(&signed(&state), &vec![]).unwrap();
         // The program can end here, before it has tidied up.
         drop(store);
         let store = Store::open(folder.path()).unwrap();
-        store.tidy(&state).unwrap();
+        store.tidy(&state, &vec![]).unwrap();
         let site = state.sites[0].id;
         assert_eq!(store.old_links().unwrap(), [(site, [ended].into())].into());
         assert_eq!(store.reached(first, person), None);
@@ -947,12 +1058,12 @@ mod tests {
 
         // When the site is gone, nobody can open its links.
         state.campaigns.clear();
-        store.set_state(&signed(&state)).unwrap();
-        store.tidy(&state).unwrap();
+        store.set_state(&signed(&state), &vec![]).unwrap();
+        store.tidy(&state, &vec![]).unwrap();
         let both: HashSet<TokenHash> = [ended, goes_on].into();
         assert_eq!(store.old_links().unwrap(), [(site, both)].into());
         state.sites.clear();
-        store.tidy(&state).unwrap();
+        store.tidy(&state, &vec![]).unwrap();
         assert_eq!(store.old_links().unwrap(), OldLinks::new());
         assert!(!holds(folder.path(), "Rapunzel") && !holds(folder.path(), PAGE));
     }
@@ -1019,27 +1130,98 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_of_the_version_before_is_taken_over() {
+    fn a_folder_of_a_version_before_is_taken_over() {
+        for (version, tables) in [(1, vec![TABLES]), (2, vec![TABLES, CAMPAIGNS])] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(DATABASE);
+            let db = Connection::open(&path).unwrap();
+            for part in tables {
+                db.execute_batch(part).unwrap();
+            }
+            db.pragma_update(None, "user_version", version).unwrap();
+            let ids = [(); 3].map(|()| Uuid::new_v4());
+            db.execute(
+                "INSERT INTO progress (campaign, person, stage) VALUES (?1, ?2, ?3)",
+                ids.map(Uuid::into_bytes),
+            )
+            .unwrap();
+            drop(db);
+            for _ in 0..2 {
+                let store = Store::open(folder.path()).unwrap();
+                let expected = Reached {
+                    stage: ids[2],
+                    finished: false,
+                };
+                assert_eq!(store.reached(ids[0], ids[1]), Some(expected));
+                assert_eq!(store.old_links().unwrap(), OldLinks::new());
+                assert_eq!(store.older().unwrap(), vec![]);
+            }
+        }
+    }
+
+    #[test]
+    fn another_server_finds_nothing_of_the_one_before() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join(DATABASE);
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch(TABLES).unwrap();
-        db.pragma_update(None, "user_version", 1).unwrap();
-        let ids = [(); 3].map(|()| Uuid::new_v4());
-        db.execute(
-            "INSERT INTO progress (campaign, person, stage) VALUES (?1, ?2, ?3)",
-            ids.map(Uuid::into_bytes),
-        )
-        .unwrap();
-        drop(db);
-        for _ in 0..2 {
-            let store = Store::open(folder.path()).unwrap();
-            let expected = Reached {
-                stage: ids[2],
-                finished: false,
+        let store = Store::open(folder.path()).unwrap();
+        let identity = || Identity {
+            agent: Uuid::new_v4(),
+            server: "https://siphon.example.com".into(),
+            server_key: SigningKey::generate().public(),
+            key: SigningKey::generate(),
+            pin: None,
+        };
+        let first = identity();
+        store.set_identity(&first).unwrap();
+        let (mut state, _) = state(&store);
+        store.set_state(&signed(&state), &vec![]).unwrap();
+        store.keep_key(state.sites[0].id, "PRIVATE KEY").unwrap();
+        let mut event = event();
+        event.reaches = Some(Reached {
+            stage: Uuid::new_v4(),
+            finished: true,
+        });
+        store.add_events(&[event.clone()]).unwrap();
+        store
+            .set_status(r#"{"problem":"Rumpelstiltskin"}"#)
+            .unwrap();
+        // One campaign ended and is tidied up, the other only ended.
+        for tidied in [true, false] {
+            state.campaigns.pop();
+            store.set_state(&signed(&state), &vec![]).unwrap();
+            if tidied {
+                store.tidy(&state, &vec![]).unwrap();
+            }
+        }
+        let filled = || -> Vec<&str> {
+            let tables = [
+                "state",
+                "blobs",
+                "keys",
+                "progress",
+                "ended",
+                "old_links",
+                "events",
+            ];
+            let has = |table: &&str| -> bool {
+                let any = format!("SELECT EXISTS (SELECT 1 FROM {table})");
+                store.db().query_row(&any, [], |r| r.get(0)).unwrap()
             };
-            assert_eq!(store.reached(ids[0], ids[1]), Some(expected));
-            assert_eq!(store.old_links().unwrap(), OldLinks::new());
+            tables.into_iter().filter(has).collect()
+        };
+        assert_eq!(filled().len(), 6, "{:?}", filled());
+
+        // The same server under another name still needs most of it.
+        let mut again = identity();
+        again.server_key = first.server_key;
+        store.set_identity(&again).unwrap();
+        assert!(filled().contains(&"keys") && filled().contains(&"events"));
+
+        store.set_identity(&identity()).unwrap();
+        assert_eq!(filled(), [""; 0]);
+        assert_eq!(store.reached(event.campaign, event.person), None);
+        drop(store);
+        for what in ["PRIVATE KEY", "Rumpelstiltskin", "Rapunzel"] {
+            assert!(!holds(folder.path(), what), "{what}");
         }
     }
 }

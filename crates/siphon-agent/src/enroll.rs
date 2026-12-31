@@ -24,10 +24,10 @@ const TRIES: usize = 3;
 const PAUSE: Duration = Duration::from_secs(1);
 const ANSWER_MAX: usize = 64 * 1024;
 
-/// The address of a server in the form it is kept, without a slash at the end.
+/// The address of a server in the form it is kept: as browsers write it, without a slash at the end.
 pub fn server_url(text: &str) -> Result<String> {
-    server::read_url(text.trim())?;
-    Ok(text.trim().trim_end_matches('/').to_string())
+    let url = server::read_url(text.trim())?;
+    Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
 /// Makes this folder belong to a new agent of the server.
@@ -92,7 +92,8 @@ pub fn trust(folder: &Path, server: &str, pin: Option<&str>) -> Result<()> {
     }
     let store = Store::open(folder)?;
     let identity = store.expect_identity()?;
-    if identity.server != server {
+    // Older versions kept it as it was typed.
+    if server_url(&identity.server)? != server {
         bail!(
             "This machine is an agent of {}, not of {server}",
             identity.server

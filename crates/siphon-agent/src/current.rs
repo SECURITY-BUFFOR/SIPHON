@@ -1,6 +1,6 @@
 //! What the agent serves at the moment: the state it follows and the content for it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use siphon_protocol::state::{
 use siphon_protocol::visitors::Ranges;
 use uuid::Uuid;
 
-use crate::store::{OldLinks, Store};
+use crate::store::{MadeFrom, OldLinks, Older, Store};
 use crate::template::Template;
 use crate::tls;
 
@@ -31,6 +31,42 @@ pub struct Page {
     pub again: Option<Template>,
 }
 
+/// Pages and lists on the disk.
+struct Files<'a> {
+    store: &'a Store,
+    /// The names of those that can be used.
+    here: HashSet<Digest>,
+}
+
+impl<'a> Files<'a> {
+    fn of(store: &'a Store) -> Self {
+        let here = store.blobs().unwrap_or_else(|e| {
+            tracing::error!("the agent's folder cannot be read: {e:#}");
+            HashSet::new()
+        });
+        Self { store, here }
+    }
+
+    fn has(&self, blob: &Blob) -> bool {
+        self.here.contains(&blob.sha256)
+    }
+
+    /// `None` when it is not here. What turns out to be damaged is not here either.
+    fn read(&mut self, blob: &Blob) -> Option<Vec<u8>> {
+        if !self.has(blob) {
+            return None;
+        }
+        let data = self.store.blob(&blob.sha256).unwrap_or_else(|e| {
+            tracing::error!("the agent's folder cannot be read: {e:#}");
+            None
+        });
+        if data.is_none() {
+            self.here.remove(&blob.sha256);
+        }
+        data
+    }
+}
+
 /// The pages and people of a campaign.
 pub struct Content {
     pub stages: Vec<Page>,
@@ -44,34 +80,46 @@ impl Content {
         self.list == c.people && self.stages.iter().map(|p| &p.stage).eq(&c.stages)
     }
 
-    /// `None` when something is not there yet.
-    fn load(store: &Store, c: &Campaign) -> Result<Option<Self>> {
-        let mut stages = Vec::with_capacity(c.stages.len());
-        for stage in &c.stages {
-            let Some(page) = store.blob(&stage.page.sha256)? else {
+    fn made_from(&self) -> MadeFrom {
+        MadeFrom {
+            stages: self.stages.iter().map(|p| p.stage.clone()).collect(),
+            people: self.list,
+        }
+    }
+
+    /// `None` when something is not there yet. Then nothing of it is read: this is tried again with
+    /// everything that arrives.
+    fn load(files: &mut Files<'_>, stages: &[Stage], list: Blob) -> Result<Option<Self>> {
+        let pages = stages.iter().flat_map(|s| [Some(s.page), s.again]);
+        if !pages.flatten().chain([list]).all(|blob| files.has(&blob)) {
+            return Ok(None);
+        }
+        let mut ready = Vec::with_capacity(stages.len());
+        for stage in stages {
+            let Some(page) = files.read(&stage.page) else {
                 return Ok(None);
             };
             let again = match &stage.again {
-                Some(blob) => match store.blob(&blob.sha256)? {
+                Some(blob) => match files.read(blob) {
                     Some(page) => Some(Template::new(page)),
                     None => return Ok(None),
                 },
                 None => None,
             };
-            stages.push(Page {
+            ready.push(Page {
                 stage: stage.clone(),
                 page: Template::new(page),
                 again,
             });
         }
-        let Some(list) = store.blob(&c.people.sha256)? else {
+        let Some(people) = files.read(&list) else {
             return Ok(None);
         };
-        let people: Vec<Person> = serde_json::from_slice(&list)?;
+        let people: Vec<Person> = serde_json::from_slice(&people)?;
         Ok(Some(Self {
-            stages,
+            stages: ready,
             people: people.into_iter().map(|p| (p.token, p)).collect(),
-            list: c.people,
+            list,
         }))
     }
 }
@@ -94,11 +142,8 @@ struct ForStrangers {
 
 impl ForStrangers {
     /// `None` when something is not here yet, or when it goes elsewhere.
-    fn load(store: &Store, from: &Neutral) -> Result<Option<Self>> {
-        let Some(blob) = from.blob() else {
-            return Ok(None);
-        };
-        let Some(data) = store.blob(&blob.sha256)? else {
+    fn load(files: &mut Files<'_>, from: &Neutral) -> Result<Option<Self>> {
+        let Some(data) = from.blob().and_then(|blob| files.read(&blob)) else {
             return Ok(None);
         };
         let shown = match from {
@@ -123,7 +168,7 @@ impl ForStrangers {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Current {
     /// `None` until the server sent the first one.
     pub state: Option<WantedState>,
@@ -144,9 +189,24 @@ pub struct Current {
 }
 
 impl Current {
-    /// Before the first state, on a machine that served campaigns before.
-    pub fn after(old_links: OldLinks) -> Self {
+    /// Before the first state, on a machine that served campaigns before: some of them may still
+    /// need their `older` content.
+    pub fn after(old_links: OldLinks, older: &Older, store: &Store) -> Self {
+        let mut files = Files::of(store);
+        let mut contents = HashMap::new();
+        for (campaign, from) in older {
+            match Content::load(&mut files, &from.stages, from.people) {
+                Ok(Some(content)) => {
+                    contents.insert(*campaign, Arc::new(content));
+                }
+                Ok(None) => tracing::error!("the older content of campaign {campaign} is gone"),
+                Err(e) => {
+                    tracing::error!("the older content of campaign {campaign} is damaged: {e:#}");
+                }
+            }
+        }
         Self {
+            contents,
             old_links: Arc::new(old_links),
             ..Self::default()
         }
@@ -175,6 +235,7 @@ impl Current {
     /// Takes up a state. What it stops is stopped, even if content for something else is not here
     /// yet. Until changed pages have arrived, a campaign goes on with those it had (`before`).
     pub fn new(state: WantedState, store: &Store, before: &Current) -> Self {
+        let mut files = Files::of(store);
         let mut contents = HashMap::new();
         for c in &state.campaigns {
             let old = before.contents.get(&c.id);
@@ -182,69 +243,89 @@ impl Current {
                 contents.insert(c.id, same.clone());
                 continue;
             }
-            match Content::load(store, c) {
-                Ok(Some(new)) => {
-                    contents.insert(c.id, Arc::new(new));
-                    continue;
-                }
-                Ok(None) => {}
-                Err(e) => tracing::error!("the content of campaign {} is damaged: {e:#}", c.id),
-            }
-            if let Some(old) = old {
-                contents.insert(c.id, old.clone());
+            let new = Content::load(&mut files, &c.stages, c.people).unwrap_or_else(|e| {
+                tracing::error!("the content of campaign {} is damaged: {e:#}", c.id);
+                None
+            });
+            if let Some(content) = new.map(Arc::new).or_else(|| old.cloned()) {
+                contents.insert(c.id, content);
             }
         }
-        let neutral = state.sites.iter().filter_map(|site| {
-            let wanted = site.neutral.as_ref().filter(|n| n.blob().is_some())?;
+        let mut neutral = HashMap::new();
+        for site in &state.sites {
+            let Some(wanted) = site.neutral.as_ref().filter(|n| n.blob().is_some()) else {
+                continue;
+            };
             let old = before.neutral.get(&site.id);
             if let Some(same) = old.filter(|old| old.from == *wanted) {
-                return Some((site.id, same.clone()));
+                neutral.insert(site.id, same.clone());
+                continue;
             }
-            let new = ForStrangers::load(store, wanted).unwrap_or_else(|e| {
+            let new = ForStrangers::load(&mut files, wanted).unwrap_or_else(|e| {
                 tracing::error!("what strangers get at {} is damaged: {e:#}", site.host);
                 None
             });
-            Some((site.id, new.map(Arc::new).or_else(|| old.cloned())?))
-        });
-        // An older list is no help here: it could let somebody in whom the new one keeps out.
-        let lists = state.campaigns.iter().filter_map(|c| c.visitors);
-        let visitors = lists.filter_map(|list| {
-            if let Some(same) = before.visitors.get(&list.sha256) {
-                return Some((list.sha256, same.clone()));
-            }
-            let data = store.blob(&list.sha256).unwrap_or_else(|e| {
-                tracing::error!("the list of allowed visitors cannot be read: {e:#}");
-                None
-            })?;
-            let ranges = Ranges::from_bytes(&data);
-            if ranges.is_none() {
-                tracing::error!("the list of allowed visitors is damaged, so nobody gets in");
-            }
-            Some((list.sha256, Arc::new(ranges?)))
-        });
-        let (neutral, visitors) = (neutral.collect(), visitors.collect());
-        // Only now: what turned out to be damaged is missing, too.
-        let mut missing = BTreeSet::new();
-        for blob in state.blobs() {
-            let here = store.has_blob(&blob.sha256).unwrap_or_else(|e| {
-                tracing::error!("the agent's folder cannot be read: {e:#}");
-                false
-            });
-            if !here {
-                missing.insert(blob.sha256);
+            if let Some(shown) = new.map(Arc::new).or_else(|| old.cloned()) {
+                neutral.insert(site.id, shown);
             }
         }
+        // An older list is no help here: it could let somebody in whom the new one keeps out.
+        let mut visitors = HashMap::new();
+        for list in state.campaigns.iter().filter_map(|c| c.visitors) {
+            if let Some(same) = before.visitors.get(&list.sha256) {
+                visitors.insert(list.sha256, same.clone());
+            } else if let Some(data) = files.read(&list) {
+                match Ranges::from_bytes(&data) {
+                    Some(ranges) => {
+                        visitors.insert(list.sha256, Arc::new(ranges));
+                    }
+                    None => tracing::error!(
+                        "the list of allowed visitors is damaged, so nobody gets in"
+                    ),
+                }
+            }
+        }
+        // Only now: what turned out to be damaged is missing, too.
+        let missing = state.blobs().filter(|blob| !files.has(blob));
         let mut now = Self {
+            missing: missing.map(|blob| blob.sha256).collect(),
             neutral,
             visitors,
             contents,
-            missing,
             old_links: before.old_links(&state),
             ..Self::default()
         };
-        now.read_certificates(&state, store);
+        now.read_certificates(&state, store, before);
         now.state = Some(state);
         now
+    }
+
+    /// What counts until everything for the state `next` is done: the same, but nothing that it
+    /// stops, and nobody whom it keeps out. This needs nothing from the disk.
+    pub fn held_back(&self, next: &WantedState) -> Self {
+        let mut now = self.clone();
+        for c in now.state.iter_mut().flat_map(|s| &mut s.campaigns) {
+            match next.campaigns.iter().find(|n| n.id == c.id) {
+                Some(next) => {
+                    c.serve &= next.serve;
+                    c.from = c.from.max(next.from);
+                    c.until = c.until.min(next.until);
+                    c.visitors = next.visitors;
+                }
+                None => c.serve = false,
+            }
+        }
+        now
+    }
+
+    /// The campaigns that go on with older content, because the new one is not here yet.
+    pub fn older(&self) -> Older {
+        let campaigns = self.state.iter().flat_map(|s| &s.campaigns);
+        let older = campaigns.filter_map(|c| {
+            let content = self.contents.get(&c.id)?;
+            (!content.is_for(c)).then(|| (c.id, content.made_from()))
+        });
+        older.collect()
     }
 
     pub fn version(&self) -> Option<Version> {
@@ -253,9 +334,12 @@ impl Current {
 
     /// Makes every certificate ready for its port, and notes what has to be asked for. A site
     /// whose certificate is missing or does not fit its key answers nothing until it is there.
-    fn read_certificates(&mut self, state: &WantedState, store: &Store) {
+    fn read_certificates(&mut self, state: &WantedState, store: &Store, before: &Current) {
         for site in &state.sites {
             let Some(kind) = &site.tls else { continue };
+            if self.takes_over(site, before) {
+                continue;
+            }
             let ready = match kind {
                 Tls::Own { chain, key } => tls::read(chain, key),
                 Tls::Issued { chain } => match self.issued(site, chain.as_deref(), store) {
@@ -273,6 +357,25 @@ impl Current {
                 }
             }
         }
+    }
+
+    /// Keeps the certificate of a site, or the question for one, if nothing about it changed.
+    fn takes_over(&mut self, site: &Site, before: &Current) -> bool {
+        let mut sites = before.state.iter().flat_map(|s| &s.sites);
+        if !sites.any(|s| (s.id, &s.host, &s.tls) == (site.id, &site.host, &site.tls)) {
+            return false;
+        }
+        if let Some(same) = before.certificates.get(&site.id) {
+            self.certificates.insert(site.id, same.clone());
+            return true;
+        }
+        let asked = before.requests.iter().find(|(id, _)| *id == site.id);
+        let (Some(request), Some(problem)) = (asked, before.problems.get(&site.id)) else {
+            return false;
+        };
+        self.requests.push(request.clone());
+        self.problems.insert(site.id, problem.clone());
+        true
     }
 
     /// A certificate from SIPHON for the key this machine made. Asks for one when it is not here

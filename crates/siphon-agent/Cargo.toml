@@ -21,14 +21,14 @@ http.workspace = true
 form_urlencoded.workspace = true
 http-body = "1"
 http-body-util.workspace = true
-hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
+hyper = { version = "1.12", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 multer = "3"
 rand.workspace = true
 rcgen.workspace = true
 # The newest version whose SQLite the server's database library accepts beside it.
 rusqlite = { version = "0.32", features = ["bundled"] }
-rustix = { version = "1", features = ["process", "thread"] }
+rustix = { version = "1", features = ["net", "process", "thread"] }
 rustls.workspace = true
 rustls-native-certs = "0.8"
 serde.workspace = true
@@ -52,6 +52,8 @@ axum.workspace = true
 cookie.workspace = true
 flate2.workspace = true
 reqwest = { workspace = true, features = ["http2"] }
+# Tests see which questions the agent asks its database.
+rusqlite = { version = "0.32", features = ["trace"] }
 siphon-config.workspace = true
 siphon-core.workspace = true
 siphon-crypto.workspace = true

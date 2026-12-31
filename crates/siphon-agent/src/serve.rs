@@ -11,10 +11,11 @@ use std::time::Duration;
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use rustix::net::sockopt::set_ipv6_v6only;
 use siphon_protocol::message::PortReport;
 use siphon_protocol::state::Site;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -34,6 +35,8 @@ const LAST: Duration = Duration::from_secs(60);
 const MOMENT: Duration = Duration::from_secs(2);
 /// A port that could not be opened is tried again.
 const RETRY: Duration = Duration::from_secs(5);
+/// Largest beginning of a request, with its cookies. No browser sends this much.
+const HEADERS_MAX: usize = 32 * 1024;
 
 /// What does not work, by port and by site.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -173,10 +176,18 @@ impl Listeners {
     }
 }
 
+/// For IPv6 and IPv4 together, also where the system would keep them apart.
+fn listen_everywhere(port: u16) -> io::Result<TcpListener> {
+    let socket = TcpSocket::new_v6()?;
+    set_ipv6_v6only(&socket, false)?;
+    socket.set_reuseaddr(true)?;
+    socket.bind((Ipv6Addr::UNSPECIFIED, port).into())?;
+    socket.listen(QUEUE)
+}
+
 /// For IPv6 and IPv4, or for IPv4 alone where there is no IPv6.
 async fn listen(port: u16) -> io::Result<TcpListener> {
-    let everywhere = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
-    match TcpListener::bind(everywhere).await {
+    match listen_everywhere(port) {
         Err(e) if matches!(e.raw_os_error(), Some(NO_IPV6 | NO_ADDRESS)) => {
             TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await
         }
@@ -184,6 +195,8 @@ async fn listen(port: u16) -> io::Result<TcpListener> {
     }
 }
 
+/// How many connections the system keeps until the agent takes them.
+const QUEUE: u32 = 1024;
 /// `EAFNOSUPPORT` and `EADDRNOTAVAIL` on Linux.
 const NO_IPV6: i32 = 97;
 const NO_ADDRESS: i32 = 99;
@@ -329,6 +342,7 @@ impl Talk {
         let connection = http1::Builder::new()
             .timer(TokioTimer::new())
             .header_read_timeout(time)
+            .max_header_size(HEADERS_MAX)
             .serve_connection(TokioIo::new(stream), service);
         drive!(connection, seat, self.stop);
     }
