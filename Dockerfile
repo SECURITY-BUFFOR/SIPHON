@@ -16,7 +16,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY migrations ./migrations
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target,id=siphon-target \
+    --mount=type=cache,target=/src/target,id=siphon-target,sharing=locked \
     cargo build --release --locked -p siphon && cp target/release/siphon /usr/local/bin/siphon
 
 # ---------- Programs for agents ----------
@@ -34,7 +34,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY migrations ./migrations
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target,id=siphon-agent-target \
+    --mount=type=cache,target=/src/target,id=siphon-agent-target,sharing=locked \
     cargo zigbuild --release --locked -p siphon-agent \
         --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl \
     && mkdir /agents \
@@ -68,6 +68,8 @@ LABEL org.opencontainers.image.title="SIPHON" \
       org.opencontainers.image.version="${SIPHON_VERSION}" \
       org.opencontainers.image.source="https://github.com/SECURITY-BUFFOR/SIPHON" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
+# A new value gets the packages anew, such as OpenSSL with its fixes. Otherwise Docker keeps those of the first build.
+ARG SYSTEM_PACKAGES=
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates curl libssl3 tini \

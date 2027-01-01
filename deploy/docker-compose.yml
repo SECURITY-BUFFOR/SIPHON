@@ -17,11 +17,15 @@ services:
       interval: 2s
       timeout: 5s
       retries: 30
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
   siphon:
     image: ${SIPHON_IMAGE:-siphon:dev}
-    build: ..
+    build:
+      context: ..
+      args:
+        SYSTEM_PACKAGES: ${SYSTEM_PACKAGES:-}
     command: ["serve", "--migrate"]
     env_file: app.env
     volumes:
@@ -39,7 +43,8 @@ services:
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 60s
+      # A new version may have to change a large database first.
+      start_period: 10m
       start_interval: 1s
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

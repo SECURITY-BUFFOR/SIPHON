@@ -283,6 +283,108 @@ SH
   # as_git <folder> <arguments>
   as_git() { git -C "$1" -c user.name=Test -c user.email=test@siphon.test "${@:2}"; }
 
+  updates_nothing_without_a_backup() {
+    begin 1.1.0 installed
+    touch "$server/no-backup"
+    refused deploy/update.sh
+    says 'nothing was updated' '--no-backup'
+    if asked '^compose (pull|up)'; then fail "it went on without a backup"; fi
+  }
+  keeps_the_settings_when_there_is_no_such_image() {
+    begin 1.1.0 installed
+    touch "$server/no-image"
+    refused deploy/update.sh --image registry.test/siphon:1.2.0
+    says 'registry.test/siphon:1.2.0' 'nothing was updated'
+    grep -qx SIPHON_IMAGE=registry.test/siphon:1.1.0 "$dir/.env" || fail "the settings name an image that is not there"
+    begin 1.1.0 installed
+    echo 1.2.0 > "$server/next"
+    run deploy/update.sh --image registry.test/siphon:1.2.0 || fail "$said"
+    says 'Updated: siphon 1.2.0'
+    asked '^compose pull .*image=registry.test/siphon:1.2.0' > /dev/null || fail "it did not get the new image"
+    grep -qx SIPHON_IMAGE=registry.test/siphon:1.2.0 "$dir/.env" || fail "the settings name the old image"
+  }
+  says_when_the_version_is_the_same() {
+    begin 1.1.0 installed
+    run deploy/update.sh || fail "$said"
+    if grep -q Updated <<< "$said"; then fail "nothing was updated: $said"; fi
+    says 'still siphon 1.1.0' 'deploy/update.sh --image registry.test/siphon:'
+  }
+  gets_new_images_of_the_services_too() {
+    begin 1.1.0 installed
+    run deploy/update.sh
+    asked '^compose pull .*db' > /dev/null || fail "PostgreSQL stays as it is"
+    # From source: with new system packages every week.
+    begin 1.1.0 installed
+    sed -i /IMAGE/d "$dir/.env"
+    run deploy/update.sh
+    asked "^compose build --pull .*packages=$(date +%G-%V)" > /dev/null || fail "the packages in the image stay as they are"
+  }
+  says_how_to_go_back() {
+    begin 1.1.0 installed
+    touch "$server/no-start"
+    refused deploy/update.sh --image registry.test/siphon:1.2.0
+    says 'did not answer' 'docker compose down' 'docker volume rm siphon_db-data' '--image registry.test/siphon:1.1.0' \
+      'siphon restore --input /backups/siphon-1.siphonbak'
+    begin 1.1.0 installed
+    touch "$server/no-start"
+    refused deploy/update.sh --no-backup
+    if grep -q 'siphon restore' <<< "$said"; then fail "there is no backup to go back to: $said"; fi
+  }
+  # new_version <version>: the origin of this copy has it, with a new docker-compose.yml, and one more commit after it.
+  new_version() {
+    local origin="$work/origin-$number" ahead="$work/ahead-$number" what
+    as_git "$copy" init -q -b main
+    as_git "$copy" add .
+    as_git "$copy" commit -qm installed
+    git clone -q --bare "$copy" "$origin"
+    as_git "$copy" remote add origin "$origin"
+    as_git "$copy" fetch -q
+    as_git "$copy" branch -q --set-upstream-to origin/main
+    git clone -q "$origin" "$ahead"
+    for what in "of $1" "after $1"; do
+      echo "# $what" >> "$ahead/deploy/docker-compose.yml"
+      as_git "$ahead" commit -qam "$what"
+      [[ "$what" != of* ]] || as_git "$ahead" tag "v$1"
+    done
+    as_git "$ahead" push -q --tags origin main
+  }
+  gets_the_files_that_belong_to_the_image() {
+    begin 1.1.0 installed
+    new_version 1.2.0
+    run deploy/update.sh --image registry.test/siphon:1.2.0 || fail "$said"
+    [[ "$(tail -1 "$dir/docker-compose.yml")" == "# of 1.2.0" ]] || fail "docker-compose.yml is not of 1.2.0: $said"
+    # Changes of the administrator go before.
+    begin 1.1.0 installed
+    new_version 1.2.0
+    echo "# own" >> "$dir/docker-compose.yml"
+    run deploy/update.sh --image registry.test/siphon:1.2.0 || fail "it stopped because of changed files: $said"
+    says 'stay as they are'
+    # Without git, as in the archive of a release.
+    begin 1.1.0 installed
+    run deploy/update.sh --image ghcr.io/security-buffor/siphon:1.2.0 || fail "$said"
+    says 'releases/download/v1.2.0/siphon-1.2.0-deploy.tar.gz'
+  }
+  gets_the_source_only_from_its_own_repository() {
+    local around before
+    # SIPHON unpacked inside another repository, which has something new.
+    begin 1.1.0
+    new_version 1.2.0
+    around="$copy" before="$(git -C "$copy" rev-parse HEAD)"
+    begin 1.1.0 installed
+    sed -i /IMAGE/d "$dir/.env"
+    mv "$copy" "$around/inside"
+    copy="$around/inside" run deploy/update.sh || fail "$said"
+    [[ "$(git -C "$around" rev-parse HEAD)" == "$before" ]] || fail "it updated the repository around it"
+    says 'as it is here'
+    # A branch without a place for new versions.
+    begin 1.1.0 installed
+    sed -i /IMAGE/d "$dir/.env"
+    as_git "$copy" init -q -b main
+    as_git "$copy" add .
+    as_git "$copy" commit -qm installed
+    run deploy/update.sh || fail "$said"
+    says 'as it is here'
+  }
   # Installs without asking.
   installs() { run deploy/install.sh --host siphon.test --port 127.0.0.1:18102 "$@"; }
   refuses_a_database_of_somebody_else() {
@@ -361,7 +463,10 @@ SH
   }
 
   local check
-  for check in refuses_a_database_of_somebody_else takes_only_a_name explains_the_settings_that_people_change \
+  for check in updates_nothing_without_a_backup keeps_the_settings_when_there_is_no_such_image \
+    says_when_the_version_is_the_same gets_new_images_of_the_services_too says_how_to_go_back \
+    gets_the_files_that_belong_to_the_image gets_the_source_only_from_its_own_repository \
+    refuses_a_database_of_somebody_else takes_only_a_name explains_the_settings_that_people_change \
     installs_the_image_of_its_archive says_that_an_expired_certificate_is_an_example keeps_secrets_out_of_git; do
     step "It ${check//_/ }"
     $check
