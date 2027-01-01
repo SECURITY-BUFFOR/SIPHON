@@ -101,7 +101,7 @@ with an HTTPS proxy in front. The
 [installation guide](https://siphon.securitybuffor.com/docs/setup/installation/) explains certificates, your own reverse proxy,
 updates and backups.
 
-Administrators see an alert when a new version is out. `deploy/update.sh` makes a backup and installs it.
+Administrators see an alert when a new version is out, with the command that installs it. It makes a backup first.
 [CHANGELOG.md](CHANGELOG.md) says what is new.
 
 ## How it works
