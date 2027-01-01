@@ -23,6 +23,7 @@ opened it, so such a campaign does not start with them. See
   also bring a file that you made yourself.
 - Who scanned a code and who opened or used an attachment stands in the results, in Excel and CSV files, and in AXIOM, with a
   finding of its own. Files that mail servers and security programs open are left out.
+- **About**, at the bottom of the navigation, leads to the documentation and to who made SIPHON.
 - SIPHON says before the start when a rule about networks or countries would keep out phones that scan a QR code.
 
 ### Changed

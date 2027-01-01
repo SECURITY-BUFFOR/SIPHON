@@ -52,6 +52,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/admin/axiom', name: 'axiom', component: () => import('@/pages/admin/Axiom.vue') },
   { path: '/admin/backup', name: 'backup', component: () => import('@/pages/admin/Backup.vue') },
   { path: '/admin/tasks', name: 'tasks', component: () => import('@/pages/admin/Tasks.vue') },
+  { path: '/about', name: 'about', component: () => import('@/pages/About.vue') },
   { path: '/:pathMatch(.*)*', name: 'notfound', component: () => import('@/pages/NotFound.vue'), meta: { public: true } },
 ];
 

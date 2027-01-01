@@ -12,6 +12,17 @@ test('administration appears only in administrator mode', async ({ page }) => {
   await expect(nav.getByRole('link', { name: 'Users' })).toBeVisible();
 });
 
+test('everybody finds the documentation and who made SIPHON', async ({ page }) => {
+  await login(page);
+  await page.getByRole('navigation').getByRole('link', { name: 'About', exact: true }).click();
+  await expect(page).toHaveURL(/\/about$/);
+  await expect(page.getByRole('heading', { name: 'About SIPHON' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Documentation' })).toHaveAttribute('href', 'https://siphon.securitybuffor.com/docs/');
+  await expect(page.getByRole('link', { name: 'SECURITY-BUFFOR' })).toHaveAttribute('href', 'https://securitybuffor.com/');
+  await expect(page.getByRole('link', { name: 'About the creator' })).toHaveAttribute('href', 'https://securitybuffor.com/about/');
+  await checkPhone(page);
+});
+
 test('an administrator creates a user who can sign in', async ({ page, newPage }) => {
   await login(page);
   await enableAdmin(page);
