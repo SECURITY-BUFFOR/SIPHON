@@ -67,7 +67,11 @@ async fn told(c: &mut Client) -> Option<Value> {
 #[tokio::test]
 async fn administrators_are_told_until_the_server_is_updated() {
     let (source, url) = Source::start("99.10.0").await;
-    let app = TestApp::with(|s| s.update_check_url = Some(url)).await;
+    let app = TestApp::with(|s| {
+        s.update_check_url = Some(url);
+        s.image = Some(format!("registry.test/siphon:{OWN}"));
+    })
+    .await;
     let (name, password) = app.user(true).await;
     let mut admin = app.sign_in(&name, &password).await;
     assert_eq!(told(&mut admin).await, Some(Value::Null), "not asked yet");
@@ -75,10 +79,11 @@ async fn administrators_are_told_until_the_server_is_updated() {
     let summary = run_task(&app.ctx, "check_updates").await.unwrap();
     assert_eq!(summary, format!("99.10.0 is out, this is {OWN}"));
     // Administrator mode is off here.
-    assert_eq!(
-        told(&mut admin).await,
-        Some(json!({"version": "99.10.0", "running": OWN}))
-    );
+    let update = json!({
+        "version": "99.10.0", "running": OWN,
+        "command": "deploy/update.sh --image registry.test/siphon:99.10.0",
+    });
+    assert_eq!(told(&mut admin).await, Some(update));
     // Nobody else learns that this server is old.
     let (name, password) = app.user(false).await;
     assert_eq!(told(&mut app.sign_in(&name, &password).await).await, None);

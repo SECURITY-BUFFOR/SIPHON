@@ -2,11 +2,13 @@ import type { Page } from '@playwright/test';
 import { checkPhone, enableAdmin, expect, login, test } from './helpers';
 import { LOGIN, part, world } from './editing';
 
+const command = (version: string) => `deploy/update.sh --image ghcr.io/security-buffor/siphon:${version}`;
+
 /** From now on the server says that this version is out; without one it says that there is none. */
 async function newest(page: Page, version: () => string | null) {
   await page.route('**/api/public/utils/settings', async (route) => {
     const response = await route.fetch();
-    const update = version() && { version: version(), running: '0.9.1' };
+    const update = version() && { version: version(), running: '0.9.1', command: command(version()!) };
     await route.fulfill({ response, json: { ...(await response.json()), update } });
   });
 }
@@ -36,7 +38,7 @@ test('an administrator is told what to run when a new version is out', async ({ 
   let version = '99.0.0';
   await newest(page, () => version);
   await page.reload();
-  await expect(alert(page)).toContainText('Version 99.0.0 is available. This server runs 0.9.1. To update, run deploy/update.sh on the server.');
+  await expect(alert(page)).toContainText('Version 99.0.0 is available. This server runs 0.9.1. To update, run deploy/update.sh --image ghcr.io/security-buffor/siphon:99.0.0 on the server.');
   const how = alert(page).getByRole('link', { name: 'How to update' });
   await allOfItShows(page);
   await expect(how).toHaveAttribute('href', 'https://siphon.securitybuffor.com/docs/setup/updates/');

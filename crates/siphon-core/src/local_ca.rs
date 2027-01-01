@@ -147,8 +147,8 @@ fn lasts(params: &mut CertificateParams, days: u64) -> Result<DateTime<Utc>, Api
 /// `ALLOWED_HOSTS` as names for a certificate. It always contains this machine's own.
 fn server_names(settings: &Settings) -> Vec<String> {
     let mut names = Vec::new();
-    for host in &settings.allowed_hosts {
-        let host = host.trim().to_lowercase();
+    for host in settings.host_names() {
+        let host = host.to_lowercase();
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         if bare.parse::<IpAddr>().is_ok() {
             names.push(bare.to_string());

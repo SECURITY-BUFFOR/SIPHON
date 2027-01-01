@@ -28,6 +28,9 @@ services:
         SYSTEM_PACKAGES: ${SYSTEM_PACKAGES:-}
     command: ["serve", "--migrate"]
     env_file: app.env
+    environment:
+      # For the alert about a new version, which says how to get it.
+      SIPHON_IMAGE: ${SIPHON_IMAGE:-}
     volumes:
       - app-data:/data
       # Copy this folder to another place regularly.

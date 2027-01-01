@@ -45,7 +45,7 @@ export type ApiSettings = {
   /** Only for signed-in users. */
   instance_tags?: string[];
   /** Only for administrators: the newer version, if there is one. */
-  update?: { version: string; running: string } | null;
+  update?: { version: string; running: string; command: string } | null;
 };
 
 export type MfaMethod = { id: string; method_type: 'totp' | 'fido2' | 'backup'; is_primary: boolean; name: string };

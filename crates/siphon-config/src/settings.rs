@@ -41,6 +41,8 @@ pub struct Settings {
     pub disable_periodic_tasks: bool,
     /// Where the version of the newest release is written; `None`: nobody looks for one.
     pub update_check_url: Option<String>,
+    /// The image that runs, when SIPHON was installed from one.
+    pub image: Option<String>,
     pub encryption_keys_json: Option<String>,
     pub default_encryption_key_id: Option<String>,
     pub encryption_plaintext_fallback: bool,
@@ -155,6 +157,19 @@ fn origin(name: &'static str, v: &str) -> Result<String, SettingsError> {
     }
 }
 
+/// People write a host as they open it. Browsers name the port apart, so it would match nothing.
+fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        // An address of IPv6 has colons of its own, inside brackets.
+        Some((name, port))
+            if port.parse::<u16>().is_ok() && (name.ends_with(']') || !name.contains(':')) =>
+        {
+            name
+        }
+        _ => host,
+    }
+}
+
 /// `outlook.office365.com`, or with a port behind it.
 fn mail_server(v: &str) -> Result<(String, u16), SettingsError> {
     let (host, port) = v.split_once(':').unwrap_or((v, "993"));
@@ -236,7 +251,7 @@ impl Settings {
                 .filter(|h| !matches!(h.as_str(), "localhost" | "127.0.0.1" | "[::1]"))
                 .collect();
             if configured.len() == 1 && !configured[0].contains('*') {
-                Some(configured[0].clone())
+                Some(without_port(configured[0]).to_string())
             } else {
                 None
             }
@@ -276,6 +291,7 @@ impl Settings {
             disable_periodic_tasks: env_bool("DISABLE_PERIODIC_TASKS", false)?,
             update_check_url: env_bool("UPDATE_CHECK", true)?
                 .then(|| env("UPDATE_CHECK_URL").unwrap_or_else(|| NEWEST_VERSION.into())),
+            image: env("SIPHON_IMAGE"),
             encryption_keys_json: env("ENCRYPTION_KEYS"),
             default_encryption_key_id: env("DEFAULT_ENCRYPTION_KEY_ID"),
             encryption_plaintext_fallback: env_bool("ENCRYPTION_PLAINTEXT_FALLBACK", false)?,
@@ -342,13 +358,18 @@ impl Settings {
         self.allowed_hosts.iter().any(|h| h == "*")
     }
 
+    /// `ALLOWED_HOSTS` without ports.
+    pub fn host_names(&self) -> impl Iterator<Item = &str> {
+        self.allowed_hosts.iter().map(|h| without_port(h.trim()))
+    }
+
     /// Host header allowed? Supports exact names and leading-dot wildcards (`.example.com`).
     pub fn host_allowed(&self, host: &str) -> bool {
         // The address of IPv6 has colons of its own: `[::1]:8100`.
         let end = host.find(']').map_or(0, |at| at + 1);
         let end = host[end..].find(':').map_or(host.len(), |at| end + at);
         let host = host[..end].to_ascii_lowercase();
-        self.allowed_hosts.iter().any(|h| {
+        self.host_names().any(|h| {
             let h = h.to_ascii_lowercase();
             h == "*" || h == host || (h.starts_with('.') && (host.ends_with(&h) || host == h[1..]))
         })
@@ -425,6 +446,15 @@ mod tests {
         ] {
             assert!(s.host_allowed(host), "{host}");
         }
+        // People write a host as they open it.
+        s.allowed_hosts = ["siphon.test:8100", "[::1]:8100"].map(String::from).into();
+        for host in ["siphon.test", "siphon.test:8100", "[::1]:8100"] {
+            assert!(s.host_allowed(host), "{host}");
+        }
+        assert_eq!(s.public_url().unwrap(), "http://siphon.test:8100");
+        s.allowed_hosts = ["siphon.example.com", ".example.org", "[::1]"]
+            .map(String::from)
+            .into();
         for host in [
             "example.com",
             "badexample.org",

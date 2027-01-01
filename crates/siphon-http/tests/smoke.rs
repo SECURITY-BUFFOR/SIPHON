@@ -311,6 +311,24 @@ async fn totp_mfa_and_api_tokens() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
+/// Browsers remember it, so it must not come from a server that also answers without TLS. With a
+/// certificate of SIPHON's own, it would take away the way past the browser's warning.
+#[tokio::test]
+async fn browsers_are_told_to_use_https_only_behind_a_proxy_with_tls() {
+    for (behind_proxy, local_tls) in [(true, false), (false, true), (false, false)] {
+        let app = TestApp::with(|s| {
+            s.secure_cookies = behind_proxy;
+            s.local_tls = local_tls;
+        })
+        .await;
+        let page = "/api/public/utils/healthcheck";
+        let (_, _, headers) = app.client().call(Method::GET, page, None, &[]).await;
+        let hsts = headers.get(header::STRICT_TRANSPORT_SECURITY);
+        let hsts = hsts.map(|h| h.to_str().unwrap().to_string());
+        assert_eq!(hsts, behind_proxy.then(|| "max-age=31536000".to_string()));
+    }
+}
+
 #[tokio::test]
 async fn csrf_and_security_headers() {
     let app = TestApp::new().await;
