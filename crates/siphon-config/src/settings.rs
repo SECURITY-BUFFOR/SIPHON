@@ -53,7 +53,6 @@ pub struct Settings {
     pub backup_keep: usize,
     pub email: EmailSettings,
     pub microsoft: MicrosoftSettings,
-    pub version: String,
     pub instance_tags: Vec<String>,
     pub load_configurations_from_db: bool,
 }
@@ -316,7 +315,6 @@ impl Settings {
                     &env("MICROSOFT_MAIL_HOST").unwrap_or_else(|| "outlook.office365.com".into()),
                 )?,
             },
-            version: env("VERSION").unwrap_or_else(|| "dev".into()),
             instance_tags: env("INSTANCE_TAGS")
                 .map(|v| {
                     v.split(';')
