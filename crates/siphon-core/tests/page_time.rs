@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use siphon_core::pages::{self, Brand, Files, HTML_MAX, StageField, View};
 use siphon_protocol::rules::Handling;
 
-/// Far more than any of them takes, also without optimization and beside other tests.
-const LIMIT: Duration = Duration::from_secs(20);
+/// Far more than any of them takes. Without optimization the slowest needs about 10 seconds, and
+/// four times as long on a slow machine that compiles something beside the tests.
+const LIMIT: Duration = Duration::from_secs(90);
 
 fn filled(begin: &str, part: impl Fn(usize) -> String, end: &str) -> String {
     let mut html = begin.to_string();
