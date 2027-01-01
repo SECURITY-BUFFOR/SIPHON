@@ -456,7 +456,7 @@ SH
   }
   keeps_secrets_out_of_git() {
     local file
-    for file in deploy/backups/siphon-1.siphonbak deploy/app.env deploy/app.env.new deploy/app.env.bak deploy/.env deploy/.env.old \
+    for file in deploy/backups/siphon-1.siphonbak deploy/app.env deploy/app.env.new deploy/app.env.bak deploy/.env deploy/.env.old deploy/other.env \
       deploy/proxy/.env deploy/proxy/certs/siphon.key deploy/proxy/authority/authority.key x.siphonbak; do
       git check-ignore -q "$file" || fail "git would take $file"
     done

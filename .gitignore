@@ -3,10 +3,8 @@ node_modules/
 web/dist/
 data/
 # Settings with secrets, also their copies, and backups.
-deploy/app.env*
+deploy/*.env*
 !deploy/app.env.example
-deploy/.env*
-deploy/dev.env*
 deploy/proxy/.env
 deploy/proxy/authority/
 deploy/backups/
