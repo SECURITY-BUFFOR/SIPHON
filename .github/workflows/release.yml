@@ -159,7 +159,7 @@ jobs:
         run: |
           mkdir files
           # What deploy/install.sh needs for an installation from the images.
-          git archive --prefix="siphon-$VERSION/" --output "files/siphon-$VERSION-deploy.tar.gz" HEAD deploy README.md CHANGELOG.md LICENSE
+          git archive --prefix="siphon-$VERSION/" --output "files/siphon-$VERSION-deploy.tar.gz" HEAD deploy README.md CHANGELOG.md LICENSE AUTHORS
           # The programs for agents, as the server hands them out.
           container="$(docker create "$REGISTRY/siphon:$VERSION")"
           for machine in x86_64 aarch64; do

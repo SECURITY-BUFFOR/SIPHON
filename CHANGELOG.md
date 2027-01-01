@@ -6,7 +6,7 @@ What changes for the people who use SIPHON and run its server. Versions follow
 
 ## [Unreleased]
 
-## [0.12.0] - 2026-12-31
+## [0.12.0] - 2027-01-01
 
 **Update your agents, too**, before the first campaign with a QR code or an attachment: older ones cannot tell who scanned or
 opened it, so such a campaign does not start with them. See
@@ -166,7 +166,8 @@ Campaigns with rules about departments or positions need agents of this version 
 
 First public version: authorized phishing campaigns, from the first email to the report.
 
-[Unreleased]: https://github.com/SECURITY-BUFFOR/SIPHON/compare/v0.11.0...main
+[Unreleased]: https://github.com/SECURITY-BUFFOR/SIPHON/compare/v0.12.0...main
+[0.12.0]: https://github.com/SECURITY-BUFFOR/SIPHON/releases/tag/v0.12.0
 [0.11.0]: https://github.com/SECURITY-BUFFOR/SIPHON/releases/tag/v0.11.0
 [0.10.0]: https://github.com/SECURITY-BUFFOR/SIPHON/commit/ec55554
 [0.9.2]: https://github.com/SECURITY-BUFFOR/SIPHON/commit/1f27aea

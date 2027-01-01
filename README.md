@@ -138,7 +138,10 @@ Found a vulnerability? Please report it privately, as [SECURITY.md](SECURITY.md)
 
 ## Licence
 
-SIPHON is free software under the GNU Affero General Public License v3.0 or later, see [LICENSE](LICENSE). Data of countries:
-[IP Geolocation by DB-IP](https://db-ip.com), CC BY 4.0. Fonts of attachments:
-[Liberation](https://github.com/liberationfonts/liberation-fonts) and [Carlito](https://github.com/googlefonts/carlito), SIL Open
-Font License 1.1.
+SIPHON is free software under the GNU Affero General Public License v3.0 or later, see [LICENSE](LICENSE).
+Copyright (c) 2025–2026 SECURITY-BUFFOR (and contributors, see [AUTHORS](AUTHORS) / file headers).
+
+- **Trademarks:** **SIPHON**, **AXIOM**, **SECURITY-BUFFOR**, and related logos are trademarks of their respective owners. The AGPL-3.0-or-later licence does not grant rights to use these names or logos in a way that implies endorsement or affiliation with modified versions.
+- **Modifications & attribution:** Modified copies and network services must preserve existing copyright and licence notices, mark modified files, and keep attribution in accordance with AGPL-3.0-or-later.
+- **Third-party data:** Country/IP geolocation data uses [IP Geolocation by DB-IP](https://db-ip.com) (CC BY 4.0).
+- **Third-party fonts:** Attachments use [Liberation](https://github.com/liberationfonts/liberation-fonts) and [Carlito](https://github.com/googlefonts/carlito) (SIL Open Font License 1.1).

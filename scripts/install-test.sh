@@ -360,10 +360,10 @@ SH
     echo "# own" >> "$dir/docker-compose.yml"
     run deploy/update.sh --image registry.test/siphon:1.2.0 || fail "it stopped because of changed files: $said"
     says 'stay as they are'
-    # Without git, as in the archive of a release.
+    # Without git, as in the archive of a release. With a version that the files here never have.
     begin 1.1.0 installed
-    run deploy/update.sh --image ghcr.io/security-buffor/siphon:1.2.0 || fail "$said"
-    says 'releases/download/v1.2.0/siphon-1.2.0-deploy.tar.gz'
+    run deploy/update.sh --image ghcr.io/security-buffor/siphon:99.0.0 || fail "$said"
+    says 'releases/download/v99.0.0/siphon-99.0.0-deploy.tar.gz'
   }
   gets_the_source_only_from_its_own_repository() {
     local around before
@@ -430,7 +430,7 @@ SH
     begin 1.1.0
     # What release.yml puts into it.
     mkdir "$work/archive"
-    mv "$copy"/{deploy,README.md,CHANGELOG.md,LICENSE} "$work/archive/"
+    mv "$copy"/{deploy,README.md,CHANGELOG.md,LICENSE,AUTHORS} "$work/archive/"
     copy="$work/archive" dir="$work/archive/deploy"
     installs || fail "$said"
     grep -qx "SIPHON_IMAGE=ghcr.io/security-buffor/siphon:$version" "$dir/.env" || fail "it does not install the image of $version: $said"
