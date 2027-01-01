@@ -8,6 +8,7 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use serde_json::{Map, Value};
 
 use crate::setting::{self, Setting, SettingKind};
+use crate::settings::parse_bool;
 
 /// Shown instead of the value of a secret setting; sending it back leaves the value unchanged.
 pub const SECRET_PLACEHOLDER: &str = "********";
@@ -366,20 +367,19 @@ impl Configuration {
             .collect()
     }
 
-    /// Problems with values from the environment or the database that were ignored, for
-    /// startup warnings.
+    /// Values of the environment that cannot be used. Nobody must go on with the defaults instead.
+    pub fn env_problems(&self) -> Vec<String> {
+        let state = self.read();
+        let settings = state.settings.iter();
+        settings
+            .filter_map(|s| Some(format!("{}: {}", s.id, state.env_problems.get(s.id)?)))
+            .collect()
+    }
+
+    /// Values of the database that were ignored, for warnings.
     pub fn problems(&self) -> Vec<String> {
         let state = self.read();
-        let mut out: Vec<String> = state
-            .settings
-            .iter()
-            .filter_map(|s| {
-                state
-                    .env_problems
-                    .get(s.id)
-                    .map(|e| format!("{}: environment value ignored: {e}", s.id))
-            })
-            .collect();
+        let mut out = Vec::new();
         for s in &state.settings {
             if state.env.contains_key(s.id) {
                 continue;
@@ -402,15 +402,13 @@ fn is_blank(v: &Value) -> bool {
     }
 }
 
-/// Reads an environment value: booleans as `true/false`, `1/0`, `yes/no` or `on/off` in any
-/// case, everything else as the text itself.
+/// Reads an environment value: booleans as [`parse_bool`], everything else as the text itself.
 fn parse_env_value(kind: SettingKind, raw: &str) -> Result<Value, String> {
     let raw = raw.trim();
     let value = match kind {
-        SettingKind::Boolean => match raw.to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" | "on" => Value::Bool(true),
-            "false" | "0" | "no" | "off" => Value::Bool(false),
-            _ => return Err(format!("\"{raw}\" is not a boolean (use true or false)")),
+        SettingKind::Boolean => match parse_bool(raw) {
+            Some(on) => Value::Bool(on),
+            None => return Err(format!("\"{raw}\" is not a boolean (use true or false)")),
         },
         SettingKind::Text | SettingKind::Json | SettingKind::AxiomKey => {
             Value::String(raw.to_string())

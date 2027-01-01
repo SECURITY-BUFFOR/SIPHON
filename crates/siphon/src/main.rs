@@ -248,7 +248,7 @@ async fn main() -> anyhow::Result<()> {
             let ctx = match AppContext::init(settings).await {
                 Ok(ctx) => ctx,
                 Err(e) => {
-                    println!("database: FAILED ({e})");
+                    println!("ERROR: {e:#}");
                     std::process::exit(1);
                 }
             };

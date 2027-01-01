@@ -121,24 +121,21 @@ fn env_csv(name: &str, default: &[&str]) -> Vec<String> {
 }
 
 /// A positive whole number (`0` and garbage are refused).
-fn env_number(name: &'static str, default: u64) -> Result<u64, SettingsError> {
+fn env_number<T>(name: &'static str, default: T) -> Result<T, SettingsError>
+where
+    T: std::str::FromStr + PartialOrd + From<u8>,
+{
     match env(name) {
         None => Ok(default),
-        Some(v) => match v.parse::<u64>() {
-            Ok(n) if n > 0 => Ok(n),
+        Some(v) => match v.parse::<T>() {
+            Ok(n) if n > T::from(0) => Ok(n),
             _ => Err(SettingsError::Invalid(name, v)),
         },
     }
 }
 
 fn env_secs(name: &'static str, default_secs: u64) -> Result<Duration, SettingsError> {
-    match env(name) {
-        None => Ok(Duration::from_secs(default_secs)),
-        Some(v) => v
-            .parse::<u64>()
-            .map(Duration::from_secs)
-            .map_err(|_| SettingsError::Invalid(name, v)),
-    }
+    env_number(name, default_secs).map(Duration::from_secs)
 }
 
 /// `https://siphon.example.com:8100`: scheme, name and perhaps a port, nothing else.
@@ -202,6 +199,11 @@ fn dotenv_error(e: &dotenvy::Error) -> String {
     }
 }
 
+fn database_address(user: &str, password: &str, host: &str, port: &str, name: &str) -> String {
+    let [user, password, name] = [user, password, name].map(urlencoding::encode);
+    format!("postgres://{user}:{password}@{host}:{port}/{name}")
+}
+
 impl Settings {
     /// Load `.env` (if present) and the process environment.
     pub fn from_env() -> Result<Self, SettingsError> {
@@ -226,7 +228,7 @@ impl Settings {
                 let name = env("DATABASE_NAME").unwrap_or_else(|| "siphon".into());
                 let user = env("DATABASE_USER").unwrap_or_else(|| "siphon".into());
                 let password = env("DATABASE_PASSWORD").unwrap_or_default();
-                format!("postgres://{user}:{password}@{host}:{port}/{name}")
+                database_address(&user, &password, &host, &port, &name)
             }
         };
         let bind: SocketAddr = env("BIND_ADDRESS")
@@ -249,7 +251,11 @@ impl Settings {
                 .iter()
                 .filter(|h| !matches!(h.as_str(), "localhost" | "127.0.0.1" | "[::1]"))
                 .collect();
-            if configured.len() == 1 && !configured[0].contains('*') {
+            // Security keys belong to one name.
+            if configured.len() == 1
+                && !configured[0].contains('*')
+                && !configured[0].starts_with('.')
+            {
                 Some(without_port(configured[0]).to_string())
             } else {
                 None
@@ -270,16 +276,14 @@ impl Settings {
             use_x_forwarded_host: env_bool("USE_X_FORWARDED_HOST", false)?,
             use_x_forwarded_for: env_bool("USE_X_FORWARDED_FOR", false)?,
             database_url,
-            database_pool_max: env("DATABASE_POOL_MAX")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(8),
+            database_pool_max: env_number("DATABASE_POOL_MAX", 8)?,
             redis_url: env("REDIS_URL"),
             frontend_dir: PathBuf::from(env("FRONTEND_DIR").unwrap_or_else(|| "./web/dist".into())),
             agent_dir: PathBuf::from(env("AGENT_DIR").unwrap_or_else(|| "./dist/agent".into())),
             backup_dir: env("BACKUP_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| media_root.join("backups")),
-            backup_keep: env_number("BACKUP_KEEP", 30)? as usize,
+            backup_keep: env_number("BACKUP_KEEP", 30)?,
             media_root,
             session_cookie_age: env_secs("SESSION_COOKIE_AGE", 14 * 3600)?,
             mfa_server_name: env("MFA_SERVER_NAME").unwrap_or_else(|| "SIPHON".into()),
@@ -297,7 +301,7 @@ impl Settings {
             backup_key: env("BACKUP_KEY"),
             email: EmailSettings {
                 host: env("EMAIL_HOST"),
-                port: env("EMAIL_PORT").and_then(|v| v.parse().ok()).unwrap_or(25),
+                port: env_number("EMAIL_PORT", 25)?,
                 user: env("EMAIL_HOST_USER").unwrap_or_default(),
                 password: env("EMAIL_HOST_PASSWORD").unwrap_or_default(),
                 use_tls: env_bool("EMAIL_USE_TLS", false)?,
@@ -352,6 +356,13 @@ impl Settings {
         self.secret_key == SECRET_KEY_PLACEHOLDER || self.secret_key.len() < 32
     }
 
+    fn has_encryption_keys(&self) -> bool {
+        let none = |json: &str| serde_json::from_str::<[(); 0]>(json).is_ok();
+        self.encryption_keys_json
+            .as_deref()
+            .is_some_and(|k| !none(k))
+    }
+
     pub fn allowed_hosts_wildcard(&self) -> bool {
         self.allowed_hosts.iter().any(|h| h == "*")
     }
@@ -385,7 +396,7 @@ impl Settings {
         if !self.https() {
             out.push("SECURE_SSL_REDIRECT is off: session cookies are not marked Secure. Enable it behind TLS.".into());
         }
-        if self.encryption_keys_json.is_none() {
+        if !self.has_encryption_keys() {
             out.push(
                 "ENCRYPTION_KEYS is empty: captured data, files and secrets are stored unencrypted. \
                  Create keys with `siphon keygen`."
@@ -403,7 +414,7 @@ impl Settings {
         if self.secret_key_is_placeholder() {
             return Some("Refusing to start with the placeholder SECRET_KEY. Set SECRET_KEY or SIPHON_ALLOW_INSECURE_DEFAULTS=1 for development.".into());
         }
-        if self.encryption_keys_json.is_none() && !self.encryption_plaintext_fallback {
+        if !self.has_encryption_keys() && !self.encryption_plaintext_fallback {
             return Some("ENCRYPTION_KEYS is empty and ENCRYPTION_PLAINTEXT_FALLBACK is off, so no data could be stored. Create keys with `siphon keygen`, or allow unencrypted storage with ENCRYPTION_PLAINTEXT_FALLBACK=true (not recommended).".into());
         }
         None
@@ -412,7 +423,16 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{Settings, dotenv_error, mail_server, origin};
+    use super::{Settings, database_address, dotenv_error, mail_server, origin};
+
+    #[test]
+    fn database_passwords_may_have_any_character() {
+        let url = database_address("me@work", "a/b#c%d@e:f?g", "db", "5432", "my db");
+        assert_eq!(
+            url,
+            "postgres://me%40work:a%2Fb%23c%25d%40e%3Af%3Fg@db:5432/my%20db"
+        );
+    }
 
     #[test]
     fn the_public_address_never_points_to_this_machine_by_itself() {

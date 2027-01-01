@@ -71,6 +71,7 @@ fn environment_values_are_parsed_by_kind() {
         ("LOCAL_USER_AUTH_ENABLED", "0", Some(json!(false))),
         ("LOCAL_USER_AUTH_ENABLED", "no", Some(json!(false))),
         ("LOCAL_USER_AUTH_ENABLED", "OFF", Some(json!(false))),
+        ("LOCAL_USER_AUTH_ENABLED", "n", Some(json!(false))),
         ("FORGOT_PASSWORD_ENABLED", "maybe", None),
         ("FORGOT_PASSWORD_ENABLED", "2", None),
         (
@@ -92,11 +93,11 @@ fn environment_values_are_parsed_by_kind() {
                     Some((v, Source::Environment)),
                     "{id}={raw}"
                 );
-                assert!(config.problems().is_empty(), "{id}={raw}");
+                assert!(config.env_problems().is_empty(), "{id}={raw}");
             }
             None => {
                 assert_eq!(config.source(id), Some(Source::Default), "{id}={raw}");
-                assert!(config.problems()[0].starts_with(id), "{id}={raw}");
+                assert!(config.env_problems()[0].starts_with(id), "{id}={raw}");
             }
         }
     }
@@ -106,7 +107,7 @@ fn environment_values_are_parsed_by_kind() {
         config.source("LOCAL_USER_AUTH_ENABLED"),
         Some(Source::Default)
     );
-    assert!(config.problems().is_empty());
+    assert!(config.env_problems().is_empty());
 }
 
 #[test]
