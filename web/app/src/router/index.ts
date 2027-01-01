@@ -79,7 +79,12 @@ router.afterEach((_to, _from, failure) => {
 
 router.beforeEach(async (to) => {
   const auth = useAuthStore();
-  await auth.init();
+  try {
+    await auth.init();
+  } catch {
+    auth.unreachable = true;
+    return false;
+  }
   if (to.meta.public || auth.loggedIn) return true;
   return { name: 'login', query: { redirect: to.fullPath } };
 });

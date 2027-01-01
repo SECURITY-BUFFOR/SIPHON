@@ -212,3 +212,49 @@ test('administrator mode is on after single sign-on confirmed who somebody is', 
   await expect(page).toHaveURL(/\/users\/self$/);
   await expect(on).toBeVisible();
 });
+
+test('the usual provider is taken without asking, but not after signing out', async ({ page }) => {
+  await login(page);
+  await page.route('**/api/public/utils/settings', async (route) => {
+    const answer = await route.fetch();
+    const settings = await answer.json();
+    const idp = { id: 'idp', type: 'oidc', name: 'Company login' };
+    const usual = { default_auth_provider: 'idp', default_reauth_provider: 'idp' };
+    await route.fulfill({ response: answer, json: { ...settings, ...usual, auth_providers: [...settings.auth_providers, idp] } });
+  });
+  const wanted: string[] = [];
+  await page.route('**/api/v1/auth/login/oidc/idp/begin*', (route) => {
+    wanted.push(new URL(route.request().url()).search);
+    return route.fulfill({ contentType: 'text/html', body: '<title>Company</title>' });
+  });
+  await page.goto('/login/reauth?redirect=/users/self/security');
+  await expect(page).toHaveTitle('Company');
+  await page.goto('/companies');
+  await page.getByRole('button', { name: /^Account menu/ }).click();
+  await page.getByText('Log out').click();
+  await expect(page.getByLabel('Username')).toBeVisible();
+  expect(wanted).toEqual(['?reauth=1']);
+  await page.goto('/companies');
+  await expect(page).toHaveTitle('Company');
+  expect(wanted).toEqual(['?reauth=1', '']);
+
+  // Whoever was refused there is not sent back at once.
+  const refused = { status: 403, json: { detail: 'Nobody knows you here.' } };
+  await page.route('**/api/v1/auth/login/oidc/idp/complete*', (route) => route.fulfill(refused));
+  await page.goto('/login/oidc/idp/callback?code=1&state=2');
+  await page.getByRole('link', { name: 'Back to sign in' }).click();
+  await expect(page.getByLabel('Username')).toBeVisible();
+});
+
+test('a server that does not answer is not taken for being signed out', async ({ newPage }) => {
+  const page = await newPage(500);
+  await login(page);
+  const own = '**/api/v1/users/self';
+  await page.route(own, (route) => route.fulfill({ status: 500, json: { detail: 'Something went wrong.' } }));
+  await page.goto('/companies?search=mine');
+  await expect(page.getByText('The server does not answer')).toBeVisible();
+  await page.unrouteAll();
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page).toHaveURL(/\/companies\?search=mine$/);
+  await expect(page.getByRole('button', { name: /^Account menu/ })).toBeVisible();
+});

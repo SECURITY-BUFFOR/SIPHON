@@ -60,7 +60,11 @@
       <signed-out />
     </template>
     <v-main v-else>
-      <router-view />
+      <auth-frame v-if="auth.unreachable" title="The server does not answer" :on="false">
+        <p class="mb-6">Nothing is lost. Try again in a moment.</p>
+        <v-btn color="primary" @click="reload">Try again</v-btn>
+      </auth-frame>
+      <router-view v-else />
     </v-main>
     <toast-queue />
   </v-app>
@@ -76,6 +80,7 @@ import { appBar, type Crumb } from '@/stores/appbar';
 import { initialTheme, uiSettings } from '@/stores/settings';
 import ToastQueue from '@/components/ToastQueue.vue';
 import NotificationBell from '@/components/NotificationBell.vue';
+import AuthFrame from '@/components/shell/AuthFrame.vue';
 import AdminModeButton from '@/components/shell/AdminModeButton.vue';
 import SignedOut from '@/components/shell/SignedOut.vue';
 import UpdateBar from '@/components/shell/UpdateBar.vue';
@@ -107,6 +112,8 @@ const applyTheme = () => (theme.global.name.value = initialTheme());
 watch(() => uiSettings.theme, applyTheme);
 media?.addEventListener?.('change', applyTheme);
 onBeforeUnmount(() => media?.removeEventListener?.('change', applyTheme));
+
+const reload = () => window.location.reload();
 
 type Item = { title: string; icon: string; to: RouteLocationRaw; active: boolean };
 const at = (pages: RegExp) => pages.test(route.path);

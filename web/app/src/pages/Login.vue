@@ -46,14 +46,14 @@ import { getCredential, webauthnSupported } from '@/util/webauthn';
 import type { LoginResponse, MfaMethod } from '@/api/types';
 import { useSignedIn } from '@/composables/signedIn';
 import { useAuthStore } from '@/stores/auth';
-import { keepWayBack, safePath, type WayBack } from '@/util/wayBack';
+import { keepWayBack, wayBackFrom } from '@/util/wayBack';
 import AuthFrame from '@/components/shell/AuthFrame.vue';
 
 const auth = useAuthStore();
 const route = useRoute();
 
 const signedIn = useSignedIn();
-const wayBack = (): WayBack => ({ to: safePath(route.query.redirect), admin: route.query.then === 'admin' });
+const wayBack = () => wayBackFrom(route.query);
 
 const reauth = computed(() => route.meta.reauth === true);
 /** Only the password is missing. */
@@ -73,7 +73,11 @@ onMounted(() => {
   if (reauth.value && auth.user) username.value = auth.user.username;
   const asked = auth.asked;
   auth.asked = null;
-  if (asked) void handle(asked);
+  if (asked) return void handle(asked);
+  // The provider that people are sent to without asking, except after they signed out or it refused.
+  const usual = reauth.value ? auth.settings?.default_reauth_provider : auth.settings?.default_auth_provider;
+  const provider = ssoProviders.value.find((p) => p.id === usual);
+  if (provider && !('local' in route.query)) void sso(provider);
 });
 
 function reset() {
@@ -97,6 +101,7 @@ async function handle(res: LoginResponse) {
 }
 
 async function run(fn: () => Promise<LoginResponse>) {
+  if (busy.value) return;
   busy.value = true;
   try {
     await handle(await fn());

@@ -17,7 +17,7 @@ test('signing in and out', async ({ page }) => {
 
   await page.getByRole('button', { name: /^Account menu/ }).click();
   await page.getByText('Log out').click();
-  await expect(page).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL(/\/login\?local=1$/);
   await page.goto('/users/self');
   await expect(page).toHaveURL(/\/login\?/);
 });

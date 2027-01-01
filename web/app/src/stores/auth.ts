@@ -13,6 +13,8 @@ export const useAuthStore = defineStore('auth', {
     asked: null as LoginResponse | null,
     /** The session has ended, and the page is still open. */
     ended: false,
+    /** Nothing is known about the session: the server did not answer when the page was opened. */
+    unreachable: false,
   }),
   getters: {
     loggedIn: (s) => !!s.user,
@@ -48,10 +50,11 @@ export const useAuthStore = defineStore('auth', {
     async fetchUser() {
       try {
         await this.refresh();
-      } catch {
+      } catch (e) {
+        // Any other error says nothing about who is there.
+        if (!(e instanceof ApiError) || ![401, 403].includes(e.status)) throw e;
         this.user = null;
       }
-      return this.user;
     },
     /** Load the session user and the public settings once. */
     async init() {

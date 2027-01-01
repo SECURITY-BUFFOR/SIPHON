@@ -59,7 +59,7 @@ async function logout() {
   } catch (e) {
     return void toast.error(e);
   }
-  await router.push({ name: 'login' });
+  await router.push({ name: 'login', query: { local: '1' } });
 }
 </script>
 
