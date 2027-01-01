@@ -30,6 +30,7 @@ clean_up() {
   fi
   [[ -z "$listener" ]] || kill "$listener" 2> /dev/null || true
   docker rm -f "$contained" "$machine" "$axiom" "$other" > /dev/null 2>&1 || true
+  docker volume rm "$contained" > /dev/null 2>&1 || true
   for copy in three four; do
     [[ -s "$work/$copy/deploy/proxy/.env" ]] || continue
     (
@@ -853,6 +854,37 @@ step "It asks GitHub for the newest version"
 asked() { compose one logs siphon 2>&1 | grep -qE 'periodic task check_updates: .*(is the newest version|is out)'; }
 until_true "an answer about the newest version" asked
 
+step "The containers have no rights that they do not need"
+rights() { compose one exec -T "$1" sed -n "$2" /proc/self/status < /dev/null | tr -d '\n'; }
+[[ "$(rights siphon 's/^CapBnd:\t//p')" == 0000000000000000 ]] || fail "SIPHON has rights of root"
+for service in siphon db; do
+  [[ "$(rights $service 's/^NoNewPrivs:\t//p')" == 1 ]] || fail "$service could get more rights"
+done
+
+step "An update that fails says how to go back, and that works"
+settings="$work/one/deploy/app.env"
+# A password with special characters, as the file says to write it.
+echo "EMAIL_HOST_PASSWORD='pa\$word #1'" >> "$settings"
+cp -p "$settings" "$work/good.env"
+# With this SIPHON ends as soon as it starts.
+sed -i 's|^DATABASE_URL=.*|DATABASE_URL=postgres://siphon:wrong@db:5432/siphon|' "$settings"
+if "$work/one/deploy/update.sh" > "$work/said" 2>&1; then cat "$work/said"; fail "the update did not notice that SIPHON does not start"; fi
+cp -p "$work/good.env" "$settings"
+compose one up -d --wait
+[[ "$(compose one exec -T siphon printenv EMAIL_HOST_PASSWORD < /dev/null)" == 'pa$word #1' ]] || fail "SIPHON got another password"
+post 18100 /api/v1/companies '{"name": "After the backup", "time_zone": "Europe/Warsaw"}' > /dev/null
+# Here is no git that could bring the version before.
+sed -n '/this goes back to/,$p' "$work/said" | sed -n 's/^  //p' | sed 's/^git checkout .* && //' > "$work/way-back"
+grep -q 'siphon restore' "$work/way-back" || { cat "$work/said"; fail "it does not say how to go back"; }
+cat "$work/way-back"
+(cd "$work/one" && bash -e "$work/way-back" < /dev/null)
+rm "$work/cookies-18100"
+sign_in 18100
+companies="$(request 18100 GET /api/v1/companies)"
+grep -q '"Acme"' <<< "$companies" || fail "the company is not in the backup"
+if grep -q 'After the backup' <<< "$companies"; then fail "it is not the state of the backup"; fi
+request 18100 GET "/api/v1/companies/$company/logo" | cmp - "$work/logo.png"
+
 step "An agent on another machine: nothing is left behind when it cannot be set up"
 network="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$(compose one ps -q siphon)")"
 # On a real machine ports below 1024 need a right; Docker gives it to everybody otherwise.
@@ -1028,7 +1060,8 @@ made="$(post 18100 /api/v1/agents '{"name": "Machine 2"}')"
 second="$(field agent.id <<< "$made")"
 setup="$(field setup.command <<< "$made")"
 # In the network of the other machine, where localhost:18100 leads to SIPHON.
-docker run -d --name "$contained" --network "container:$machine" -e SIPHON_SERVER=https://localhost:18100 \
+docker run -d --name "$contained" -v "$contained:/var/lib/siphon-agent" --network "container:$machine" \
+  -e SIPHON_SERVER=https://localhost:18100 \
   -e SIPHON_CODE="$(grep -oE '[a-z2-7]{5}(-[a-z2-7]{5}){3}' <<< "$setup")" \
   -e SIPHON_PIN="$(pin_in "$setup")" "$SIPHON_AGENT_IMAGE" > /dev/null
 until_true "the agent in the container is online" is_online "$second"
@@ -1054,12 +1087,19 @@ grep -q 'SIPHON_' <<< "$said" && fail "it asks for a setup instead of naming the
 grep -q '/var/lib/siphon-agent' <<< "$said" || fail "no good reason: $said"
 docker restart "$contained" > /dev/null
 until_true "it goes on after a restart" is_online "$second"
+# As for an update: another container with the same folder is the same agent.
+docker rm -f "$contained" > /dev/null
+until_true "SIPHON notices" is_online "$second" false
+docker run -d --name "$contained" -v "$contained:/var/lib/siphon-agent" --network "container:$machine" "$SIPHON_AGENT_IMAGE" > /dev/null
+until_true "it goes on in a new container" is_online "$second"
 docker rm -f "$contained" "$machine" > /dev/null
 
 step "Install a second time and restore the backup there"
 compose one exec -T siphon siphon backup --output - > "$work/moved.siphonbak"
 password="$SIPHON_PASSWORD"
 SIPHON_PASSWORD="Another-Pass-$$" install two 18101 --no-tls --image "$SIPHON_IMAGE"
+# The alert about a new version names the image.
+[[ "$(compose two exec -T siphon printenv SIPHON_IMAGE < /dev/null)" == "$SIPHON_IMAGE" ]] || fail "SIPHON does not know its image"
 if compose two run --rm -T siphon restore --input - --yes < "$work/moved.siphonbak"; then
   fail "restored with the wrong keys"
 fi
