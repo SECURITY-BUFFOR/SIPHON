@@ -32,16 +32,15 @@ done
 
 # host_problem: why SIPHON cannot be opened under $HOST, or nothing.
 host_problem() {
-  case "$HOST" in
-    "") echo "Pass --host <the name people open SIPHON under>." ;;
-    */*) echo "Pass only the name, without https:// and without a path: --host siphon.example.com" ;;
-    example.com | *.example.com)
-      echo "$HOST is the example from the guide. Pass the name under which people will open SIPHON." ;;
-    *)
-      if $PROXY && ! is_name "$HOST"; then
-        echo "The proxy needs a full name such as siphon.example.com, not \"$HOST\"."
-      fi ;;
-  esac
+  if [[ -z "$HOST" ]]; then
+    echo "Pass --host <the name people open SIPHON under>."
+  elif [[ ! "$HOST" =~ ^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])$ ]]; then
+    echo "Pass only the name, without https://, port and path: --host siphon.example.com"
+  elif [[ "$HOST" == example.com || "$HOST" == *.example.com ]]; then
+    echo "$HOST is the example from the guide. Pass the name under which people will open SIPHON."
+  elif $PROXY && ! is_name "$HOST"; then
+    echo "The proxy needs a full name such as siphon.example.com, not \"$HOST\"."
+  fi
 }
 if [[ ! -t 0 && -n "$(host_problem)" ]]; then
   host_problem >&2
@@ -55,6 +54,11 @@ if $PROXY && { $LOCAL || ! $TLS; }; then
   echo "Pass --proxy without --local and --no-tls: the proxy answers HTTPS." >&2
   exit 2
 fi
+if [[ -z "$IMAGE" && ! -e ../Dockerfile ]]; then
+  # The archive of a release has no source.
+  IMAGE="ghcr.io/security-buffor/siphon:$(version_here)"
+  echo "There is no source here to build from, so this installs $IMAGE."
+fi
 if [[ -n "$IMAGE" ]]; then require_docker; else require_docker build; fi
 if [[ -s app.env ]]; then
   echo "SIPHON is installed already (deploy/app.env exists). Use deploy/update.sh to update it." >&2
@@ -67,10 +71,14 @@ if [[ -s app.env ]]; then
   exit 1
 fi
 project="${COMPOSE_PROJECT_NAME:-siphon}"
-if docker volume inspect "${project}_db-data" >/dev/null 2>&1; then
-  echo "There is a database of an earlier installation (Docker volume ${project}_db-data)." >&2
-  echo "Put its deploy/.env and deploy/app.env back to use it. If you do not need it, remove the" >&2
-  echo "volumes ${project}_db-data and ${project}_app-data first." >&2
+# An installation that was interrupted here leaves .env, an empty app.env and an empty volume.
+if [[ ! ( -s .env && -e app.env ) ]] && docker volume inspect "${project}_db-data" > /dev/null 2>&1; then
+  cat >&2 <<MSG
+This machine has the database of another SIPHON (Docker volume ${project}_db-data).
+To go on with it, put its deploy/.env and deploy/app.env back here, then run deploy/update.sh.
+For a second SIPHON beside it, give this one another name: COMPOSE_PROJECT_NAME=${project}2 deploy/install.sh
+If nobody needs it, remove it first: docker volume rm ${project}_db-data ${project}_app-data
+MSG
   exit 1
 fi
 
@@ -78,6 +86,16 @@ while [[ -n "$(host_problem)" ]]; do
   [[ -z "$HOST" ]] || host_problem >&2
   read -rp "Name under which people will open SIPHON, such as siphon.your-company.com: " HOST
 done
+
+number="${PORT##*:}" address=""
+[[ "$PORT" != *:* ]] || address="${PORT%:*}"
+if [[ ! "$number" =~ ^[0-9]{1,5}$ ]]; then
+  echo "\"$PORT\" is not a port. Pass --port 8100 or --port 127.0.0.1:8100." >&2
+  exit 2
+elif port_taken "$number" "$(tr -d '[]' <<< "$address")"; then
+  echo "Another program uses port $number. End it, or choose another one for SIPHON: --port 127.0.0.1:$((number + 1))" >&2
+  exit 1
+fi
 
 # The proxy uses what is in deploy/proxy/.env and deploy/proxy/certs already.
 HTTP_PORT="$(get_env proxy/.env HTTP_PORT)" HTTPS_PORT="$(get_env proxy/.env HTTPS_PORT)"
@@ -108,7 +126,7 @@ check_proxy() {
     problem="$(certificate_problem "proxy/certs/$name.pem" "proxy/certs/$name.key" "$host")"
     if [[ -n "$problem" ]]; then
       echo "The proxy cannot use this certificate: deploy/$problem" >&2
-      if openssl verify -CAfile proxy/authority/authority.pem "proxy/certs/$name.pem" > /dev/null 2>&1; then
+      if openssl verify -no_check_time -CAfile proxy/authority/authority.pem "proxy/certs/$name.pem" > /dev/null 2>&1; then
         echo "It is an example. Remove it and start this again to get a new one for the same key:" >&2
         echo "  rm deploy/proxy/certs/$name.pem" >&2
       fi
@@ -170,7 +188,7 @@ fi
 if [[ -n "$IMAGE" ]]; then
   docker compose pull --policy missing siphon
 else
-  docker compose build siphon
+  build_images
 fi
 
 # SIPHON runs as user 1000 in its container and must be able to write there.
@@ -196,7 +214,7 @@ secrets="$(docker compose run --rm --no-deps -T siphon keygen < /dev/null)"
 mv app.env.new app.env
 
 echo "Starting SIPHON…"
-start 180
+start 300
 
 until docker compose exec -T -e SIPHON_PASSWORD siphon \
   siphon user create --username "$SIPHON_ADMIN" --superuser < /dev/null; do

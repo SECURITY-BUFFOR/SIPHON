@@ -1,5 +1,8 @@
 # Shared by deploy/install.sh and deploy/update.sh.
 
+# The version that these files came with: the newest one that the changelog describes.
+version_here() { sed -n '/^## \[[0-9]/{s/^## \[\([0-9.]*\)\].*/\1/p;q}' ../CHANGELOG.md; }
+
 set_env() {
   local file="$1" key="$2" value="$3"
   if grep -q "^$key=" "$file" 2>/dev/null; then
@@ -111,10 +114,15 @@ certificate_problem() {
   fi
 }
 
-# Starts everything and waits until SIPHON answers.
+# Builds the image from the source here. SYSTEM_PACKAGES is new every week, and so are the packages of
+# Debian in it, such as OpenSSL. Without it Docker would take those of the first build for ever.
+build_images() { SYSTEM_PACKAGES="$(date +%G-%V)" docker compose build --pull; }
+
+# start <seconds>: starts everything and waits until SIPHON answers.
 start() {
-  if ! docker compose up -d --wait --wait-timeout "${1:-180}"; then
-    echo "SIPHON did not start; see: cd deploy && docker compose logs siphon" >&2
+  if ! docker compose up -d --wait --wait-timeout "$1" < /dev/null; then
+    echo "SIPHON did not start, or did not answer within $(($1 / 60)) minutes. See what it does: cd deploy && docker compose logs --tail 50 siphon" >&2
+    echo "When it still changes the database, let it finish: docker compose up -d --wait" >&2
     return 1
   fi
 }
@@ -125,6 +133,7 @@ update_proxy() {
   in_proxy() { (cd proxy && env -u COMPOSE_PROJECT_NAME docker compose "$@"); }
   [[ -s proxy/.env && -n "$(in_proxy ps -q caddy)" ]] || return 0
   echo "Starting the proxy anew…"
+  in_proxy pull --quiet caddy || echo "No newer proxy could be fetched (see above), so it stays as it is." >&2
   if ! in_proxy up -d --force-recreate --wait --wait-timeout 180; then
     echo "SIPHON was updated, but the proxy in front of it does not answer. See what it says:" >&2
     echo "  cd deploy/proxy && docker compose logs caddy && ./check-certs.sh" >&2

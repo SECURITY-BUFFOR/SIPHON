@@ -2,8 +2,11 @@ target/
 node_modules/
 web/dist/
 data/
-deploy/*.env
-deploy/.env
+# Settings with secrets, also their copies, and backups.
+deploy/app.env*
+!deploy/app.env.example
+deploy/.env*
+deploy/dev.env*
 deploy/proxy/.env
 deploy/proxy/authority/
 deploy/backups/

@@ -7,7 +7,7 @@
 #
 #   scripts/install-test.sh
 #   scripts/install-test.sh proxy    only the part with the proxy
-#   scripts/install-test.sh checks   only what the installer checks before it does anything (seconds)
+#   scripts/install-test.sh checks   only what needs no Docker: what the scripts check, and what they would do (seconds)
 #
 # Uses ports 18100 to 18102, 18143 and 18144, and names of its own. Containers, volumes, the image and the copies
 # are removed at the end, also after a failure.
@@ -49,7 +49,7 @@ clean_up() {
     (cd "$work/$copy/deploy" && docker compose down --volumes --remove-orphans) > /dev/null 2>&1 || true
   done
   # The backup folders belong to the user in the container, perhaps not to this one.
-  docker run --rm -v "$work:/work" postgres:16-alpine sh -c 'rm -rf /work/*' || true
+  rm -rf "$work"/* 2> /dev/null || docker run --rm -v "$work:/work" postgres:16-alpine sh -c 'rm -rf /work/*' || true
   docker image rm "$SIPHON_IMAGE" "$SIPHON_AGENT_IMAGE" > /dev/null 2>&1 || true
   rm -rf "$work"
   if [[ $status -eq 0 ]]; then echo "Installation test: passed"; else echo "Installation test: FAILED" >&2; fi
@@ -154,7 +154,7 @@ SH
     local version="$1" without="$2"
     shift 2
     env -u SIPHON_ADMIN -u SIPHON_PASSWORD PATH="$fake:$PATH" FAKE_DIR="$fake" FAKE_VERSION="$version" \
-      FAKE_WITHOUT="$without" "$dir/install.sh" "$@" < /dev/null 2>&1 || true
+      FAKE_WITHOUT="$without" "$dir/install.sh" --port 127.0.0.1:18102 "$@" < /dev/null 2>&1 || true
   }
   # answers <text to type> <arguments>: the same with somebody in front of it, and Docker 20.10.24 without buildx.
   answers() {
@@ -172,7 +172,7 @@ try:
         os.write(1, data)
 except OSError:
     pass
-os.waitpid(pid, 0)' "$typed" "$dir/install.sh" "$@" || true
+os.waitpid(pid, 0)' "$typed" "$dir/install.sh" --port 127.0.0.1:18102 "$@" || true
   }
   # says <text> …: whether all of it is in what the installer said.
   says() { local text; for text; do grep -qF -- "$text" <<< "$said" || fail "it does not say \"$text\": $said"; done; }
@@ -234,6 +234,138 @@ os.waitpid(pid, 0)' "$typed" "$dir/install.sh" "$@" || true
   said="$(answers $'\x04' --host siphon.test --proxy)"
   says 'Username of the first'
   rm -r "$fake"
+}
+
+# ---- What the scripts tell Docker and git ----
+
+scripts_part() {
+  # The copy of this check, its folder deploy, and what the Docker of this check knows.
+  local number=0 copy dir server said programs="$work/programs"
+  # Notes what it is asked. The files in $SERVER say how it answers.
+  mkdir "$programs"
+  cat > "$programs/docker" <<'SH'
+#!/bin/sh
+on() { [ -e "$SERVER/$1" ]; }
+echo "$* image=$SIPHON_IMAGE packages=$SYSTEM_PACKAGES" >> "$SERVER/calls"
+case "$*" in
+  "version "*) echo 29.0.0 ;;
+  "compose version" | "buildx version") echo v9.9.9 ;;
+  "volume inspect "*) on volume ;;
+  "compose run "*keygen) printf '%s\n' '# Secrets' SECRET_KEY=new ENCRYPTION_KEYS=new BACKUP_KEY=new ;;
+  *" siphon backup") ! on no-backup || exit 1; echo "backup written to /backups/siphon-1.siphonbak" ;;
+  *" siphon --version") echo "siphon $(cat "$SERVER/version")" ;;
+  "compose pull "*siphon*) ! on no-image ;;
+  "compose up "*) ! on no-start || exit 1; ! on next || cp "$SERVER/next" "$SERVER/version" ;;
+esac
+SH
+  chmod +x "$programs/docker"
+  asked() { grep -E -- "$1" "$server/calls"; }
+  # begin <version> [installed]: a new copy and a new Docker, which runs this version.
+  begin() {
+    number=$((number + 1))
+    copy="$work/scripts-$number" dir="$work/scripts-$number/deploy" server="$work/server-$number"
+    copy_of_repository "scripts-$number"
+    mkdir "$server"
+    echo "$1" > "$server/version"
+    : > "$server/calls"
+    [[ "${2:-}" == installed ]] || return 0
+    printf '%s\n' COMPOSE_PROJECT_NAME=siphon "SIPHON_IMAGE=registry.test/siphon:$1" > "$dir/.env"
+    printf '%s\n' ALLOWED_HOSTS=siphon.test > "$dir/app.env"
+  }
+  # with_server <command …>: with that Docker, and without the names that the other parts use.
+  with_server() {
+    env -u SIPHON_IMAGE -u COMPOSE_PROJECT_NAME PATH="$programs:$PATH" SERVER="$server" timeout 60 "$@"
+  }
+  # run <script> [arguments]: its answer is in $said.
+  run() { said="$(with_server "$copy/$1" "${@:2}" < /dev/null 2>&1)"; }
+  says() { local text; for text; do grep -qF -- "$text" <<< "$said" || fail "it does not say \"$text\": $said"; done; }
+  refused() { if run "$@"; then fail "it did not refuse: $said"; fi; }
+  # as_git <folder> <arguments>
+  as_git() { git -C "$1" -c user.name=Test -c user.email=test@siphon.test "${@:2}"; }
+
+  # Installs without asking.
+  installs() { run deploy/install.sh --host siphon.test --port 127.0.0.1:18102 "$@"; }
+  refuses_a_database_of_somebody_else() {
+    begin 1.1.0
+    touch "$server/volume"
+    if installs; then fail "it took the database of another installation"; fi
+    says siphon_db-data COMPOSE_PROJECT_NAME
+    [[ ! -e "$dir/.env" ]] || fail "it wrote settings"
+    # What an interrupted installation left here is no database yet.
+    echo COMPOSE_PROJECT_NAME=siphon > "$dir/.env"
+    : > "$dir/app.env"
+    installs || fail "$said"
+  }
+  takes_only_a_name() {
+    local host
+    begin 1.1.0
+    for host in siphon.test:8100 'siphon test' 'siphon.test"' 'a$b' a.test,b.test; do
+      refused deploy/install.sh --no-tls --host "$host"
+      says 'Pass only the name'
+    done
+    # The port is checked before the image is built.
+    python3 -I -c "import socket, time; s = socket.create_server(('127.0.0.1', 18102)); time.sleep(60)" &
+    listener=$!
+    until_true "the port is taken" bash -c ": <> /dev/tcp/127.0.0.1/18102" 2> /dev/null
+    if installs; then fail "it installed on a port that is taken"; fi
+    says 'uses port 18102' '--port'
+    kill "$listener"
+    listener=""
+    [[ ! -e "$dir/.env" ]] || fail "it wrote settings"
+    begin 1.1.0
+    installs --host '[::1]' --local || fail "the address of IPv6 is a name, too: $said"
+  }
+  explains_the_settings_that_people_change() {
+    begin 1.1.0
+    installs || fail "$said"
+    grep -q EMAIL_USE_SSL "$dir/app.env" || fail "EMAIL_USE_SSL is missing"
+    grep -qF "single quotes" "$dir/app.env" || fail "nothing says how to write a password with a dollar sign"
+  }
+  installs_the_image_of_its_archive() {
+    local version
+    version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+    begin 1.1.0
+    # What release.yml puts into it.
+    mkdir "$work/archive"
+    mv "$copy"/{deploy,README.md,CHANGELOG.md,LICENSE} "$work/archive/"
+    copy="$work/archive" dir="$work/archive/deploy"
+    installs || fail "$said"
+    grep -qx "SIPHON_IMAGE=ghcr.io/security-buffor/siphon:$version" "$dir/.env" || fail "it does not install the image of $version: $said"
+    if asked '^compose build'; then fail "there is nothing to build from"; fi
+  }
+  says_that_an_expired_certificate_is_an_example() {
+    begin 1.1.0
+    printf '%s\n' SIPHON_HOST=siphon.test HTTP_PORT=18146 HTTPS_PORT=18147 > "$dir/proxy/.env"
+    "$dir/proxy/example-certs.sh" > /dev/null
+    # The same key and authority, but with a certificate of 2020.
+    (
+      cd "$server"
+      : > index
+      echo 07 > serial
+      printf '%s\n' [ca] default_ca=d [d] database=index new_certs_dir=. serial=serial default_md=sha256 policy=p [p] commonName=supplied > settings
+      openssl req -new -key "$dir/proxy/certs/siphon.key" -subj /CN=siphon.test > request
+      openssl ca -batch -notext -config settings -cert "$dir/proxy/authority/authority.pem" -keyfile "$dir/proxy/authority/authority.key" \
+        -in request -startdate 20200101000000Z -enddate 20210101000000Z -extfile <(echo subjectAltName=DNS:siphon.test) \
+        -out "$dir/proxy/certs/siphon.pem"
+    ) > /dev/null 2>&1 || fail "no certificate of 2020"
+    if installs --proxy; then fail "it installed with a certificate that has expired"; fi
+    says 'has expired' 'It is an example'
+  }
+  keeps_secrets_out_of_git() {
+    local file
+    for file in deploy/backups/siphon-1.siphonbak deploy/app.env deploy/app.env.new deploy/app.env.bak deploy/.env deploy/.env.old \
+      deploy/proxy/.env deploy/proxy/certs/siphon.key deploy/proxy/authority/authority.key x.siphonbak; do
+      git check-ignore -q "$file" || fail "git would take $file"
+    done
+    if git check-ignore -q deploy/app.env.example; then fail "git leaves out the example"; fi
+  }
+
+  local check
+  for check in refuses_a_database_of_somebody_else takes_only_a_name explains_the_settings_that_people_change \
+    installs_the_image_of_its_archive says_that_an_expired_certificate_is_an_example keeps_secrets_out_of_git; do
+    step "It ${check//_/ }"
+    $check
+  done
 }
 
 # ---- The proxy, in front of an installation of its own ----
@@ -568,7 +700,7 @@ print(urllib.request.urlopen('https://$host:$https/api/public/utils/healthcheck'
 pin_in() { grep -oE 'sha256//[A-Za-z0-9+/=]+' <<< "$1" | head -1; }
 
 base64 -d > "$work/logo.png" <<< iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
-[[ "${1:-}" == proxy ]] || checks_part
+[[ "${1:-}" == proxy ]] || { checks_part; scripts_part; }
 [[ "${1:-}" != checks ]] || exit 0
 proxy_part
 [[ "${1:-}" != proxy ]] || exit 0
