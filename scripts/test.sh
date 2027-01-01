@@ -27,10 +27,10 @@ fi
 
 cargo fmt --all --check
 # Clippy has its own build folder, so it can run beside the tests instead of before them.
-CARGO_TARGET_DIR=target/clippy cargo clippy --workspace --all-targets --quiet -- -D warnings &
+CARGO_TARGET_DIR=target/clippy cargo clippy --locked --workspace --all-targets --quiet -- -D warnings &
 clippy=$!
 tests=0
 [[ $# -gt 0 ]] || set -- --workspace
-cargo test --no-fail-fast "$@" || tests=$?
+cargo test --locked --no-fail-fast "$@" || tests=$?
 wait "$clippy" || { echo "clippy found problems, see above" >&2; exit 1; }
 exit "$tests"
