@@ -1,9 +1,8 @@
 //! Server-side sessions stored in the database.
 //!
 //! Cookie `siphon_session` carries a random key; the database stores `HMAC(SECRET_KEY, key)` as the
-//! lookup column and the key and JSON payload encrypted. Sessions slide: once half of the age
-//! has elapsed a request extends them. One that ended while a request was still running stays
-//! ended. The cookie has no Max-Age: the browser drops it when it closes.
+//! lookup column and the JSON payload encrypted. Sessions slide: once half of the age has elapsed a
+//! request extends them. One that ended while a request was still running stays ended. The cookie has no Max-Age: the browser drops it when it closes.
 
 use std::sync::Arc;
 
@@ -202,9 +201,8 @@ async fn keep(ctx: &AppContext, data: &mut SessionData, before: &[u8]) -> Result
         siphon_db::sessions::remove(pool, old).await?;
     }
     let key = siphon_crypto::hash::random_hex(32);
-    let (hash, sealed) = (key_hash(ctx, &key), ctx.cipher.enc_str(&key)?);
-    let user = data.user_id();
-    siphon_db::sessions::insert(pool, &hash, &sealed, &payload, expires, user).await?;
+    let hash = key_hash(ctx, &key);
+    siphon_db::sessions::insert(pool, &hash, &payload, expires, data.user_id()).await?;
     Ok(Kept::New(key))
 }
 

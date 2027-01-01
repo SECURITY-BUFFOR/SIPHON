@@ -162,6 +162,11 @@ async fn parallel_codes(
     out
 }
 
+fn next_code(totp: &totp_rs::TOTP) -> String {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    totp.generate(now + 30)
+}
+
 fn successes(answers: &[(StatusCode, Value)]) -> usize {
     answers.iter().filter(|a| a.0 == StatusCode::OK).count()
 }
@@ -170,7 +175,8 @@ fn successes(answers: &[(StatusCode, Value)]) -> usize {
 async fn a_second_factor_code_works_once() {
     let app = TestApp::new().await;
     let (name, pw, totp, backup) = user_with_mfa(&app).await;
-    let code = totp.generate_current().unwrap();
+    // The current one was used to register the app.
+    let code = next_code(&totp);
     let answers = parallel_codes(&app, &name, &pw, "totp", vec![code; 12]).await;
     assert_eq!(successes(&answers), 1, "TOTP code: {answers:?}");
 

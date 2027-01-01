@@ -187,3 +187,27 @@ async fn a_database_that_is_gone_signs_nobody_out() {
     let file = client.get("/static/nothing.js").await.0;
     assert_eq!(file, StatusCode::NOT_FOUND);
 }
+
+/// Whoever reads the database does not get into the sessions of others.
+#[tokio::test]
+async fn the_value_of_the_cookie_is_stored_nowhere() {
+    let app = TestApp::new().await;
+    let (name, password) = app.user(false).await;
+    let client = app.sign_in(&name, &password).await;
+    let cookie = &client.cookies["siphon_session"];
+    let row: Value = sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s")
+        .fetch_one(&app.ctx.db.pool)
+        .await
+        .unwrap();
+    for (column, value) in row.as_object().unwrap() {
+        let Some(bytes) = value.as_str().and_then(|v| v.strip_prefix("\\x")) else {
+            continue;
+        };
+        let bytes: Vec<u8> = (0..bytes.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&bytes[i..i + 2], 16).unwrap())
+            .collect();
+        let plain = app.ctx.cipher.dec_str(&bytes).unwrap_or_default();
+        assert!(!plain.contains(cookie), "{column}");
+    }
+}

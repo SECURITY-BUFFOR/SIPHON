@@ -6,7 +6,7 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use siphon_config::Settings;
 use siphon_core::audit::{self, Event, Subject};
-use siphon_core::users::{CreateUserInput, UserService};
+use siphon_core::users::{CreateUserInput, PasswordChange, UserService};
 use siphon_core::{ApiError, AppContext, backup, library, local_ca, results};
 use siphon_protocol::message::logs_messages;
 use tracing::{Level, Subscriber};
@@ -85,7 +85,7 @@ enum UserCmd {
         #[arg(long)]
         must_change_password: bool,
     },
-    /// Set the password of an account (ends its sessions)
+    /// Set the password of an account (ends its sessions, and unlocks it after wrong codes)
     SetPassword {
         #[arg(long)]
         username: String,
@@ -395,10 +395,13 @@ async fn user_command(ctx: &AppContext, cmd: UserCmd) -> anyhow::Result<()> {
                 .map_err(plain)?
                 .context("user not found")?;
             let password = read_password(password)?;
-            UserService::set_password(ctx, &user, &password, false, None, None)
+            let new = PasswordChange {
+                unlock: true,
+                ..PasswordChange::to(&password)
+            };
+            UserService::set_password(ctx, &user, new)
                 .await
                 .map_err(plain)?;
-            // A new password also unlocks an account locked by wrong second-factor codes.
             println!("password updated for {}", user.username);
         }
     }

@@ -42,13 +42,16 @@ pub async fn find(
     provider: &str,
     identifier: &str,
 ) -> DbResult<Option<IdentityRow>> {
-    Ok(sqlx::query_as(
+    let found: Option<IdentityRow> = sqlx::query_as(
         "SELECT * FROM auth_identities WHERE provider = $1 AND lower(identifier) = lower($2)",
     )
     .bind(provider)
     .bind(identifier)
     .fetch_optional(pool)
-    .await?)
+    .await?;
+    // The database can take two letters for the same that are not.
+    let same = |r: &IdentityRow| r.identifier.to_lowercase() == identifier.to_lowercase();
+    Ok(found.filter(same))
 }
 
 /// Insert; a duplicate (provider, identifier) is reported as a unique violation.

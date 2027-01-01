@@ -310,15 +310,16 @@ pub async fn totp_complete(
     let reg = pending_registration(session, TOTP)?;
     let secret = reg["secret"].as_str().unwrap_or_default().to_string();
     let totp = totp_for(&secret, &ctx.settings.mfa_server_name, &user.username)?;
-    if totp_step(&totp, code).is_none() {
+    let Some(step) = totp_step(&totp, code) else {
         return Err(ApiError::field("code", "The code is not valid."));
-    }
+    };
     let row = add_method(
         ctx,
         user,
         TOTP,
         name,
-        json!({"secret": secret, "last_step": 0}),
+        // This code has been used.
+        json!({"secret": secret, "last_step": step}),
     )
     .await?;
     session.remove(MFA_REGISTER_KEY);

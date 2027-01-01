@@ -285,47 +285,66 @@ pub async fn change(
     get(pool, id).await
 }
 
-/// Replace the password (hash in hasher notation, `None` removes it) and set the flag that
-/// forces a change at the next sign-in. Also clears the second-factor failure counter.
-pub async fn set_password(
+/// A new password (hash in hasher notation).
+#[derive(Clone, Copy, Debug)]
+pub struct NewPassword<'a> {
+    pub hash: &'a str,
+    /// Another one must be chosen at the next sign-in.
+    pub must_change: bool,
+    /// Gives new tries for the second factor to an account that is locked.
+    pub unlock: bool,
+    /// Lookup digest of the only session that goes on.
+    pub keep_session: Option<&'a [u8]>,
+}
+
+/// Replaces the password and ends the sessions of the account.
+pub async fn set_password(pool: &PgPool, id: Uuid, new: NewPassword<'_>) -> DbResult<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE users SET password_hash = $2, must_change_password = $3, \
+           password_changed = now(), updated = now(), \
+           mfa_failures = CASE WHEN $4 THEN 0 ELSE mfa_failures END WHERE id = $1",
+    )
+    .bind(id)
+    .bind(new.hash)
+    .bind(new.must_change)
+    .bind(new.unlock)
+    .execute(&mut *tx)
+    .await?;
+    crate::sessions::remove_for_user(&mut *tx, id, new.keep_session).await?;
+    Ok(tx.commit().await?)
+}
+
+/// Store a re-hashed password without touching anything else (hash upgrades on sign-in). `false`
+/// when `old` is not the password any more.
+pub async fn replace_hash(pool: &PgPool, id: Uuid, old: &str, new: &str) -> DbResult<bool> {
+    let done =
+        sqlx::query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2")
+            .bind(id)
+            .bind(old)
+            .bind(new)
+            .execute(pool)
+            .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Record a completed sign-in. Returns the previous `last_login`, or nothing when the password is
+/// not `password_hash` any more.
+pub async fn record_login(
     pool: &PgPool,
     id: Uuid,
     password_hash: Option<&str>,
-    must_change_password: bool,
-) -> DbResult<()> {
-    sqlx::query(
-        "UPDATE users SET password_hash = $2, must_change_password = $3, \
-           password_changed = now(), updated = now(), mfa_failures = 0 WHERE id = $1",
-    )
-    .bind(id)
-    .bind(password_hash)
-    .bind(must_change_password)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-/// Store a re-hashed password without touching anything else (hash upgrades on sign-in).
-pub async fn replace_hash(pool: &PgPool, id: Uuid, password_hash: &str) -> DbResult<()> {
-    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
-        .bind(id)
-        .bind(password_hash)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
-/// Record a completed sign-in. Returns the previous `last_login`.
-pub async fn record_login(pool: &PgPool, id: Uuid) -> DbResult<Option<DateTime<Utc>>> {
-    let prev: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+) -> DbResult<Option<Option<DateTime<Utc>>>> {
+    Ok(sqlx::query_scalar(
         "UPDATE users u SET last_login = now(), mfa_failures = 0 \
-         FROM (SELECT id, last_login FROM users WHERE id = $1 FOR UPDATE) old \
+         FROM (SELECT id, last_login FROM users \
+               WHERE id = $1 AND password_hash IS NOT DISTINCT FROM $2 FOR UPDATE) old \
          WHERE u.id = old.id RETURNING old.last_login",
     )
     .bind(id)
+    .bind(password_hash)
     .fetch_optional(pool)
-    .await?;
-    Ok(prev.flatten())
+    .await?)
 }
 
 /// Take one of the `max` tries for a second factor, in one step with the check that one is

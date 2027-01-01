@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::audit::{self, Event, Subject};
 use crate::session::{ADMIN_ENABLED_KEY, AUTH_USER_KEY, AUTHENTICATION_INFO_KEY, LOGIN_STATE_KEY};
 use crate::throttle;
-use crate::users::{User, UserService};
+use crate::users::{MAX_USERNAME, PasswordChange, User, UserService, check_username};
 use crate::{ApiError, AppContext, SessionData};
 
 /// Where a sign-in stands.
@@ -48,6 +48,15 @@ pub struct Pending {
     /// FIDO2 authentication state (between begin and complete).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fido2: Option<Value>,
+    /// [`password_mark`] of the account when the sign-in began.
+    password: String,
+}
+
+/// Something that changes with the password of `user` and does not tell it.
+fn password_mark(ctx: &AppContext, user: &User) -> String {
+    let hash = user.password_hash.as_deref().unwrap_or_default();
+    let text = format!("sign-in\0{}\0{hash}", user.id);
+    siphon_crypto::hash::hmac_sha3_256_hex(ctx.settings.secret_key.as_bytes(), text.as_bytes())
 }
 
 /// Answer of each sign-in step.
@@ -79,6 +88,10 @@ fn invalid_credentials() -> ApiError {
     ApiError::validation(BAD_CREDENTIALS)
 }
 
+fn not_in_progress() -> ApiError {
+    ApiError::bad_request("No sign-in is in progress.")
+}
+
 fn pending(session: &SessionData) -> Option<Pending> {
     session
         .get(LOGIN_STATE_KEY)
@@ -95,7 +108,7 @@ fn store_pending(session: &mut SessionData, p: &Pending) {
 
 /// The pending sign-in, if it is still within the time allowed for it.
 fn active_pending(ctx: &AppContext, session: &mut SessionData) -> Result<Pending, ApiError> {
-    let p = pending(session).ok_or_else(|| ApiError::bad_request("No sign-in is in progress."))?;
+    let p = pending(session).ok_or_else(not_in_progress)?;
     let limit = Duration::from_std(ctx.settings.mfa_login_timeout).unwrap_or(Duration::minutes(5));
     if Utc::now() - p.started > limit {
         session.remove(LOGIN_STATE_KEY);
@@ -107,7 +120,7 @@ fn active_pending(ctx: &AppContext, session: &mut SessionData) -> Result<Pending
 }
 
 fn throttle_subjects(username: &str, client: &str) -> (String, String) {
-    let u = username.trim().to_lowercase();
+    let u = username.to_lowercase();
     (format!("{u}\u{0}{client}"), u)
 }
 
@@ -124,31 +137,36 @@ pub async fn with_password(
             "Signing in with a password is disabled on this instance.",
         ));
     }
+    let username = username.trim();
+    let user = if check_username(username).is_ok() {
+        UserService::by_username(ctx, username).await?
+    } else {
+        None
+    };
+    // The database can find an account by more than one spelling. All of them count together.
+    let name = user.as_ref().map_or(username, |u| &u.username);
     let network = throttle::client(client);
-    let (per_client, per_account) = throttle_subjects(username, &network);
+    let (per_client, per_account) = throttle_subjects(name, &network);
     throttle::attempt(ctx, &throttle::LOGIN_CLIENT, &network).await?;
     throttle::attempt(ctx, &throttle::LOGIN, &per_client).await?;
     throttle::attempt(ctx, &throttle::LOGIN_ACCOUNT, &per_account).await?;
 
-    let user = if username.trim().is_empty() {
-        None
-    } else {
-        UserService::by_username(ctx, username).await?
-    };
     let stored = user
         .as_ref()
         .filter(|u| u.is_active && u.can_login_local)
         .and_then(|u| u.password_hash.clone());
     let check = crate::password::verify_async(password.to_string(), stored.clone()).await?;
-    let user = match user {
+    let mut user = match user {
         Some(u) if stored.is_some() && check.valid => u,
         other => {
+            // Anybody can type anything here, and the log is kept.
+            let typed: String = username.chars().take(MAX_USERNAME).collect();
             audit::record(
                 ctx,
                 Event::SignInFailed,
                 None,
                 other.as_ref().map(Subject::user),
-                json!({"username": username.trim(), "client": client, "step": "password"}),
+                json!({"username": typed, "client": client, "step": "password"}),
             )
             .await;
             return Err(invalid_credentials());
@@ -156,9 +174,15 @@ pub async fn with_password(
     };
     throttle::clear(ctx, &throttle::LOGIN, &per_client).await;
     throttle::give_back(ctx, &throttle::LOGIN_CLIENT, &network).await;
+    throttle::give_back(ctx, &throttle::LOGIN_ACCOUNT, &per_account).await;
     if check.needs_rehash {
-        let new_hash = crate::password::hash_async(password.to_string()).await?;
-        siphon_db::users::replace_hash(&ctx.db.pool, user.id, &new_hash).await?;
+        let old = stored.as_deref().unwrap_or_default();
+        let new = crate::password::hash_async(password.to_string()).await?;
+        if !siphon_db::users::replace_hash(&ctx.db.pool, user.id, old, &new).await? {
+            // Somebody chose another password a moment ago.
+            return Err(invalid_credentials());
+        }
+        user.password_hash = Some(new);
     }
     begin_after_first_factor(ctx, session, user, "local", Proof::Now).await
 }
@@ -211,6 +235,7 @@ async fn begin_after_first_factor(
                 provider: provider.to_string(),
                 second_factor: false,
                 fido2: None,
+                password: password_mark(ctx, &user),
             },
         );
         return Ok(Outcome::SecondFactorNeeded(methods));
@@ -248,6 +273,7 @@ async fn after_second_factor(
                 provider: provider.to_string(),
                 second_factor,
                 fido2: None,
+                password: password_mark(ctx, &user),
             },
         );
         return Ok(Outcome::NewPasswordNeeded);
@@ -277,6 +303,12 @@ async fn finish(
         siphon_db::users::clear_mfa_failures(&ctx.db.pool, user.id).await?;
         return Ok(Outcome::Done { first_login: None });
     }
+    let password = user.password_hash.as_deref();
+    let Some(previous) = siphon_db::users::record_login(&ctx.db.pool, user.id, password).await?
+    else {
+        // Somebody chose another password a moment ago.
+        return Err(not_in_progress());
+    };
     session.flush();
     session.set(AUTH_USER_KEY, json!(user.id.to_string()));
     let mut info = json!({"login_time": now, "provider": provider});
@@ -284,7 +316,6 @@ async fn finish(
         info["second_factor_time"] = json!(now);
     }
     session.set(AUTHENTICATION_INFO_KEY, info);
-    let previous = siphon_db::users::record_login(&ctx.db.pool, user.id).await?;
     audit::record(
         ctx,
         Event::SignInSucceeded,
@@ -301,8 +332,8 @@ async fn finish(
 async fn pending_user(ctx: &AppContext, p: &Pending) -> Result<User, ApiError> {
     UserService::get(ctx, p.user)
         .await?
-        .filter(|u| u.is_active)
-        .ok_or_else(|| ApiError::bad_request("No sign-in is in progress."))
+        .filter(|u| u.is_active && p.password == password_mark(ctx, u))
+        .ok_or_else(not_in_progress)
 }
 
 fn mfa_locked() -> ApiError {
@@ -416,7 +447,11 @@ pub async fn with_new_password(
             "Choose a password different from the current one.",
         ));
     }
-    UserService::set_password(ctx, &user, password, false, None, Some(&user)).await?;
+    let new = PasswordChange {
+        actor: Some(&user),
+        ..PasswordChange::to(password)
+    };
+    UserService::set_password(ctx, &user, new).await?;
     let user = UserService::get(ctx, user.id)
         .await?
         .ok_or_else(ApiError::not_found)?;

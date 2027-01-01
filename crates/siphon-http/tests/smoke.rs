@@ -250,10 +250,12 @@ async fn totp_mfa_and_api_tokens() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    // The current code was used to register the app.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
     let (status, body) = c
         .post(
             "/api/v1/auth/login/code/",
-            json!({"id": &mfa_id, "code": totp.generate_current().unwrap()}),
+            json!({"id": &mfa_id, "code": totp.generate(now + 30)}),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");

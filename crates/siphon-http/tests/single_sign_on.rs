@@ -250,3 +250,23 @@ async fn a_link_elsewhere_signs_nobody_out() {
         assert!(has_session || own == "none", "{own}");
     }
 }
+
+/// The database takes some letters for others.
+#[tokio::test]
+async fn other_letters_are_another_identity() {
+    let app = TestApp::new().await;
+    let (name, _) = app.user(false).await;
+    let user = UserService::by_username(&app.ctx, &name).await.unwrap();
+    let pool = &app.ctx.db.pool;
+    siphon_db::identities::insert(pool, user.unwrap().id, "corp", "admin@example.com")
+        .await
+        .unwrap();
+    for (says, is_known) in [
+        ("admin@example.com", true),
+        ("Admin@Example.com", true),
+        ("adm\u{130}n@example.com", false),
+    ] {
+        let found = siphon_db::identities::find(pool, "corp", says).await;
+        assert_eq!(found.unwrap().is_some(), is_known, "{says}");
+    }
+}

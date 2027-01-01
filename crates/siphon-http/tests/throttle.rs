@@ -9,6 +9,7 @@ use std::sync::Arc;
 use common::*;
 use http::{Method, StatusCode};
 use serde_json::json;
+use siphon_db::sqlx;
 
 async fn attempt(app: &TestApp, from: &str, username: &str, password: &str) -> StatusCode {
     let mut c = app.client();
@@ -191,4 +192,41 @@ async fn one_client_cannot_ask_for_any_number_of_new_passwords() {
     let more = ask("198.51.100.87", 20).await;
     assert_eq!(more, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(ask("198.51.100.88", 21).await, StatusCode::OK);
+}
+
+/// Somebody who signs in often, such as a program, does not lock themselves out.
+#[tokio::test]
+async fn right_passwords_do_not_use_up_the_attempts_of_an_account() {
+    let app = behind_a_proxy().await;
+    let (name, password) = app.user(false).await;
+    for _ in 0..101 {
+        let status = attempt(&app, "192.0.2.77", &name, &password).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+}
+
+/// The database takes `İ` and `i` for the same letter.
+#[tokio::test]
+async fn all_spellings_of_a_name_count_together() {
+    let app = behind_a_proxy().await;
+    let (name, _) = app.user(false).await;
+    let name = format!("{name}-I");
+    sqlx::query("UPDATE users SET username = $1 WHERE username || '-I' = $1")
+        .bind(&name)
+        .execute(&app.ctx.db.pool)
+        .await
+        .unwrap();
+    let other = name.replace('I', "\u{130}");
+    let same: bool = sqlx::query_scalar("SELECT lower($1) = lower($2)")
+        .bind(&name)
+        .bind(&other)
+        .fetch_one(&app.ctx.db.pool)
+        .await
+        .unwrap();
+    assert!(same);
+    for _ in 0..10 {
+        attempt(&app, "192.0.2.78", &other, "wrong").await;
+    }
+    let status = attempt(&app, "192.0.2.78", &name, "wrong").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }

@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use serde_json::Value;
-use siphon_core::users::{ListQuery, User, UserPatch, UserService};
+use siphon_core::users::{ListQuery, PasswordChange, User, UserPatch, UserService};
 use siphon_core::{ApiError, AppContext, companies, login};
 
 use super::support::{
@@ -58,15 +58,12 @@ pub async fn change_password(
     login::require_recent_auth(&ctx, &s)?;
     let keep = s.key.as_deref().map(|k| key_hash(&ctx, k));
     drop(s);
-    UserService::set_password(
-        &ctx,
-        &auth.user,
-        &password,
-        false,
-        keep.as_deref(),
-        Some(&auth.user),
-    )
-    .await?;
+    let new = PasswordChange {
+        keep_session: keep.as_deref(),
+        actor: Some(&auth.user),
+        ..PasswordChange::to(&password)
+    };
+    UserService::set_password(&ctx, &auth.user, new).await?;
     let user = UserService::get(&ctx, auth.user.id)
         .await?
         .ok_or_else(ApiError::not_found)?;

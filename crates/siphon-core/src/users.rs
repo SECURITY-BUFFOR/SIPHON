@@ -312,12 +312,14 @@ fn clean_opt(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-fn check_username(name: &str) -> Result<String, ApiError> {
+pub(crate) const MAX_USERNAME: usize = 150;
+
+pub(crate) fn check_username(name: &str) -> Result<String, ApiError> {
     let name = name.trim();
     if name.is_empty() {
         return Err(ApiError::field("username", "This field may not be blank."));
     }
-    if name.chars().count() > 150 {
+    if name.chars().count() > MAX_USERNAME {
         return Err(ApiError::field(
             "username",
             "Usernames can have at most 150 characters.",
@@ -367,6 +369,31 @@ pub struct ListQuery {
     pub search: Option<String>,
     pub ordering: Option<String>,
     pub is_active: Option<bool>,
+}
+
+/// A new password for an account.
+#[derive(Clone, Copy, Debug)]
+pub struct PasswordChange<'a> {
+    pub password: &'a str,
+    /// Another one must be chosen at the next sign-in.
+    pub must_change: bool,
+    /// Gives new tries for the second factor to an account that is locked.
+    pub unlock: bool,
+    /// Lookup digest of the session that made the change. It goes on.
+    pub keep_session: Option<&'a [u8]>,
+    pub actor: Option<&'a User>,
+}
+
+impl<'a> PasswordChange<'a> {
+    pub fn to(password: &'a str) -> Self {
+        Self {
+            password,
+            must_change: false,
+            unlock: false,
+            keep_session: None,
+            actor: None,
+        }
+    }
 }
 
 pub struct UserService;
@@ -505,19 +532,21 @@ impl UserService {
     pub async fn set_password(
         ctx: &AppContext,
         user: &User,
-        password: &str,
-        must_change: bool,
-        keep_session: Option<&[u8]>,
-        actor: Option<&User>,
+        new: PasswordChange<'_>,
     ) -> Result<(), ApiError> {
-        crate::password::validate(password, &user.password_context(), "password")?;
-        let hash = crate::password::hash_async(password.to_string()).await?;
-        siphon_db::users::set_password(&ctx.db.pool, user.id, Some(&hash), must_change).await?;
-        siphon_db::sessions::remove_for_user(&ctx.db.pool, user.id, keep_session).await?;
+        crate::password::validate(new.password, &user.password_context(), "password")?;
+        let hash = crate::password::hash_async(new.password.to_string()).await?;
+        let stored = siphon_db::users::NewPassword {
+            hash: &hash,
+            must_change: new.must_change,
+            unlock: new.unlock,
+            keep_session: new.keep_session,
+        };
+        siphon_db::users::set_password(&ctx.db.pool, user.id, stored).await?;
         audit::record(
             ctx,
             Event::PasswordChanged,
-            actor,
+            new.actor,
             Some(Subject::user(user)),
             json!({}),
         )
@@ -718,7 +747,13 @@ impl UserService {
         if !actor.can_manage_users(admin_enabled) {
             return Err(ApiError::denied());
         }
-        Self::set_password(ctx, target, password, must_change, None, Some(actor)).await?;
+        let new = PasswordChange {
+            must_change,
+            unlock: true,
+            actor: Some(actor),
+            ..PasswordChange::to(password)
+        };
+        Self::set_password(ctx, target, new).await?;
         Self::get(ctx, target.id)
             .await?
             .ok_or_else(ApiError::not_found)
