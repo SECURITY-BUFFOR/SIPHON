@@ -28,6 +28,8 @@ opened it, so such a campaign does not start with them. See
 ### Changed
 - The report design for AXIOM has fields for QR codes and attachments. Download the design and the plugin again to use them.
 - Whoever gets a new password from an administrator chooses another one when they sign in.
+- A setting that cannot be used, and encryption keys without one that new data can be encrypted with, stop the start with a
+  message. Until now they were ignored. `siphon check` shows it, too.
 
 ### Fixed
 - In saved files, "Opened the email" no longer says that it happened on the website at the end.
@@ -59,6 +61,16 @@ opened it, so such a campaign does not start with them. See
 - The audit log always shows what the filter says.
 - Administrator mode is on after somebody confirmed who they are by single sign-on, and they come back to the page where they were.
 - Backup codes can be typed on phones.
+- The settings for the usual sign-in provider work: people are sent straight to it, except after they signed out.
+- A server that does not answer is no longer taken for being signed out.
+- Right passwords no longer count towards the tries that an account has.
+- The alert about a new version and `deploy/update.sh` name the command that installs it, also for installations from an image.
+  Before, the script said "Updated" and changed nothing.
+- An update also brings the files in `deploy` of the new version, may take ten minutes for the database, leaves the settings alone
+  when an image does not exist, and says how to go back when it fails.
+- The installer refuses a port that is taken and a name with a port, goes on after an installation that was interrupted, says how
+  to put a second SIPHON beside the first one, and installs from the archive of a release.
+- `ALLOWED_HOSTS` with a port no longer stops uploads, and the password of the database may have any character.
 - When somebody cannot be signed out, SIPHON says so. When the database cannot be reached, it no longer says that nobody is
   signed in.
 
@@ -70,7 +82,16 @@ opened it, so such a campaign does not start with them. See
 - From one address, or one IPv6 network, 200 wrong passwords can be tried in 15 minutes over all accounts, and 20 forgotten
   passwords reset in an hour. Many tries at once no longer hold up everything else on the server.
 - Links on other websites that start single sign-on no longer sign people out.
-- The link for a forgotten password goes only to the address of the account, never to the one that was typed.
+- The link for a forgotten password goes only to the address of the account, never to the one that was typed. It ends when that
+  address changes, and gives no new tries for the second factor.
+- A sign-in that was begun with the old password cannot be finished after the password was changed.
+- The code that registered an authenticator app does not sign in once more.
+- Identities of a provider that differ in letters which the database takes for the same are different people.
+- Names of any length that somebody types at the sign-in no longer fill the audit log.
+- Updates also renew the system libraries in the image, such as OpenSSL, PostgreSQL 16 and the proxy. Until now they stayed as on
+  the day of the installation. Every release is checked for libraries with known holes.
+- Behind a proxy with HTTPS, SIPHON sends HSTS: browsers stay with HTTPS for its name.
+- git ignores copies of `app.env` and `.env`, and the container of the database cannot get more rights.
 - Backup codes are no second factor of their own any more. They can be made once an authenticator app or a security key is there,
   and reviewers who have only codes add one of these. New codes replace the old ones only when they are stored.
 - When the identity provider says that an email address is not verified, nobody is signed in with it.
